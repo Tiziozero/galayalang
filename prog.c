@@ -56,6 +56,10 @@ typedef struct T514 T514;
 typedef struct T515 T515;
 typedef struct T516 T516;
 typedef struct T517 T517;
+typedef struct T518 T518;
+typedef struct T519 T519;
+typedef struct T520 T520;
+typedef struct T521 T521;
 
 // slice
 struct T9 {
@@ -343,6 +347,10 @@ struct T514 { T10 v[2]; };
 struct T515 { T10 v[2]; };
 struct T516 { T10 v[2]; };
 struct T517 { T10 v[2]; };
+struct T518 { T10 v[1]; };
+struct T519 { T10 v[1]; };
+struct T520 { T10 v[1]; };
+struct T521 { T10 v[2]; };
 
 extern uint32_t printf(void*, ...);
 extern uint32_t fprintf(void*, void*, ...);
@@ -468,9 +476,9 @@ void _G10core_posix8bprintln(void*, T9);
 void _G10core_posix9bprintfmt(void*, T9, T9);
 extern uint32_t nanosleep(void*, void*);
 void _G10core_posix8sleep_ms(uint64_t);
-__attribute__((weak)) void* _G10core_posix8raw_dataI5AbyteE(T9);
 __attribute__((weak)) void* _G10core_posix6any_asI3anyE(T10);
-__attribute__((weak)) void* _G10core_posix6any_asI3anyE_59(T10);
+__attribute__((weak)) void* _G10core_posix6any_asI3anyE_58(T10);
+__attribute__((weak)) void* _G10core_posix8raw_dataI5AbyteE(T9);
 uint64_t _G9mem_posix4addr(void*);
 void* _G9mem_posix9from_addr(uint64_t);
 bool _G9mem_posix15is_power_of_two(uint64_t);
@@ -524,8 +532,8 @@ void* _G9mem_posix13tracking_proc(void*, uint32_t, uint64_t, uint64_t, void*, ui
 T156 _G9mem_posix18tracking_allocator(void*);
 void _G9mem_posix15tracking_report(void*);
 void* _G9mem_posix10panic_proc(void*, uint32_t, uint64_t, uint64_t, void*, uint64_t);
-__attribute__((weak)) void _G9mem_posix3delI26Pstruct___a__i64__b__f64__E(void*, T156);
 __attribute__((weak)) void* _G9mem_posix3new(T156);
+__attribute__((weak)) void _G9mem_posix3delI26Pstruct___a__i64__b__f64__E(void*, T156);
 extern void SetConfigFlags(uint32_t);
 extern void InitWindow(uint32_t, uint32_t, void*);
 extern void CloseWindow(void);
@@ -806,11 +814,17 @@ static float _G4main8lambda10(float);
 static float _G4main8lambda11(float);
 static float _G4main8lambda12(float);
 
-static T11 gala_type_info[4] = {
+static T12 gala_tf_4[3] = {
+    { .f0 = { .f0 = (void*)"A", .f1 = 1 }, .f1 = 2ULL, .f2 = 0ULL },
+    { .f0 = { .f0 = (void*)"B", .f1 = 1 }, .f1 = 2ULL, .f2 = 1ULL },
+    { .f0 = { .f0 = (void*)"C", .f1 = 1 }, .f1 = 2ULL, .f2 = 2ULL },
+};
+static T11 gala_type_info[5] = {
     [0] = { .f0 = { .f0 = (void*)"string", .f1 = 6 }, .f1 = 7ULL, .f2 = 16ULL, .f3 = 0ULL, .f4 = 0ULL, .f5 = { .f0 = (void*)0, .f1 = 0 } },
     [1] = { .f0 = { .f0 = (void*)"f32", .f1 = 3 }, .f1 = 3ULL, .f2 = 4ULL, .f3 = 0ULL, .f4 = 0ULL, .f5 = { .f0 = (void*)0, .f1 = 0 } },
     [2] = { .f0 = { .f0 = (void*)"i64", .f1 = 3 }, .f1 = 1ULL, .f2 = 8ULL, .f3 = 0ULL, .f4 = 0ULL, .f5 = { .f0 = (void*)0, .f1 = 0 } },
     [3] = { .f0 = { .f0 = (void*)"f64", .f1 = 3 }, .f1 = 3ULL, .f2 = 8ULL, .f3 = 0ULL, .f4 = 0ULL, .f5 = { .f0 = (void*)0, .f1 = 0 } },
+    [4] = { .f0 = { .f0 = (void*)"ABC", .f1 = 3 }, .f1 = 0ULL, .f2 = 8ULL, .f3 = 2ULL, .f4 = 0ULL, .f5 = { .f0 = (void*)gala_tf_4, .f1 = 3 } },
 };
 
 uint32_t _G16cfunctions_posix8SEEK_SET = ((uint32_t)0ULL);
@@ -1497,13 +1511,6 @@ void _G10core_posix8sleep_ms(uint64_t l0) {
     L0_brk: ;
 }
 
-__attribute__((weak)) void* _G10core_posix8raw_dataI5AbyteE(T9 l0) {
-    if (((bool)(((l0).f1) == (((uint64_t)0ULL))))) {
-        return ((void*)(uintptr_t)(((uint64_t)0ULL)));
-    }
-    return ((void*)&((*(uint8_t*)(((void*)((uint8_t*)((l0).f0) + (int64_t)(int64_t)(((uint64_t)0ULL)) * (int64_t)sizeof(uint8_t)))))));
-}
-
 __attribute__((weak)) void* _G10core_posix6any_asI3anyE(T10 l0) {
     if (((bool)(((l0).f1) == (((uint64_t)0ULL))))) {
         return (l0).f0;
@@ -1511,11 +1518,18 @@ __attribute__((weak)) void* _G10core_posix6any_asI3anyE(T10 l0) {
     return ((void*)(uintptr_t)(((uint64_t)0ULL)));
 }
 
-__attribute__((weak)) void* _G10core_posix6any_asI3anyE_59(T10 l0) {
+__attribute__((weak)) void* _G10core_posix6any_asI3anyE_58(T10 l0) {
     if (((bool)(((l0).f1) == (((uint64_t)1ULL))))) {
         return (l0).f0;
     }
     return ((void*)(uintptr_t)(((uint64_t)0ULL)));
+}
+
+__attribute__((weak)) void* _G10core_posix8raw_dataI5AbyteE(T9 l0) {
+    if (((bool)(((l0).f1) == (((uint64_t)0ULL))))) {
+        return ((void*)(uintptr_t)(((uint64_t)0ULL)));
+    }
+    return ((void*)&((*(uint8_t*)(((void*)((uint8_t*)((l0).f0) + (int64_t)(int64_t)(((uint64_t)0ULL)) * (int64_t)sizeof(uint8_t)))))));
 }
 
 uint64_t _G9mem_posix4addr(void* l0) {
@@ -2063,14 +2077,14 @@ void* _G9mem_posix10panic_proc(void* l0, uint32_t l1, uint64_t l2, uint64_t l3, 
     return ((void*)0ULL);
 }
 
-__attribute__((weak)) void _G9mem_posix3delI26Pstruct___a__i64__b__f64__E(void* l0, T156 l1) {
-    (void)(_G9mem_posix7dealloc(({ void* bc15_s = l0; void* bc15_d; __builtin_memcpy(&bc15_d, &bc15_s, sizeof(bc15_d)); bc15_d; }), ((uint64_t)16ULL), l1));
-}
-
 __attribute__((weak)) void* _G9mem_posix3new(T156 l0) {
     uint64_t l1; // size
     l1 = ((uint64_t)16ULL);
-    return ({ void* bc16_s = _G9mem_posix5alloc(l1, _G9mem_posix14align_for_size(l1), l0); void* bc16_d; __builtin_memcpy(&bc16_d, &bc16_s, sizeof(bc16_d)); bc16_d; });
+    return ({ void* bc15_s = _G9mem_posix5alloc(l1, _G9mem_posix14align_for_size(l1), l0); void* bc15_d; __builtin_memcpy(&bc15_d, &bc15_s, sizeof(bc15_d)); bc15_d; });
+}
+
+__attribute__((weak)) void _G9mem_posix3delI26Pstruct___a__i64__b__f64__E(void* l0, T156 l1) {
+    (void)(_G9mem_posix7dealloc(({ void* bc16_s = l0; void* bc16_d; __builtin_memcpy(&bc16_d, &bc16_s, sizeof(bc16_d)); bc16_d; }), ((uint64_t)16ULL), l1));
 }
 
 T211 _G8rl_posix22LoadDepthRenderTexture(uint32_t l0, uint32_t l1) {
@@ -2210,11 +2224,22 @@ uint32_t gala_main(void) {
     T9 l12; // $box
     double l13; // $box
     T517 l14; // $va
-    float l15; // t
-    float l16; // h
-    float l17; // theta
-    float l18; // adj
-    float l19; // opp
+    uint64_t l15; // v
+    uint64_t l16; // w
+    T9 l17; // $box
+    T518 l18; // $va
+    T9 l19; // $box
+    T519 l20; // $va
+    T9 l21; // $box
+    T520 l22; // $va
+    uint64_t l23; // $box
+    uint64_t l24; // $box
+    T521 l25; // $va
+    float l26; // t
+    float l27; // h
+    float l28; // theta
+    float l29; // adj
+    float l30; // opp
     l0 = _G9mem_posix10arena_make(((uint64_t)1024ULL));
     l1 = _G9mem_posix3new(_G9mem_posix15arena_allocator(((void*)&(l0))));
     l2 = _G9mem_posix3new(_G9mem_posix14heap_allocator());
@@ -2236,28 +2261,54 @@ uint32_t gala_main(void) {
 ((T9){ ((void*)&(l14)), ((uint64_t)2ULL) }); })));
     (void)(InitWindow(((uint32_t)800ULL), ((uint32_t)800ULL), _G9mem_posix13clone_cstring(((T9){ (void*)"Hello, Raylib!", 14 }), _G9mem_posix15arena_allocator(((void*)&(l0))))));
     (void)(SetTargetFPS(((uint32_t)60ULL)));
-    l15 = ((float)0);
+    l15 = ((uint64_t)0ULL);
+    l16 = ((uint64_t)1ULL);
+    if (((bool)((l15) == (l16)))) {
+        (void)(_G10core_posix7println(({ l22 = ((T520){ { ({ l21 = ((T9){ (void*)"what", 4 });
+((T10){ ((void*)&(l21)), ((uint64_t)0ULL) }); }) } });
+((T9){ ((void*)&(l22)), ((uint64_t)1ULL) }); })));
+        return ((uint32_t)(0u - (((uint32_t)1ULL))));
+    } else {
+        if (((bool)((l15) != (((uint64_t)0ULL))))) {
+            (void)(_G10core_posix7println(({ l20 = ((T519){ { ({ l19 = ((T9){ (void*)"what what", 9 });
+((T10){ ((void*)&(l19)), ((uint64_t)0ULL) }); }) } });
+((T9){ ((void*)&(l20)), ((uint64_t)1ULL) }); })));
+            return ((uint32_t)(0u - (((uint32_t)2ULL))));
+        } else {
+            if (((bool)((l16) != (((uint64_t)1ULL))))) {
+                (void)(_G10core_posix7println(({ l18 = ((T518){ { ({ l17 = ((T9){ (void*)"what what what", 14 });
+((T10){ ((void*)&(l17)), ((uint64_t)0ULL) }); }) } });
+((T9){ ((void*)&(l18)), ((uint64_t)1ULL) }); })));
+                return ((uint32_t)(0u - (((uint32_t)3ULL))));
+            }
+        }
+    }
+    (void)(_G10core_posix7println(({ l25 = ((T521){ { ({ l23 = l15;
+((T10){ ((void*)&(l23)), ((uint64_t)4ULL) }); }), ({ l24 = l16;
+((T10){ ((void*)&(l24)), ((uint64_t)4ULL) }); }) } });
+((T9){ ((void*)&(l25)), ((uint64_t)2ULL) }); })));
+    l26 = ((float)0);
     for (;;) {
         if (!(((bool)(!(WindowShouldClose()))))) break;
-        l15 = ((float)((l15) + (GetFrameTime())));
+        l26 = ((float)((l26) + (GetFrameTime())));
         (void)(BeginDrawing());
         (void)(ClearBackground(((T206){ ((uint8_t)10ULL), ((uint8_t)10ULL), ((uint8_t)10ULL), ((uint8_t)255ULL) })));
         (void)(((void(*)(float, float, float, float))(_G4main4line))(((float)0), ((float)300), ((float)0), ((float)(-(((float)300))))));
         (void)(((void(*)(float, float, float, float))(_G4main4line))(((float)300), ((float)0), ((float)(-(((float)300)))), ((float)0)));
-        l16 = ((float)100);
-        l17 = ((float)((((float)0)) + (((float)((((float)((((float)((((float)2)) * (((float)3.141592653589793))))) / (((float)60))))) * (l15))))));
-        l18 = ((float)((cosf(l17)) * (l16)));
-        l19 = ((float)((sinf(l17)) * (l16)));
-        (void)(((void(*)(float, float, float))(_G4main6circle))(((float)0), ((float)0), l16));
-        (void)(((void(*)(float, float, float, float))(_G4main4line))(((float)0), ((float)0), l18, l19));
+        l27 = ((float)100);
+        l28 = ((float)((((float)0)) + (((float)((((float)((((float)((((float)2)) * (((float)3.141592653589793))))) / (((float)60))))) * (l26))))));
+        l29 = ((float)((cosf(l28)) * (l27)));
+        l30 = ((float)((sinf(l28)) * (l27)));
+        (void)(((void(*)(float, float, float))(_G4main6circle))(((float)0), ((float)0), l27));
+        (void)(((void(*)(float, float, float, float))(_G4main4line))(((float)0), ((float)0), l29, l30));
         (void)(((void(*)(void*, float, float))(_G4main4draw))(((void*)_G4main7lambda7), ((float)(-(((float)200)))), ((float)200)));
-        (void)(_G4main6draw_t(((void*)_G4main7lambda8), ((float)(-(((float)200)))), ((float)200), l15));
-        (void)(_G4main6draw_t(((void*)_G4main7lambda9), ((float)(-(((float)200)))), ((float)200), l15));
+        (void)(_G4main6draw_t(((void*)_G4main7lambda8), ((float)(-(((float)200)))), ((float)200), l26));
+        (void)(_G4main6draw_t(((void*)_G4main7lambda9), ((float)(-(((float)200)))), ((float)200), l26));
         (void)(((void(*)(void*, float, float))(_G4main4draw))(((void*)_G4main8lambda10), ((float)(-(((float)200)))), ((float)200)));
         (void)(((void(*)(float, float))(_G4main5point))(((float)(-(((float)200)))), ((float)50)));
         (void)(((void(*)(float, float))(_G4main5point))(((float)200), ((float)50)));
         (void)(((void(*)(void*, float, float))(_G4main4draw))(((void*)_G4main8lambda11), ((float)(-(((float)50)))), ((float)50)));
-        if (((bool)0)) {
+        if (((bool)(!(((bool)0))))) {
             (void)(((void(*)(void*, float, float))(_G4main4draw))(((void*)_G4main8lambda12), ((float)(-(((float)400)))), ((float)400)));
         }
         (void)(_G4main7eclipse(((float)0), ((float)50), ((float)300), ((float)100)));
@@ -2324,10 +2375,10 @@ static float _G4main7lambda5(float l0, T9 l1) {
     float l4; // _a
     float l5; // _b
     float l6; // ny
-    l2 = (*(float*)(_G10core_posix6any_asI3anyE_59((*(T10*)(((void*)((uint8_t*)((l1).f0) + (int64_t)(int64_t)(((uint64_t)0ULL)) * (int64_t)sizeof(T10))))))));
-    l3 = (*(float*)(_G10core_posix6any_asI3anyE_59((*(T10*)(((void*)((uint8_t*)((l1).f0) + (int64_t)(int64_t)(((uint64_t)1ULL)) * (int64_t)sizeof(T10))))))));
-    l4 = (*(float*)(_G10core_posix6any_asI3anyE_59((*(T10*)(((void*)((uint8_t*)((l1).f0) + (int64_t)(int64_t)(((uint64_t)2ULL)) * (int64_t)sizeof(T10))))))));
-    l5 = (*(float*)(_G10core_posix6any_asI3anyE_59((*(T10*)(((void*)((uint8_t*)((l1).f0) + (int64_t)(int64_t)(((uint64_t)3ULL)) * (int64_t)sizeof(T10))))))));
+    l2 = (*(float*)(_G10core_posix6any_asI3anyE_58((*(T10*)(((void*)((uint8_t*)((l1).f0) + (int64_t)(int64_t)(((uint64_t)0ULL)) * (int64_t)sizeof(T10))))))));
+    l3 = (*(float*)(_G10core_posix6any_asI3anyE_58((*(T10*)(((void*)((uint8_t*)((l1).f0) + (int64_t)(int64_t)(((uint64_t)1ULL)) * (int64_t)sizeof(T10))))))));
+    l4 = (*(float*)(_G10core_posix6any_asI3anyE_58((*(T10*)(((void*)((uint8_t*)((l1).f0) + (int64_t)(int64_t)(((uint64_t)2ULL)) * (int64_t)sizeof(T10))))))));
+    l5 = (*(float*)(_G10core_posix6any_asI3anyE_58((*(T10*)(((void*)((uint8_t*)((l1).f0) + (int64_t)(int64_t)(((uint64_t)3ULL)) * (int64_t)sizeof(T10))))))));
     l6 = ((float)((((float)((l5) / (l4)))) * (sqrtf(((float)((((float)(-(powf(((float)((l0) - (l2))), ((float)2)))))) + (powf(l4, ((float)2)))))))));
     return ((float)((l3) + (l6)));
 }
@@ -2338,10 +2389,10 @@ static float _G4main7lambda6(float l0, T9 l1) {
     float l4; // _a
     float l5; // _b
     float l6; // ny
-    l2 = (*(float*)(_G10core_posix6any_asI3anyE_59((*(T10*)(((void*)((uint8_t*)((l1).f0) + (int64_t)(int64_t)(((uint64_t)0ULL)) * (int64_t)sizeof(T10))))))));
-    l3 = (*(float*)(_G10core_posix6any_asI3anyE_59((*(T10*)(((void*)((uint8_t*)((l1).f0) + (int64_t)(int64_t)(((uint64_t)1ULL)) * (int64_t)sizeof(T10))))))));
-    l4 = (*(float*)(_G10core_posix6any_asI3anyE_59((*(T10*)(((void*)((uint8_t*)((l1).f0) + (int64_t)(int64_t)(((uint64_t)2ULL)) * (int64_t)sizeof(T10))))))));
-    l5 = (*(float*)(_G10core_posix6any_asI3anyE_59((*(T10*)(((void*)((uint8_t*)((l1).f0) + (int64_t)(int64_t)(((uint64_t)3ULL)) * (int64_t)sizeof(T10))))))));
+    l2 = (*(float*)(_G10core_posix6any_asI3anyE_58((*(T10*)(((void*)((uint8_t*)((l1).f0) + (int64_t)(int64_t)(((uint64_t)0ULL)) * (int64_t)sizeof(T10))))))));
+    l3 = (*(float*)(_G10core_posix6any_asI3anyE_58((*(T10*)(((void*)((uint8_t*)((l1).f0) + (int64_t)(int64_t)(((uint64_t)1ULL)) * (int64_t)sizeof(T10))))))));
+    l4 = (*(float*)(_G10core_posix6any_asI3anyE_58((*(T10*)(((void*)((uint8_t*)((l1).f0) + (int64_t)(int64_t)(((uint64_t)2ULL)) * (int64_t)sizeof(T10))))))));
+    l5 = (*(float*)(_G10core_posix6any_asI3anyE_58((*(T10*)(((void*)((uint8_t*)((l1).f0) + (int64_t)(int64_t)(((uint64_t)3ULL)) * (int64_t)sizeof(T10))))))));
     l6 = ((float)((((float)((((float)(-(l5)))) / (l4)))) * (sqrtf(((float)((((float)(-(powf(((float)((l0) - (l2))), ((float)2)))))) + (powf(l4, ((float)2)))))))));
     return ((float)((l3) + (l6)));
 }

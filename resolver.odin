@@ -3,6 +3,8 @@ package main
 import "core:fmt"
 import "core:slice"
 
+v := 0
+
 // Inferred generics (`$T` outside a `::<...>` list) are switched off for now.
 // All the inference code is still in place; flip this to bring it back.
 INFERRED_GENERICS_ENABLED :: true
@@ -333,6 +335,12 @@ forward_items :: proc(s: ^ModuleScope, items: []ItemId) {
         }
         case StructDec: {
             tid := new_type_fd(s, {kind=.Struct, name=i.name}, get_span(id))
+            ctx.type_modules[tid] = current_module_id;
+            ctx.item_types[id] = tid;
+            s.ty_exports[i.name] = tid;
+        }
+        case EnumDec: {
+            tid := new_type_fd(s, {kind=.Enum, name=i.name}, get_span(id))
             ctx.type_modules[tid] = current_module_id;
             ctx.item_types[id] = tid;
             s.ty_exports[i.name] = tid;
@@ -1131,11 +1139,17 @@ resolve_expr :: proc(s: ^Scope, id: ExprId) {
     case Symbol: {
         n, ok := scope_get_object(s, i.name)
         if !ok {
-            highlight_lines(get_span(id))
-            gala_panicf("Symbol \"{}\" doesn't exist.", i.name)
+            // not a value, maybe a type name (`Color` in `Color.RED`)
+            tid, is_type := scope_find_type(s, i.name)
+            if !is_type {
+                highlight_lines(get_span(id))
+                gala_panicf("Symbol \"{}\" doesn't exist.", i.name)
+            }
+            reject_bare_generic(tid, get_span(id))
+            ctx.expr_types[id] = tid // marks this node as "names a type"
+            return
         }
         if get_obj(n).kind == .Constant {
-            // replaces this node with a resolved clone of the constant's value
             inline_constant(id, n)
         } else {
             ctx.expr_objects[id] = n
@@ -1316,6 +1330,8 @@ resolve_expr :: proc(s: ^Scope, id: ExprId) {
         }
         ctx.expr_types[id] = t
     }
+    case ImplicitSelector: {
+    }
     case: debugln(i); panic("Impl")
     }
 }
@@ -1422,6 +1438,126 @@ resolve_stmt :: proc(s: ^Scope, id: StmtId) {
     case: debugln(i); panic("Impl")
     }
 }
+
+// Evaluates an integer constant expression: literals, unary `-`, and
+// + - * / % & | ^ << >>. Named constants are already inlined by resolve_expr,
+// so resolve first, then fold the tree. `why` explains a failure.
+fold_const_int :: proc(s: ^Scope, id: ExprId) -> (v: i64, ok: bool, why: string) {
+    resolve_expr(s, id)
+    return fold_int_node(id)
+}
+
+fold_int_node :: proc(id: ExprId) -> (v: i64, ok: bool, why: string) {
+    #partial switch e in get_expr(id) {
+    case Number:
+        n, good := parse_integer_literal(e.text) // floats like 0.5 fail here
+        if !good do return 0, false, "not an integer literal"
+        return n, true, ""
+
+    case UnNegative:
+        x, xok, xwhy := fold_int_node(e.expr)
+        if !xok do return 0, false, xwhy
+        if x == min(i64) do return 0, false, "overflow"
+        return -x, true, ""
+
+    case Binop:
+        l, lok, lwhy := fold_int_node(e.left)
+        if !lok do return 0, false, lwhy
+        r, rok, rwhy := fold_int_node(e.right)
+        if !rok do return 0, false, rwhy
+
+        #partial switch e.kind {
+        case .Addition:
+            if (r > 0 && l > max(i64) - r) || (r < 0 && l < min(i64) - r) do return 0, false, "overflow"
+            return l + r, true, ""
+        case .Subtraction:
+            if (r < 0 && l > max(i64) + r) || (r > 0 && l < min(i64) + r) do return 0, false, "overflow"
+            return l - r, true, ""
+        case .Multiply:
+            if (l == -1 && r == min(i64)) || (r == -1 && l == min(i64)) do return 0, false, "overflow"
+            p := l * r
+            if l != 0 && p / l != r do return 0, false, "overflow"
+            return p, true, ""
+        case .Divide, .Modulo:
+            if r == 0 do return 0, false, "division by zero"
+            if l == min(i64) && r == -1 do return 0, false, "overflow"
+            return (l / r if e.kind == .Divide else l % r), true, ""
+        case .BitAnd: return l & r, true, ""
+        case .BitOr:  return l | r, true, ""
+        case .BitXor: return l ~ r, true, ""
+        case .ShiftLeft, .ShiftRight:
+            if r < 0 || r >= 64 do return 0, false, "shift count out of range"
+            return (l << u64(r) if e.kind == .ShiftLeft else l >> u64(r)), true, ""
+        }
+        return 0, false, "operator not allowed in a constant integer"
+    }
+    return 0, false, "not a constant integer expression"
+}
+// Shared by `enum Name {..}` items and anonymous `enum {..}` specifiers.
+// Returns the base type and the folded variants.
+resolve_enum_body :: proc(
+    s: ^ModuleScope,
+    backing: ^TypeSpecifier,
+    members: []EnumMember,
+    span: Span,
+    name: string,
+) -> (base: TypeId, variants: []EnumVariant) {
+    if backing != nil {
+        if ts_is_generic(backing^) {
+            highlight_lines(span)
+            gala_panicf("The base type of enum \"{}\" can't be generic.", name)
+        }
+        base = resolve_type_specifier(s, backing^, allow_generic_dec=false)
+        if !is_valid_enum_base(base) {
+            highlight_lines(span)
+            gala_panicf("The base type of enum \"{}\" must be an integer type.", name)
+        }
+    } else {
+        base = ty_from_name("i64") // default base
+    }
+
+    if len(members) == 0 {
+        highlight_lines(span)
+        gala_panicf("Enum \"{}\" has no variants.", name)
+    }
+
+    variants = make([]EnumVariant, len(members))
+    declared := make(map[string]Span)
+    defer delete(declared)
+
+    for m, idx in members {
+        if first, dup := declared[m.name]; dup {
+            highlight_lines(m.span)
+            highlight_lines(first)
+            gala_panicf("Duplicate variant \"{}\" in enum \"{}\". First declared here.", m.name, name)
+        }
+        declared[m.name] = m.span
+
+        value: i64
+        if expr, has := m.value.(ExprId); has {
+            v, ok, why := fold_const_int(s, expr) // same folding as `::` constants
+            if !ok {
+                highlight_lines(m.span)
+                gala_panicf("Value of variant \"{}\" must be a constant integer {}.", m.name, why)
+            }
+            value = v
+        } else if idx > 0 {
+            prev := variants[idx - 1].value
+            if prev == max(i64) {
+                highlight_lines(m.span)
+                gala_panicf("Variant \"{}\" overflows: the previous value is already the largest i64.", m.name)
+            }
+            value = prev + 1
+        } // else: first member, value stays 0
+
+        if !enum_value_fits(base, value) {
+            highlight_lines(m.span)
+            gala_panicf("Value {} of variant \"{}\" doesn't fit in the base type of enum \"{}\".", value, m.name, name)
+        }
+        variants[idx] = {m.name, value}
+    }
+    return
+}
 resolve_items :: proc(s: ^ModuleScope, items: []ItemId) {
     ctx := get_ctx();
     for id in items {
@@ -1517,6 +1653,23 @@ resolve_items :: proc(s: ^ModuleScope, items: []ItemId) {
         case Forward, Import: {}
         case TypeAlias: {
             s.ty_exports[i.new_name] = resolve_alias(s, id)
+        }
+        case EnumDec: {
+            tid, ok := ctx.item_types[id]; assert(ok)
+            base, variants := resolve_enum_body(s, i.backing, i.members, get_span(id), i.name)
+
+            et := Type{}
+            et.kind = .Enum
+            et.name = i.name
+            et.enumeration = {
+                is_anonymous = false,
+                base         = base,
+                variants     = variants,
+            }
+            get_type(tid)^ = et
+
+            delete_key(&s.ty_forward, i.name)
+            s.types[i.name] = tid
         }
         case: panic("impl")
         }

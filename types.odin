@@ -514,7 +514,8 @@ struct_field_offset_by_name :: proc(
 }
 
 is_untyped :: proc(ty: TypeId) -> bool {
-    return is_numeric_untyped(ty) || get_type(ty).kind == .UntypedStruct
+    k := get_type(ty).kind
+    return is_numeric_untyped(ty) || k == .UntypedStruct || k == .UntypedSelector
 }
 is_void :: proc(ty: TypeId) -> bool {
     return get_type(ty).kind == .Void
@@ -826,7 +827,7 @@ intern_type :: proc(t: Type) -> TypeId {
         t.kind == .UntypedInteger || t.kind == .UntypedFloat || t.kind == .UntypedStruct ||
         t.kind == .FixedSizeArray || t.kind == .Slice || t.kind == .String || t.kind == .Any ||
         t.kind == .Union || (t.kind == .Struct && t.structure.is_anonymous) ||
-        (t.kind == .Enum && t.enumeration.is_anonymous)) // ENUM
+        (t.kind == .Enum && t.enumeration.is_anonymous) || t.kind == .UntypedSelector)
     for ty, id in get_ctx().types {
         if type_equal(ty, t) { return TypeId(id) }
     }

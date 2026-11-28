@@ -11,6 +11,13 @@ TcContext :: struct {
 tctx := TcContext{}
 
 
+// 100% ai
+// why `.name` doesn't fit `to`, for error messages
+selector_mismatch :: proc(to, selector: TypeId) -> string {
+    name := get_type(selector).name
+    if !is_enum(to) do return fmt.aprintf("Can't use \".{}\" as {}: it's not an enum.", name, tts(to))
+    return fmt.aprintf("Enum {} has no variant \"{}\".", tts(to), name)
+}
 // ai
 can_coerce_to :: proc(to, target: TypeId) -> bool {
     src := get_type(target)
@@ -27,6 +34,10 @@ can_coerce_to :: proc(to, target: TypeId) -> bool {
     case .UntypedStruct:
         if is_generic(to) do return false
         return untyped_struct_fits(dst, src)
+    case .UntypedSelector:
+        if dst.kind != .Enum do return false
+        _, found := enum_variant_value(to, src.name)
+        return found
     }
 
     // already typed, so it's just identity
@@ -173,7 +184,8 @@ propagate_type :: proc(t: TypeId, id: ExprId) {
     }
     case Len, SizeOf, Number:
         get_ctx().tc_types[id] = t
-
+   case ImplicitSelector:
+        if !is_enum(t) do panic("propagate_type: selector settled on a non-enum")
     case: debugln(i); panic("impl")
     }
     get_ctx().tc_types[id] = t
@@ -236,6 +248,22 @@ binop :: proc(kind: BinopKind, e1, e2: ExprId, loc:=#caller_location) -> (TypeId
         propagate_type(to, e2)
         return t, ok, msg
     }
+
+    // enum vs `.VARIANT` (`c == .RED`): the selector takes the enum's type
+    if (is_enum(t1) && get_type(t2).kind == .UntypedSelector) ||
+       (get_type(t1).kind == .UntypedSelector && is_enum(t2)) {
+        en    := t1 if is_enum(t1) else t2
+        other := t2 if is_enum(t1) else t1
+        if !can_binop(en, kind) {
+            return 0, false, fmt.aprintf("Can't binop type {} with op {}", tts(en), kind)
+        }
+        if !can_coerce_to(en, other) do return 0, false, selector_mismatch(en, other)
+        t, to, ok, msg := binop_res_ty(kind, en)
+        propagate_type(to, e1)
+        propagate_type(to, e2)
+        return t, ok, msg
+    }
+
     if !is_numeric(t1) {
         highlight_lines(get_span(e1))
         gala_panicf("Expression is not numeric (got {})", tts(t1));
@@ -1265,6 +1293,21 @@ tc_expr :: proc(id: ExprId) {
         ctx.tc_types[id] = new_ty
     }
     case FieldAccess: {
+        // `Color.RED`: the target names an enum type, there's no value to check
+        if _, is_sym := get_expr(i.target).(Symbol); is_sym {
+            if tid, names_type := ctx.expr_types[i.target]; names_type {
+                if !is_enum(tid) {
+                    highlight_lines(span)
+                    gala_panicf("Can't access \"{}\" on type {}, only enums have members.", i.field, tts(tid))
+                }
+                if _, found := enum_variant_value(tid, i.field); !found {
+                    highlight_lines(span)
+                    gala_panicf("Enum {} has no variant \"{}\".", tts(tid), i.field)
+                }
+                ctx.tc_types[id] = tid
+                return
+            }
+        }
         tc_expr(i.target)
         tid := expr_ty(i.target)
         fields, ok := struct_fields(tid)
@@ -1318,6 +1361,10 @@ tc_expr :: proc(id: ExprId) {
         ctx.tc_types[id] = to
     }
     case Symbol: {
+        if _, names_type := ctx.expr_types[id]; names_type {
+            highlight_lines(span)
+            gala_panicf("\"{}\" is a type, not a value.", i.name)
+        }
         oid := expr_obj(id)
         o := get_obj(oid);
         if o.type == nil { // ??? shouldn't happen at all
@@ -1483,6 +1530,11 @@ tc_expr :: proc(id: ExprId) {
         }
         ctx.tc_types[id] = tyid
     }
+    case ImplicitSelector: {
+        t := Type{kind = .UntypedSelector, name = i.field}
+        append(&ctx.types, t)
+        ctx.tc_types[id] = TypeId(len(ctx.types) - 1)
+    }
     case: debugln(i); panic("impl")
     }
 }
@@ -1545,6 +1597,8 @@ get_assignable_default_type :: proc(t: TypeId) -> (TypeId, bool, string) {
         #partial switch get_type(t).kind {
         case .UntypedInteger: return ty_from_name("i64"), true, ""
         case .UntypedFloat: return ty_from_name("f64"), true, ""
+        case .UntypedSelector:
+            return 0, false, fmt.aprintf("can't infer an enum from \".{}\" alone, write Enum.{} or give the variable a type", get_type(t).name, get_type(t).name)
         case: return 0, false, "can't determine valid type from expression (only untyped numbers are inferable)"
         }
     }
@@ -1966,6 +2020,7 @@ tc_items :: proc(items: []ItemId) {
         }
         case TypeAlias, Import, Forward: {}
         case ConstDec: {} // ignore, will be replaced
+        case EnumDec: {}
         case: debugln(i); panic("impl")
         }
     }
@@ -1982,6 +2037,15 @@ is_known_at_comptime :: proc(id: ExprId) -> bool {
 
     #partial switch k in get_expr(id) {
     case Symbol:
+        o, ok := get_ctx().expr_objects[id]
+        if !ok { 
+            panic("huh")
+        }
+        obj := get_obj(o)
+        if obj.kind != .FunctionSymbol && obj.kind != .Constant {
+            highlight_lines(get_span(id))
+            gala_panicf("Constant symbols must be global functions or constants (got {}).", obj)
+        }
         return true
 
     case Number, String, BoolLitTrue, BoolLitFalse:

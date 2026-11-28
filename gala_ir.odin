@@ -350,12 +350,25 @@ lower_type :: proc(l: ^Lowerer, tid: TypeId) -> IRTypeId {
     case .Union:
         r = add_ir_type(l, IRBlob{size = u32(type_size(tid)), align = u32(type_align(tid))})
 
+    case .Enum: r = lower_type(l, t.enumeration.base)
     case:
         gala_panic("lower_type: unexpected kind", t.kind)
     }
 
     l.type_cache[tid] = r
     return r
+}
+// what an enum is at runtime: its base integer type
+repr_type :: proc(t: TypeId) -> TypeId {
+    if b, ok := enum_base(t); ok do return b
+    return t
+}
+
+// negative values go through Neg, same as `-1` does everywhere else,
+// so the backend never sees a "negative" IRIntLit
+enum_const :: proc(ty: IRTypeId, v: i64) -> IRExpr {
+    if v >= 0 do return int_lit(ty, u64(v))
+    return IRExpr{ty, IRUnary{.Neg, new_expr_from(int_lit(ty, u64(-v)))}}
 }
 
 // Variadics depend on the calling convention:
@@ -573,6 +586,15 @@ build_type_table :: proc(l: ^Lowerer) {
                 fields[j] = IRTypeField{name = f.name, type = type_index(l, f.type), offset = 0}
             }
             info.fields = fields
+        case .Enum:
+            info.size = u64(type_size(tid))
+            info.elem = type_index(l, t.enumeration.base)
+            fields := make([]IRTypeField, len(t.enumeration.variants))
+            for v, j in t.enumeration.variants {
+                // `offset` holds the variant's value (bits reinterpreted as u64)
+                fields[j] = IRTypeField{name = v.name, type = info.elem, offset = u64(v.value)}
+            }
+            info.fields = fields
 
         case .Generic, .Invalid, .UntypedInteger, .UntypedFloat, .UntypedStruct:
             gala_panicf("type \"%s\" reached the type table (not concrete)", tts(tid))
@@ -689,7 +711,7 @@ declare_item :: proc(l: ^Lowerer, mod: ModId, id: ItemId) {
         declare_global(l, mod, id)
     case  ConstDec: {} // ignore
 
-    case TypeAlias, Import, Forward:
+    case TypeAlias, Import, Forward, EnumDec:
         // nothing to emit
     }
 }
@@ -1053,7 +1075,7 @@ lower_expr :: proc(fb: ^FnBuilder, id: ExprId) -> IRExpr {
     gt := ir_expr_ty(l, id)
     ty := lower_type(l, gt)
 
-    #partial switch e in get_expr(id) {
+    switch e in get_expr(id) {
     case Number:
         if is_float(gt) || get_type(gt).kind == .UntypedFloat {
             v, _ := strconv.parse_f64(e.text)
@@ -1144,6 +1166,14 @@ lower_expr :: proc(fb: ^FnBuilder, id: ExprId) -> IRExpr {
 
     case TypeInfoOf:
         return IRExpr{ty, IRTypeInfoRef{new_expr_from(lower_expr(fb, e.expr))}}
+    case ImplicitSelector:
+        // `.RED`: the checker settled our type on the enum, so gt is the enum
+        v, found := enum_variant_value(gt, e.field)
+        if !found {
+            highlight_lines(get_span(id))
+            gala_panicf("enum {} has no variant \"%s\"", tts(gt), e.field)
+        }
+        return enum_const(ty, v)
     }
     highlight_lines(get_span(id))
     gala_panic("lower_expr: unhandled expression")
@@ -1218,6 +1248,7 @@ lower_binop :: proc(fb: ^FnBuilder, b: Binop, ty: IRTypeId) -> IRExpr {
 
 // picks the exact IR op from the *operand* type
 make_binop :: proc(fb: ^FnBuilder, k: BinopKind, lhs, rhs: IRExpr, operand: TypeId) -> IRExpr {
+    operand := repr_type(operand)
     l := fb.l
     f   := is_float(operand) || get_type(operand).kind == .UntypedFloat
     sgn := is_integer_signed(operand) || get_type(operand).kind == .UntypedInteger
@@ -1249,6 +1280,16 @@ make_binop :: proc(fb: ^FnBuilder, k: BinopKind, lhs, rhs: IRExpr, operand: Type
 
 lower_field_access :: proc(fb: ^FnBuilder, e: FieldAccess, ty: IRTypeId) -> IRExpr {
     l := fb.l
+
+    // `Color.RED`: the target names an enum type, the whole thing is the variant's constant
+    if _, is_sym := get_expr(e.target).(Symbol); is_sym {
+        if tid, names_type := l.c.expr_types[e.target]; names_type {
+            v, found := enum_variant_value(tid, e.field)
+            if !found do gala_panicf("enum {} has no variant \"%s\"", tts(tid), e.field)
+            return enum_const(ty, v)
+        }
+    }
+
     base_gt := ir_expr_ty(l, e.target)
     base := lower_expr(fb, e.target)
 
@@ -1506,7 +1547,8 @@ lower_fn_lit :: proc(fb: ^FnBuilder, e: FnLit, gt: TypeId, ty: IRTypeId) -> IREx
 
 lower_cast :: proc(fb: ^FnBuilder, target: ExprId, to_gt: TypeId, to: IRTypeId) -> IRExpr {
     l := fb.l
-    from_gt := ir_expr_ty(l, target)
+    from_gt := repr_type(ir_expr_ty(l, target))
+    to_gt := repr_type(to_gt)
     operand := lower_expr(fb, target)
 
     from_f, to_f := is_float(from_gt), is_float(to_gt)
@@ -1585,7 +1627,7 @@ lower_c_vararg :: proc(fb: ^FnBuilder, id: ExprId) -> IRExpr {
     gt := ir_expr_ty(l, id)
     e := lower_expr(fb, id)
 
-    #partial switch get_type(gt).kind {
+    #partial switch get_type(repr_type(gt)).kind {
     case .Flt32:
         return IRExpr{l.t_f64, IRConvert{.FPExt, new_expr_from(e)}}
     case .Int_8, .Int16:

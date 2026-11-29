@@ -3,3 +3,13 @@
 } else {
     forward import "core/mem_posix.gala";
 }
+fn copy_any(v: any, out: ^any, al: Allocator): bool {
+    size := cast(u64)type_info(v.id)^.size
+    out^ = v
+    if size == 0 { return true }
+    p := alloc(size, align_for_size(size), al)
+    if p == 0 { return false }
+    mem_copy(p, cast(rawptr)v.data, size)
+    out^.data = p
+    return true
+}

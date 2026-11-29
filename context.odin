@@ -252,9 +252,9 @@ get_item :: proc(id: ItemId) -> ^Item {
     return &get_ctx.items[id]
 }
 get_type :: proc(id: TypeId) -> ^Type {
-    get_ctx := cast(^Context)context.user_ptr
-    assert(int(id) < len(get_ctx.types));
-    return &get_ctx.types[id]
+    ctx := cast(^Context)context.user_ptr
+    assert(int(id) < len(ctx.types));
+    return &ctx.types[id]
 }
 get_obj :: proc(id: ObjId) -> ^Object {
     get_ctx := cast(^Context)context.user_ptr

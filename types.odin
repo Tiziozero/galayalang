@@ -692,29 +692,34 @@ is_concrete_type :: proc(id: TypeId) -> bool {
 
     panic("impl")
 }
+// fix recursive types
 is_generic :: proc(id: TypeId) -> bool {
-    t := get_type(id);
+    visited := make(map[TypeId]struct{}, context.temp_allocator)
+    return is_generic_visit(id, &visited)
+}
+
+is_generic_visit :: proc(id: TypeId, visited: ^map[TypeId]struct{}) -> bool {
+    if id in visited^ do return false   // already explored (or in progress) on this query
+    visited^[id] = {}
+
+    t := get_type(id)
     #partial switch t.kind {
     case .Generic: return true
-    case .Function: {
-        for a in t.fn.args { if is_generic(a.ty) do return true }
-        if is_generic(t.fn.ret_ty) do return true
-        if t.fn.is_variadic do if is_generic(t.fn.variadic_ty) do return true
-    }
-    case .Slice:          return is_generic(t.slice.type)
-    case .FixedSizeArray: return is_generic(t.fixed_size_array.type)
-    case .Struct: {
+    case .Function:
+        for a in t.fn.args { if is_generic_visit(a.ty, visited) do return true }
+        if is_generic_visit(t.fn.ret_ty, visited) do return true
+        if t.fn.is_variadic do if is_generic_visit(t.fn.variadic_ty, visited) do return true
+    case .Slice:          return is_generic_visit(t.slice.type, visited)
+    case .FixedSizeArray: return is_generic_visit(t.fixed_size_array.type, visited)
+    case .Struct:
         for a in t.structure.fields {
-            if is_generic(a.type) do return true
+            if is_generic_visit(a.type, visited) do return true
         }
-    }
-    case .Pointer: return is_generic(t.ptr)
-    case .Union: {
+    case .Pointer: return is_generic_visit(t.ptr, visited)
+    case .Union:
         for f in t.union_fields {
-            if is_generic(f.type) do return true
+            if is_generic_visit(f.type, visited) do return true
         }
-    }
-    // ENUM: no case, enums are never generic (falls through to false)
     }
     return false
 }

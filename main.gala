@@ -456,7 +456,7 @@ fn main(): i32 {
         a = translate(a, 100, -200)
         push_action(s, &a)
         a = function_t(fn(_i, _t: f32): f32 => _i + 10 *_t, -400, 400, t)
-        push_action(s, &a);
+        push_action(s, &a)
 
         (fn() {
 

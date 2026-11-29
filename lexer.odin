@@ -49,6 +49,7 @@ Token :: struct {
     kind: TokenKind,
     text: string,
     kw: Keyword,
+    nl_before: bool, // a newline sits between the previous token and this one
 }
 
 is_alpha :: proc(c: byte) -> bool {
@@ -131,9 +132,18 @@ keyword_token :: proc(ident: string, span: Span) -> (tok: Token, ok: bool) {
 lex_file :: proc(buf: []byte) -> [dynamic]Token {
     tokens := make([dynamic]Token, context.allocator)
     i := 0
+    pending_nl := false
+    last_len := 0
     for i < len(buf) {
+        // a token was appended last iteration: stamp it, then reset
+        if len(tokens) > last_len {
+            tokens[last_len].nl_before = pending_nl
+            pending_nl = false
+            last_len = len(tokens)
+        }
         c := buf[i]
         if is_space(c) {
+            if c == '\n' do pending_nl = true
             i += 1
         } else if c == '/' && byte_at(buf, i+1) == '/' {
             // line comment: skip to end of line
@@ -319,6 +329,9 @@ lex_file :: proc(buf: []byte) -> [dynamic]Token {
             })
             i += op_len
         }
+    }
+    if len(tokens) > last_len {
+        tokens[last_len].nl_before = pending_nl
     }
     append(&tokens, Token{kind=.EOF})
     return tokens

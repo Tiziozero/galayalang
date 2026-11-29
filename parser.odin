@@ -474,7 +474,7 @@ parse_postfix :: proc(p: ^Parser) -> ExprId {
             t = add_expr(
                 GenericInst{target=t, args=targs},
                 Span{file_name=current_file, start=start, end=tspan.end},)
-        } else if is_symbol(current_token(p), "(") {
+        } else if is_symbol(current_token(p), "(") && !current_token(p).nl_before {
             t = parse_call(p, t)
         } else if is_symbol(current_token(p), ".") {
             consume_token(p)
@@ -483,7 +483,7 @@ parse_postfix :: proc(p: ^Parser) -> ExprId {
                 FieldAccess{target=t, field=ident.text},
                 Span{file_name=current_file, start=start, end=ident.span.end},
             )
-        } else if is_symbol(current_token(p), "[") {
+        } else if is_symbol(current_token(p), "[") && !current_token(p).nl_before {
             t = parse_index_or_slice(p, t)
         } else if is_symbol(current_token(p), "^") {
             caret := consume_token(p)

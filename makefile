@@ -2,7 +2,7 @@ all: galac
 	./galac main.gala -o:prog -l:libraylib.so.620
 	LD_LIBRARY_PATH=. ./prog
 debug: galac
-	./galac main.gala -o:prog -debug
+	./galac main.gala -o:prog -l:libraylib.so.620 -debug
 	LD_LIBRARY_PATH=. ./prog
 tour: galac tour.gala
 	./galac tour.gala -o:tour -debug

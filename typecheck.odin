@@ -941,8 +941,17 @@ tc_fn_call :: proc(id: ExprId) {
     }
 
     tc_expr(f.target)
-    ct := get_type(expr_ty(f.target))
-    assert(ct.kind == .Function)
+    tid := expr_ty(f.target)
+    if _, has := get_ctx().tc_types[f.target]; !has {
+        highlight_lines(get_span(f.target))
+        debugln("callee expr:", get_expr(f.target))
+        gala_panicf("compiler bug: call target was never typechecked (expr {}).", f.target)
+    }
+    ct := get_type(tid)
+    if ct.kind != .Function {
+        highlight_lines(get_span(f.target))
+        gala_panicf("Can't call a value of type {}.", tts(tid))
+    }
     fn := ct.fn
     if fn.is_generic {
         // `f(x)` on a generic fn: everything is inferred
@@ -1528,6 +1537,7 @@ tc_expr :: proc(id: ExprId) {
             highlight_lines(span)
             gala_panicf("function literal returns {} but not every path returns a value.", tts(ret_ty))
         }
+        debugln("TY", get_type(tyid))
         ctx.tc_types[id] = tyid
     }
     case ImplicitSelector: {

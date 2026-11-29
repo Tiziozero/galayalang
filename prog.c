@@ -906,6 +906,7 @@ void gala_init_globals(void);
 static float _G4main7lambda0(float);
 static float _G4main7lambda1(float);
 static float _G4main7lambda2(float, float);
+static void _G4main7lambda3(void);
 
 static T12 gala_tf_4[2] = {
     { .f0 = { .f0 = (void*)"kind", .f1 = 4 }, .f1 = 7ULL, .f2 = 0ULL },
@@ -2918,6 +2919,7 @@ uint32_t gala_main(void) {
         (void)(_G4main11push_action(l2, ((void*)&(l16))));
         l16 = _G4main10function_t(((void*)_G4main7lambda2), ((float)(-(((float)400)))), ((float)400), l15);
         (void)(_G4main11push_action(l2, ((void*)&(l16))));
+        (void)(_G4main7lambda3());
         (void)(BeginDrawing());
         (void)(ClearBackground(((T210){ ((uint8_t)10ULL), ((uint8_t)10ULL), ((uint8_t)10ULL), ((uint8_t)255ULL) })));
         (void)(_G4main11state_flush(l2));
@@ -2952,6 +2954,9 @@ static float _G4main7lambda1(float l0) {
 
 static float _G4main7lambda2(float l0, float l1) {
     return ((float)((l0) + (((float)((((float)10)) * (l1))))));
+}
+
+static void _G4main7lambda3(void) {
 }
 
 int main(void) {

@@ -132,14 +132,14 @@ accept_symbol :: proc(p: ^Parser, s: string) -> bool {
     return false
 }
 
-expect_symbol :: proc(p: ^Parser, str: string) -> Token {
+expect_symbol :: proc(p: ^Parser, str: string, loc:=#caller_location) -> Token {
     c := current_token(p)
     if c.kind != .Symbol {
-        highlight_lines(cur_file(), c.span)
+        highlight_lines(cur_file(), c.span, loc)
         gala_panicf("Expected symbol \"{}\", got: {}", str, c)
     }
     if c.text != str {
-        highlight_lines(cur_file(), c.span)
+        highlight_lines(cur_file(), c.span, loc)
         gala_panic("Expected", str, "got:", c.text)
     }
     return consume_token(p)

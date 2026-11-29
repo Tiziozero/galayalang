@@ -14,6 +14,10 @@ enum ActionKind: u32 {
 }
 alias float = f64
 
+// A point map: takes a vertex, returns where it ends up.
+// Works on any action because every action is tessellated to vertices first.
+alias PointMap = fn(p: Vector2, data: []any): Vector2
+
 struct Action {
     kind: ActionKind,
     data: union {
@@ -34,17 +38,24 @@ struct Action {
             data: []any,   // slice AND pointed-to values live in the allocator given to function_any
         },
         transformed: struct {
-            inner: ^Action,                          // copy of the original action, in the allocator
-            t: fn(i, v: f32, data: []any): f32,      // i = input x, v = inner result, returns new y
-            data: []any,                             // extra args for t, deep-copied
+            inner: ^Action,      // copy of the original action (ANY kind), in the allocator
+            t: PointMap,         // applied to every vertex of inner
+            data: []any,         // extra args for t, deep-copied
         },
     }
+}
+
+// Scratch vertex buffer used when tessellating. 4096 = POLY_CAP below.
+struct Poly {
+    pts: [4096]Vector2,
+    n: int,
 }
 
 struct State {
     actions: [1024]Action,
     count: int,
     frame: Allocator,      // per-frame allocator; owner resets it each frame
+    poly: Poly,            // scratch for tessellation at flush time
 }
 
 fn sin_tao(i: float): float {
@@ -58,6 +69,8 @@ fn transform(f: $T, t: fn(target: T): T): T {
 
 WIDTH   :: 800
 HEIGHT  :: 800
+POLY_CAP :: 4096
+CIRCLE_SEGS :: 64
 
 // ============================================================
 // Raw drawing (executed at flush time)
@@ -115,68 +128,107 @@ fn draw_function_any(f: fn(i: f32, data: []any): f32, x1, x2: f32, data: []any) 
     }
 }
 
+// Draws a tessellated shape. One vertex = a dot, otherwise a connected line strip.
+fn draw_polyline(p: ^Poly) {
+    if p^.n == 0 { return }
+    if p^.n == 1 {
+        draw_point(p^.pts[0].x, p^.pts[0].y)
+        return
+    }
+    i := 1
+    while i < p^.n {
+        draw_line(p^.pts[i-1].x, p^.pts[i-1].y, p^.pts[i].x, p^.pts[i].y)
+        i += 1
+    }
+}
+
 // ============================================================
-// Evaluating function-like actions
+// Tessellation: any action -> vertices (this is what makes
+// `transformed` work on everything)
 // ============================================================
-fn is_function_kind(k: ActionKind): bool {
-    return k == ActionKind.Function || k == ActionKind.FunctionT
-        || k == ActionKind.FunctionAny || k == ActionKind.Transformed
+fn poly_push(p: ^Poly, x, y: f32) {
+    if p^.n >= 4096 { return }   // buffer full: drop
+    p^.pts[p^.n] = { x, y }
+    p^.n += 1
 }
 
-fn action_x1(a: ^Action): f32 {
-    if a^.kind == ActionKind.Function { return a^.data.function.x1 }
-    if a^.kind == ActionKind.FunctionT { return a^.data.function_t.x1 }
-    if a^.kind == ActionKind.FunctionAny { return a^.data.function_any.x1 }
-    if a^.kind == ActionKind.Transformed { return action_x1(a^.data.transformed.inner) }
-    return 0
-}
+// Appends the vertices of `a` to `out`. For Transformed: tessellate the
+// inner action first, then map only the vertices it just added, so
+// transforms stack naturally (inner first, outer last).
+fn tessellate(a: ^Action, out: ^Poly) {
+    k := a^.kind
 
-fn action_x2(a: ^Action): f32 {
-    if a^.kind == ActionKind.Function { return a^.data.function.x2 }
-    if a^.kind == ActionKind.FunctionT { return a^.data.function_t.x2 }
-    if a^.kind == ActionKind.FunctionAny { return a^.data.function_any.x2 }
-    if a^.kind == ActionKind.Transformed { return action_x2(a^.data.transformed.inner) }
-    return 0
-}
+    if k == ActionKind.Point {
+        poly_push(out, a^.data.point.x, a^.data.point.y)
 
-// y at x for any function-like action. Transformed evaluates its inner
-// action first, then feeds the result to the transform (recursively, so
-// transforms stack).
-fn eval_action(a: ^Action, x: f32): f32 {
-    if a^.kind == ActionKind.Function {
+    } else if k == ActionKind.Line {
+        x1 := a^.data.line.x1
+        y1 := a^.data.line.y1
+        x2 := a^.data.line.x2
+        y2 := a^.data.line.y2
+        // subdivide (~1 vertex per 4 units) so non-linear transforms can bend it
+        dx := x2 - x1
+        dy := y2 - y1
+        d := sqrtf(dx*dx + dy*dy)
+        n := cast(int)(d / 4) + 1
+        i := 0
+        while i <= n {
+            u := cast(f32)i / cast(f32)n
+            poly_push(out, x1 + dx*u, y1 + dy*u)
+            i += 1
+        }
+
+    } else if k == ActionKind.Circle {
+        cx := a^.data.circle.x
+        cy := a^.data.circle.y
+        r := a^.data.circle.r
+        tau := cast(f32)(2.0*PI)
+        i := 0
+        while i <= CIRCLE_SEGS {   // <= so the polygon closes
+            ang := tau * cast(f32)i / cast(f32)CIRCLE_SEGS
+            poly_push(out, cx + r*cosf(ang), cy + r*sinf(ang))
+            i += 1
+        }
+
+    } else if k == ActionKind.Function {
         f := a^.data.function.f
-        return f(x)
-    }
-    if a^.kind == ActionKind.FunctionT {
-        f := a^.data.function_t.f
-        return f(x, a^.data.function_t.t)
-    }
-    if a^.kind == ActionKind.FunctionAny {
-        f := a^.data.function_any.f
-        return f(x, a^.data.function_any.data)
-    }
-    if a^.kind == ActionKind.Transformed {
-        v := eval_action(a^.data.transformed.inner, x)
-        t := a^.data.transformed.t
-        return t(x, v, a^.data.transformed.data)
-    }
-    return 0
-}
+        x := a^.data.function.x1
+        x2 := a^.data.function.x2
+        while x <= x2 {
+            poly_push(out, x, f(x))
+            x += 1
+        }
 
-fn draw_transformed(a: ^Action) {
-    x1 := action_x1(a)
-    x2 := action_x2(a)
-    if x1 > x2 { return }
-    x := x1
-    px := x
-    py := eval_action(a, x)
-    x += 1
-    while x <= x2 {
-        y := eval_action(a, x)
-        draw_line(px, py, x, y)
-        px = x
-        py = y
-        x += 1
+    } else if k == ActionKind.FunctionT {
+        f := a^.data.function_t.f
+        t := a^.data.function_t.t
+        x := a^.data.function_t.x1
+        x2 := a^.data.function_t.x2
+        while x <= x2 {
+            poly_push(out, x, f(x, t))
+            x += 1
+        }
+
+    } else if k == ActionKind.FunctionAny {
+        f := a^.data.function_any.f
+        d := a^.data.function_any.data
+        x := a^.data.function_any.x1
+        x2 := a^.data.function_any.x2
+        while x <= x2 {
+            poly_push(out, x, f(x, d))
+            x += 1
+        }
+
+    } else if k == ActionKind.Transformed {
+        start := out^.n
+        tessellate(a^.data.transformed.inner, out)
+        t := a^.data.transformed.t
+        d := a^.data.transformed.data
+        i := start
+        while i < out^.n {
+            out^.pts[i] = t(out^.pts[i], d)
+            i += 1
+        }
     }
 }
 
@@ -255,24 +307,37 @@ fn function_any(al: Allocator, f: fn(i: f32, data: []any): f32, x1, x2: f32, _da
     return a
 }
 
-// Wraps a function-like action: at draw time `inner` is evaluated and its
-// result v goes through t(i, v, data), whose return value is what's plotted.
+// Wraps ANY action (point, line, circle, function, even another Transformed).
+// At draw time the inner action is tessellated to vertices and every vertex
+// goes through t(p, data); the mapped vertices are what's drawn.
 // `inner` is copied into `al`, as are the extra args, so nothing needs to
-// outlive this call. Non-function inners give FuckassNothing.
-fn transformed(al: Allocator, inner: Action, t: fn(i, v: f32, data: []any): f32, _data: ..any): Action {
+// outlive this call. FuckassNothing inners give FuckassNothing.
+fn transformed(al: Allocator, inner: Action, t: PointMap, _data: ..any): Action {
     a: Action = { .FuckassNothing, { point = { 0, 0 } } }
-    if !is_function_kind(inner.kind) { return a }
+    if inner.kind == ActionKind.FuckassNothing {
+        println("inner is nothing")
+        return a
+    }
 
     p := new::<Action>(al)
-    if p == 0 { return a }
+    if p == 0 {
+        println("Failed to allocate for p")
+        return a
+    }
     p^ = inner
 
     n := len(_data)
     copy := make_slice::<any>(n, al)
-    if len(copy) != n { return a }
+    if len(copy) != n {
+        println("Failed to allocate for data")
+        return a
+    }
     i := 0
     while i < n {
-        if !copy_any(_data[i], &copy[i], al) { return a }
+        if !copy_any(_data[i], &copy[i], al) {
+            println("Failed to copy any", i)
+            return a
+        }
         i += 1
     }
 
@@ -280,7 +345,7 @@ fn transformed(al: Allocator, inner: Action, t: fn(i, v: f32, data: []any): f32,
     a.data.transformed.inner = p
     a.data.transformed.t = t
     a.data.transformed.data = copy
-    return a
+    return a;
 }
 
 // ============================================================
@@ -288,7 +353,7 @@ fn transformed(al: Allocator, inner: Action, t: fn(i, v: f32, data: []any): f32,
 // ============================================================
 // Copies *a into the state's queue.
 fn push_action(s: ^State, a: ^Action) {
-    if a^.kind == .FuckassNothing { panic("Can't push action of fuckass nothing to state. {}", a^) }
+    if a^.kind == .FuckassNothing { println("Can't push action of fuckass nothing to state. {}", cast(int)a^.kind); panic() }
     if s^.count >= 1024 { return }   // queue full: drop
     s^.actions[s^.count] = a^
     s^.count += 1
@@ -318,19 +383,19 @@ fn state_flush(s: ^State) {
             draw_function_any(a.data.function_any.f, a.data.function_any.x1,
                               a.data.function_any.x2, a.data.function_any.data)
         } else if a.kind == ActionKind.Transformed {
-            draw_transformed(&a)
+            s^.poly.n = 0
+            tessellate(&a, &s^.poly)
+            draw_polyline(&s^.poly)
         }
         i += 1
     }
 }
 
 // ============================================================
-// Transforms (Action -> Action, usable with transform())
+// Pure-action transforms (Action -> Action, usable with transform()).
+// These only touch the simple kinds; for anything that should also work on
+// functions, use `transformed` with a point map below.
 // ============================================================
-// Parameterised transforms are plain functions, since a fn literal can't
-// capture dx/dy. For transform() use a non-capturing wrapper (see nudge_right).
-// Function kinds (including Transformed) are left alone: shifting them
-// means wrapping the function, which is what `transformed` is for.
 fn translate(a: Action, dx, dy: f32): Action {
     r := a
     if r.kind == ActionKind.Point {
@@ -352,18 +417,52 @@ fn nudge_right(a: Action): Action {
     return translate(a, 50, 0)
 }
 
-// Output transforms for `transformed`: (i, v, data) -> new y.
-// data[0] = scale factor
-fn scale_y(i, v: f32, data: []any): f32 {
+// ============================================================
+// Point maps for `transformed`: (p, data) -> new p
+// ============================================================
+// data[0] = dx, data[1] = dy
+fn tf_shift(p: Vector2, data: []any): Vector2 {
+    dx := any_as::<f32>(data[0])^
+    dy := any_as::<f32>(data[1])^
+    return { p.x + dx, p.y + dy }
+}
+
+// data[0] = angle in radians, around the origin
+fn tf_rotate(p: Vector2, data: []any): Vector2 {
+    ang := any_as::<f32>(data[0])^
+    c := cosf(ang)
+    s := sinf(ang)
+    return { p.x*c - p.y*s, p.x*s + p.y*c }
+}
+
+// data[0] = uniform scale factor, around the origin
+fn tf_scale(p: Vector2, data: []any): Vector2 {
     k := any_as::<f32>(data[0])^
-    return v * k
+    return { p.x * k, p.y * k }
+}
+
+// data[0] = y scale factor (the old scale_y)
+fn tf_squash_y(p: Vector2, data: []any): Vector2 {
+    k := any_as::<f32>(data[0])^
+    return { p.x, p.y * k }
 }
 
 // data[0] = amplitude, data[1] = time
-fn ripple(i, v: f32, data: []any): f32 {
+fn tf_ripple(p: Vector2, data: []any): Vector2 {
     amp := any_as::<f32>(data[0])^
     tm := any_as::<f32>(data[1])^
-    return v + amp * sinf(i/10 + tm * 4)
+    return { p.x, p.y + amp * sinf(p.x/10 + tm * 4) }
+}
+
+// Convenience wrappers so call sites read nicely.
+fn shifted(al: Allocator, a: Action, dx, dy: f32): Action {
+    return transformed(al, a, tf_shift, dx, dy)
+}
+fn rotated(al: Allocator, a: Action, ang: f32): Action {
+    return transformed(al, a, tf_rotate, ang)
+}
+fn scaled(al: Allocator, a: Action, k: f32): Action {
+    return transformed(al, a, tf_scale, k)
 }
 
 fn map(data: []$T, f: fn(i: T): T) {
@@ -404,7 +503,7 @@ fn eclipse_lower(al: Allocator, x, y, a, b: f32): Action {
 }
 
 fn main(): i32 {
-    // State is big (1024 actions), so it gets its own arena.
+    // State is big (actions + poly scratch), so it gets its own arena.
     persistent := arena_make(1 * MB)
     // Per-frame scratch: copied action data lives here, reset every frame.
     frame := arena_make(1 * MB)
@@ -412,10 +511,6 @@ fn main(): i32 {
     s := new::<State>(arena_allocator(&persistent))
     s^.frame = arena_allocator(&frame)
 
-    println("Hello, World! {}", sin_tao(0));
-    println("Hello, World! {}", sin_tao(1));
-    println("Hello, World! {}", sin_tao(2));
-    println("Hello, World! {}", sin_tao(2.25));
     InitWindow(800, 800, clone_cstring("Hello, Raylib!", arena_allocator(&persistent)), )
     SetTargetFPS(60)
 
@@ -435,7 +530,7 @@ fn main(): i32 {
         a = point(-200, 50)
         push_action(s, &a)
 
-        // transform applied to an action before pushing
+        // pure-action transform applied before pushing
         a = transform(point(200, 50), nudge_right)
         push_action(s, &a)
 
@@ -444,24 +539,35 @@ fn main(): i32 {
 
         // the same parabola, squashed to half height
         half: f32 = 0.5
-        a = transformed(s^.frame, function(fn(i: f32): f32 => powf(i/10, 2), -50, 50), scale_y, half)
+        a = transformed(s^.frame, function(fn(i: f32): f32 => powf(i/10, 2), -50, 50), tf_squash_y, half)
         push_action(s, &a)
 
         // upper half of the ellipse with an animated ripple on top
         amp: f32 = 8
-        a = transformed(s^.frame, eclipse_upper(s^.frame, 0, 50, 300, 100), ripple, amp, t)
+        a = transformed(s^.frame, eclipse_upper(s^.frame, 0, 50, 300, 100), tf_ripple, amp, t)
         push_action(s, &a)
 
-        a = eclipse_lower(s^.frame, 0, 50, 300, 100)
-        a = translate(a, 100, -200)
+        // lower half, now actually shifted (translate() ignored functions)
+        a = shifted(s^.frame, eclipse_lower(s^.frame, 0, 50, 300, 100), 100, -200)
         push_action(s, &a)
+
         a = function_t(fn(_i, _t: f32): f32 => _i + 10 *_t, -400, 400, t)
         push_action(s, &a)
 
-        (fn() {
+        // a circle that wobbles (it's a polygon now, so it can deform)
+        a = transformed(s^.frame, circle(0, 0, 100), tf_ripple, amp, t)
+        push_action(s, &a)
 
+        // a point orbiting the origin
+        a = rotated(s^.frame, point(150, 0), t)
+        push_action(s, &a)
 
-        })()
+        // stacking: rippled line, then rotated (inner applies first)
+        a = line(-200, -250, 200, -250)
+        a = transformed(s^.frame, a, tf_ripple, amp, t)
+        a = rotated(s^.frame, a, t * 0.5)
+        push_action(s, &a)
+
         // --- draw everything at once ---
         BeginDrawing()
         ClearBackground({10, 10, 10, 255})

@@ -6,5 +6,6 @@
 fn panic(data: ..any) {
     for i in data { print(data); print(" ") }
     println()
+    for i in data { println(data); println(" ") }
     exit(-1)
 }

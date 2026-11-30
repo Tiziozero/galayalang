@@ -1,0 +1,142 @@
+// stb_image v2.34 bindings for Gala
+import "./core_posix.gala";
+
+// Compile stb_image_impl.c to stb_image.o and link this object into your program.
+// @link("./stb_image.o")
+
+// ============================================================
+// Constants
+// ============================================================
+
+STBI_DEFAULT     :: 0;
+STBI_GREY        :: 1;
+STBI_GREY_ALPHA  :: 2;
+STBI_RGB         :: 3;
+STBI_RGB_ALPHA   :: 4;
+
+STBI_TYPE_UNSUPPORTED :: 0;
+STBI_TYPE_JPEG        :: 1;
+STBI_TYPE_PNG         :: 2;
+STBI_TYPE_GIF         :: 3;
+STBI_TYPE_BMP         :: 4;
+STBI_TYPE_PSD         :: 5;
+STBI_TYPE_PNM         :: 6;
+STBI_TYPE_HDR         :: 7;
+STBI_TYPE_TGA         :: 8;
+
+// ============================================================
+// Types
+// ============================================================
+
+// Result of stbi_info2(). All fields are C int (32-bit).
+struct StbiInfo {
+    type: i32,
+    x: i32,
+    y: i32,
+    comp: i32,
+    is_16_bit: i32,
+    is_hdr: i32,
+    is_iphone_png: i32,
+}
+
+// ============================================================
+// Loading images (8-bit per channel)
+// ============================================================
+
+// Returns a pointer to interleaved pixel data, or null on failure.
+// channels_in_file receives the original channel count.
+// desired_channels: 0 = original, 1 = grey, 2 = grey+alpha, 3 = RGB, 4 = RGBA.
+extern fn stbi_load(
+    filename: ^byte,
+    x: ^i32,
+    y: ^i32,
+    channels_in_file: ^i32,
+    desired_channels: i32
+): ^byte;
+
+extern fn stbi_load_from_memory(
+    buffer: ^byte,
+    _len: i32,
+    x: ^i32,
+    y: ^i32,
+    channels_in_file: ^i32,
+    desired_channels: i32
+): ^byte;
+
+// ============================================================
+// Loading images (16-bit per channel)
+// ============================================================
+
+extern fn stbi_load_16(
+    filename: ^byte,
+    x: ^i32,
+    y: ^i32,
+    channels_in_file: ^i32,
+    desired_channels: i32
+): ^u16;
+
+extern fn stbi_load_16_from_memory(
+    buffer: ^byte,
+    _len: i32,
+    x: ^i32,
+    y: ^i32,
+    channels_in_file: ^i32,
+    desired_channels: i32
+): ^u16;
+
+// ============================================================
+// Loading images (floating-point per channel)
+// ============================================================
+
+extern fn stbi_loadf(
+    filename: ^byte,
+    x: ^i32,
+    y: ^i32,
+    channels_in_file: ^i32,
+    desired_channels: i32
+): ^f32;
+
+extern fn stbi_loadf_from_memory(
+    buffer: ^byte,
+    _len: i32,
+    x: ^i32,
+    y: ^i32,
+    channels_in_file: ^i32,
+    desired_channels: i32
+): ^f32;
+
+// ============================================================
+// Image information
+// ============================================================
+
+extern fn stbi_info(filename: ^byte, x: ^i32, y: ^i32, comp: ^i32): i32;
+extern fn stbi_info_from_memory(buffer: ^byte, _len: i32, x: ^i32, y: ^i32, comp: ^i32): i32;
+extern fn stbi_info2(filename: ^byte): StbiInfo;
+extern fn stbi_info2_from_memory(buffer: ^byte, _len: i32): StbiInfo;
+
+extern fn stbi_is_hdr(filename: ^byte): i32;
+extern fn stbi_is_hdr_from_memory(buffer: ^byte, _len: i32): i32;
+extern fn stbi_is_16_bit(filename: ^byte): i32;
+extern fn stbi_is_16_bit_from_memory(buffer: ^byte, _len: i32): i32;
+
+// ============================================================
+// Memory and error handling
+// ============================================================
+
+// Every successful stbi_load/stbi_load_16/stbi_loadf result must be freed
+// with stbi_image_free(). Do not use free() directly.
+extern fn stbi_image_free(data: ^void);
+extern fn stbi_failure_reason(): ^byte;
+
+// ============================================================
+// Decoder configuration
+// ============================================================
+
+extern fn stbi_set_flip_vertically_on_load(flag: i32);
+extern fn stbi_set_unpremultiply_on_load(flag: i32);
+extern fn stbi_convert_iphone_png_to_rgb(flag: i32);
+
+extern fn stbi_hdr_to_ldr_gamma(gamma: f32);
+extern fn stbi_hdr_to_ldr_scale(scale: f32);
+extern fn stbi_ldr_to_hdr_gamma(gamma: f32);
+extern fn stbi_ldr_to_hdr_scale(scale: f32);

@@ -4,8 +4,13 @@
     forward import "core/core_posix.gala";
 }
 fn panic(data: ..any) {
-    for i in data { print(data); print(" ") }
-    println()
-    for i in data { println(data); println(" ") }
+    print_to_fd(FD_STDOUT, data, true)
     exit(-1)
+}
+
+fn assert(cond: bool, data:..any) {
+    if !cond {
+        print_to_fd(FD_STDOUT, data, true)
+        exit(-1)
+    }
 }

@@ -1366,7 +1366,10 @@ tc_expr :: proc(id: ExprId) {
             gala_panicf("Default type error (since target is untyped): {}.", msg)
         }
         propagate_type(t, i.target)
-        assert(can_cast_to(expr_ty(i.target), to))
+        if !can_cast_to(expr_ty(i.target), to) {
+            highlight_lines(span)
+            gala_panicf("can't cast form type {} to {}.", tts(expr_ty(i.target)), tts(to))
+        }
         ctx.tc_types[id] = to
     }
     case Symbol: {

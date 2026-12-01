@@ -1,38 +1,77 @@
 // tls_posix.gala
 //
-// Thin OpenSSL (libssl) bindings for server-side TLS (Linux).
+// Thin OpenSSL (libssl) bindings for TLS (Linux): server and client side.
 // Same public API as tls_windows.gala.
 
-import "./cfunctions_posix.gala";
-import "./net_posix.gala";
+import "core/cfunctions_posix.gala";
+import "core/net_posix.gala";
+import "core/core.gala";
 
 @link("/usr/lib/x86_64-linux-gnu/libssl.so.3")
 @link("/usr/lib/x86_64-linux-gnu/libcrypto.so.3")
 
 
 SSL_FILETYPE_PEM: i32 = 1;
+SSL_VERIFY_PEER: i32 = 1;
+SSL_CTRL_SET_TLSEXT_HOSTNAME: i32 = 55;
+TLSEXT_NAMETYPE_host_name: i64 = 0;
 
 // Opaque OpenSSL types are just pointers to us.
 extern fn TLS_server_method(): rawptr;
+extern fn TLS_client_method(): rawptr;
 extern fn SSL_CTX_new(method: rawptr): rawptr;
 extern fn SSL_CTX_free(ctx: rawptr);
 extern fn SSL_CTX_use_certificate_chain_file(ctx: rawptr, file: ^byte): i32;
 extern fn SSL_CTX_use_PrivateKey_file(ctx: rawptr, file: ^byte, type: i32): i32;
 extern fn SSL_CTX_check_private_key(ctx: rawptr): i32;
+extern fn SSL_CTX_set_default_verify_paths(ctx: rawptr): i32;
+extern fn SSL_CTX_set_verify(ctx: rawptr, mode: i32, callback: rawptr);
 
 extern fn SSL_new(ctx: rawptr): rawptr;
 extern fn SSL_free(ssl: rawptr);
 extern fn SSL_set_fd(ssl: rawptr, fd: i32): i32;
 extern fn SSL_accept(ssl: rawptr): i32;
+extern fn SSL_connect(ssl: rawptr): i32;
+extern fn SSL_ctrl(ssl: rawptr, cmd: i32, larg: i64, parg: rawptr): i64;
+extern fn SSL_set1_host(ssl: rawptr, hostname: ^byte): i32;
 extern fn SSL_read(ssl: rawptr, buf: ^byte, num: i32): i32;
 extern fn SSL_write(ssl: rawptr, buf: ^byte, num: i32): i32;
 extern fn SSL_shutdown(ssl: rawptr): i32;
 extern fn SSL_get_error(ssl: rawptr, ret: i32): i32;
+extern fn SSL_CTX_load_verify_locations(ctx: rawptr, ca_file: ^byte, ca_path: ^byte): i32;
+
+// Diagnostics.
+extern fn SSL_get_verify_result(ssl: rawptr): i64;
+extern fn ERR_get_error(): u64;
+extern fn ERR_error_string_n(e: u64, buf: ^byte, l: u64);
 
 // Platform-neutral: same fields in tls_windows.gala.
 struct TlsConn {
     ssl: rawptr,
     sock: TcpSocket,
+}
+
+
+// Prints why a handshake failed: SSL_get_error code, the OpenSSL error
+// queue, and the certificate verify result (0 = ok, 18/19 = self-signed,
+// 20 = unknown issuer, 10 = expired, 62 = hostname mismatch).
+fn tls_report(ssl: rawptr, what: string, ret: i32) {
+    code := SSL_get_error(ssl, ret);
+    println(what, "failed: SSL_get_error =", code, " verify_result =", SSL_get_verify_result(ssl));
+
+    while true {
+        e := ERR_get_error();
+        if e == 0 {
+            break;
+        }
+        buf := [256]byte{};
+        ERR_error_string_n(e, &buf[0], 256);
+        n := 0;
+        while n < 256 && buf[n] != 0 {
+            n += 1;
+        }
+        println("  openssl:", transmute(string)(buf[:n]));
+    }
 }
 
 
@@ -62,6 +101,40 @@ fn tls_make_context(cert_path: string, key_path: string): rawptr {
 }
 
 
+// Creates a client context that verifies server certificates against the
+// system CA store. Returns 0 on failure.
+fn tls_make_client_context(): rawptr {
+    ctx := SSL_CTX_new(TLS_client_method());
+    if ctx == 0 {
+        return 0;
+    }
+
+    if SSL_CTX_set_default_verify_paths(ctx) != 1 {
+        SSL_CTX_free(ctx);
+        return 0;
+    }
+
+    SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, 0);
+    return ctx;
+}
+
+// Like tls_make_client_context, but also trusts the CA/cert in ca_path.
+// Use this to talk to your own server with a self-signed certificate.
+fn tls_make_client_context_with_ca(ca_path: string): rawptr {
+    ctx := tls_make_client_context();
+    if ctx == 0 {
+        return 0;
+    }
+
+    if SSL_CTX_load_verify_locations(ctx, &(ca_path)[0], 0) != 1 {
+        SSL_CTX_free(ctx);
+        return 0;
+    }
+
+    return ctx;
+}
+
+
 // Performs the TLS handshake on an already-accepted TCP socket.
 // On failure, conn.ssl is 0 and the caller should close the raw socket.
 fn tls_accept(ctx: rawptr, client: TcpSocket): TlsConn {
@@ -72,12 +145,54 @@ fn tls_accept(ctx: rawptr, client: TcpSocket): TlsConn {
 
     SSL_set_fd(ssl, cast(i32)client.fd);
 
-    if SSL_accept(ssl) != 1 {
+    ret := SSL_accept(ssl);
+    if ret != 1 {
+        tls_report(ssl, "SSL_accept", ret);
         SSL_free(ssl);
         return TlsConn{ssl=0, sock=client};
     }
 
     return TlsConn{ssl=ssl, sock=client};
+}
+
+
+// Performs the TLS handshake on an already-connected TCP socket.
+// Sends SNI and checks that the certificate matches `host`.
+// On failure, conn.ssl is 0 and the caller should close the raw socket.
+fn tls_connect(ctx: rawptr, sock: TcpSocket, host: string): TlsConn {
+    // OpenSSL wants a NUL-terminated name; a string slice isn't one.
+    host_buf := [256]byte{};
+    if len(host) == 0 || len(host) >= 256 {
+        return TlsConn{ssl=0, sock=sock};
+    }
+    i := 0;
+    while i < len(host) {
+        host_buf[i] = host[i];
+        i += 1;
+    }
+
+    ssl := SSL_new(ctx);
+    if ssl == 0 {
+        return TlsConn{ssl=0, sock=sock};
+    }
+
+    SSL_set_fd(ssl, cast(i32)sock.fd);
+    SSL_ctrl(ssl, SSL_CTRL_SET_TLSEXT_HOSTNAME, TLSEXT_NAMETYPE_host_name, transmute(rawptr)&host_buf[0]);
+
+    if SSL_set1_host(ssl, &host_buf[0]) != 1 {
+        println("SSL_set1_host failed");
+        SSL_free(ssl);
+        return TlsConn{ssl=0, sock=sock};
+    }
+
+    ret := SSL_connect(ssl);
+    if ret != 1 {
+        tls_report(ssl, "SSL_connect", ret);
+        SSL_free(ssl);
+        return TlsConn{ssl=0, sock=sock};
+    }
+
+    return TlsConn{ssl=ssl, sock=sock};
 }
 
 

@@ -27,8 +27,9 @@ extern fn fputs(str: ^byte, file: rawptr): i32;
 extern fn fwrite(data: ^byte, size: u64, count: u64, file: rawptr): u64;
 extern fn fread(data: ^byte, size: u64, count: u64, file: rawptr): u64;
 
-extern fn fflush(file: rawptr);
+extern fn fflush(file: rawptr): i32;
 
+// file position (`whence` is one of the SEEK_* values below)
 extern fn fseek(file: rawptr, offset: i64, whence: i32): i32;
 extern fn ftell(file: rawptr): i64;
 

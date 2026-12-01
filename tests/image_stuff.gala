@@ -1,0 +1,397 @@
+import "core/stb_image.gala";
+import "core/core.gala";
+import "core/rl_posix.gala";
+import "core/mem.gala";
+import "core/args.gala";
+
+
+alias Pixel = Color;
+struct m9 {
+    data: [9]Pixel,
+}
+
+
+fn copy_slice(s: []$T, a: Allocator): []T {
+    copy := make_slice::<T>(len(s), a)
+    assert(len(copy) == len(s))
+    for k, i in s {
+        copy[i] = k
+    }
+    return copy
+}
+
+fn m9_from_pixel(pixels: []Pixel, w, h, x, y: i32): m9 {
+    m := m9 { [9]Pixel{} }
+    j: i32 = 0
+    while j < 3 {
+        i: i32 = 0
+        while i < 3 {
+            ix := x - 1 + i
+            if ix < 0 { ix = 0 }
+            if ix >= w { ix = w - 1 }
+            iy := y - 1 + j
+            if iy < 0 { iy = 0 }
+            if iy >= h { iy = h - 1 }
+            m.data[j*3+i] = pixels[iy*w+ix]
+            i+=1
+        }
+        j+=1
+    }
+    return m
+}
+fn mean(a: []$T): T {
+    t: T = 0
+    for i in a {
+        t += i
+    }
+    t /= len(a)
+    return t
+}
+fn pixel_from_kernel_1(_a: [9]Pixel): Pixel {
+    nw  := _a[0]
+    n   := _a[1]
+    ne  := _a[2]
+    w   := _a[3]
+    c   := _a[4]
+    e   := _a[5]
+    sw  := _a[6]
+    s   := _a[7]
+    se  := _a[8]
+    return {
+        r = (nw.r+ne.r+sw.r+se.r)/4,
+        g = (nw.g+ne.g+sw.g+se.g)/4,
+        b = (nw.b+ne.b+sw.b+se.b)/4,
+        a = (nw.a+ne.a+sw.a+se.a)/4,
+    }
+}
+fn pixel_from_kernel_2(_a: [9]Pixel): Pixel {
+    nw  := _a[0]
+    n   := _a[1]
+    ne  := _a[2]
+    w   := _a[3]
+    c   := _a[4]
+    e   := _a[5]
+    sw  := _a[6]
+    s   := _a[7]
+    se  := _a[8]
+    return {
+        r = cast(byte)((cast(int)n.r+cast(int)e.r+cast(int)w.r+cast(int)s.r)/4),
+        g = cast(byte)((cast(int)n.g+cast(int)e.g+cast(int)w.g+cast(int)s.g)/4),
+        b = cast(byte)((cast(int)n.b+cast(int)e.b+cast(int)w.b+cast(int)s.b)/4),
+        a = cast(byte)((cast(int)n.a+cast(int)e.a+cast(int)w.a+cast(int)s.a)/4),
+    }
+}
+
+fn luminance(p: Pixel): int {
+    return (
+        299 * cast(int)p.r +
+        587 * cast(int)p.g +
+        114 * cast(int)p.b
+    ) / 1000
+}
+fn abs(i: $T): T {
+    if i < 0 { return -i }
+    return i
+}
+fn clamp255(v: int): byte {
+    if v < 0 { return 0 }
+    if v > 255 { return 255 }
+    return cast(byte)v
+}
+
+// one channel: c + amount * (c - blur), amount = num/den
+fn sharpen_channel(nw, n, ne, w, c, e, sw, s, se: int): int {
+    blur := (nw + 2*n + ne + 2*w + 4*c + 2*e + sw + 2*s + se) / 16
+
+    // amount = 3/2 = 1.5; raise num for stronger, lower for subtler
+    num := 3
+    den := 2
+
+    return c + (num * (c - blur)) / den
+}
+
+fn pixel_from_sharpen(_a: [9]Pixel): Pixel {
+    nw := _a[0]
+    n  := _a[1]
+    ne := _a[2]
+    w  := _a[3]
+    c  := _a[4]
+    e  := _a[5]
+    sw := _a[6]
+    s  := _a[7]
+    se := _a[8]
+
+    r := sharpen_channel(
+        cast(int)nw.r, cast(int)n.r, cast(int)ne.r,
+        cast(int)w.r,  cast(int)c.r, cast(int)e.r,
+        cast(int)sw.r, cast(int)s.r, cast(int)se.r)
+    g := sharpen_channel(
+        cast(int)nw.g, cast(int)n.g, cast(int)ne.g,
+        cast(int)w.g,  cast(int)c.g, cast(int)e.g,
+        cast(int)sw.g, cast(int)s.g, cast(int)se.g)
+    b := sharpen_channel(
+        cast(int)nw.b, cast(int)n.b, cast(int)ne.b,
+        cast(int)w.b,  cast(int)c.b, cast(int)e.b,
+        cast(int)sw.b, cast(int)s.b, cast(int)se.b)
+
+    return Pixel {
+        clamp255(r),
+        clamp255(g),
+        clamp255(b),
+        c.a
+    }
+}
+fn pixel_from_sobel(_a: [9]Pixel): Pixel {
+    nw := luminance(_a[0])
+    n  := luminance(_a[1])
+    ne := luminance(_a[2])
+    w  := luminance(_a[3])
+    e  := luminance(_a[5])
+    sw := luminance(_a[6])
+    s  := luminance(_a[7])
+    se := luminance(_a[8])
+
+    gx := -nw + ne - 2*w + 2*e - sw + se
+    gy := -nw - 2*n - ne + sw + 2*s + se
+
+    // Approximate gradient magnitude.
+    mag := (abs(gx) + abs(gy)) / 4
+
+    if mag > 255 { mag = 255 }
+
+    return Pixel {
+        cast(byte)mag,
+        cast(byte)mag,
+        cast(byte)mag,
+        255
+    }
+}
+fn pixel_from_kernel_3(_a: [9]Pixel): Pixel {
+    nw  := _a[0]
+    n   := _a[1]
+    ne  := _a[2]
+    w   := _a[3]
+    c   := _a[4]
+    e   := _a[5]
+    sw  := _a[6]
+    s   := _a[7]
+    se  := _a[8]
+    return {
+        r = cast(byte)((cast(int)n.r+cast(int)e.r+cast(int)w.r+cast(int)s.r)/4),
+        g = cast(byte)((cast(int)n.g+cast(int)e.g+cast(int)w.g+cast(int)s.g)/4),
+        b = cast(byte)((cast(int)n.b+cast(int)e.b+cast(int)w.b+cast(int)s.b)/4),
+        a = cast(byte)((cast(int)n.a+cast(int)e.a+cast(int)w.a+cast(int)s.a)/4),
+    }
+}
+fn mean_pixel(_a: []Pixel): Pixel {
+    r := 0
+    g := 0
+    b := 0
+    a := 0
+    for i in _a {
+        r += cast(int)i.r
+        g += cast(int)i.g
+        b += cast(int)i.b
+        a += cast(int)i.a
+    }
+    return {
+        r = cast(byte)(r/len(_a)),
+        g = cast(byte)(g/len(_a)),
+        b = cast(byte)(b/len(_a)),
+        a = cast(byte)(a/len(_a)),
+    }
+}
+
+// sorts a copy, returns the middle value
+fn median9(a: [9]int): int {
+    v := a
+    i := 1
+    while i < 9 {
+        key := v[i]
+        j := i - 1
+        while j >= 0 && v[j] > key {
+            v[j+1] = v[j]
+            j -= 1
+        }
+        v[j+1] = key
+        i += 1
+    }
+    return v[4]
+}
+
+fn pixel_from_median(_a: [9]Pixel): Pixel {
+    r := [9]int{}
+    g := [9]int{}
+    b := [9]int{}
+    k := 0
+    while k < 9 {
+        r[k] = cast(int)_a[k].r
+        g[k] = cast(int)_a[k].g
+        b[k] = cast(int)_a[k].b
+        k += 1
+    }
+    return Pixel {
+        clamp255(median9(r)),
+        clamp255(median9(g)),
+        clamp255(median9(b)),
+        _a[4].a
+    }
+}
+fn pixel_from_denoise(_a: [9]Pixel): Pixel {
+    threshold := 30 // raise for more smoothing, lower to keep detail
+    lc := luminance(_a[4])
+
+    r := 0
+    g := 0
+    b := 0
+    n := 0
+    k := 0
+    while k < 9 {
+        if abs(luminance(_a[k]) - lc) <= threshold {
+            r += cast(int)_a[k].r
+            g += cast(int)_a[k].g
+            b += cast(int)_a[k].b
+            n += 1
+        }
+        k += 1
+    }
+    // the centre always qualifies, so n >= 1
+    return Pixel {
+        clamp255(r / n),
+        clamp255(g / n),
+        clamp255(b / n),
+        _a[4].a
+    }
+}
+fn apply(f: fn(_p: [9]Pixel): Pixel, original, copy: []Pixel, w, h: i32) {
+    j : i32 = 0
+    while j < h {
+        i : i32 = 0
+        while i < w {
+            m := m9_from_pixel(original, w, h, i, j)
+            _p := f(m.data)
+            copy[j*w+ i] = _p
+            i += 1
+        }
+        j += 1
+    }
+}
+fn image_from_pixels(_pixels: []Pixel, w, h: i32): Image {
+    return {
+        data = cast(rawptr)raw_data(_pixels),
+        width = w,
+        height = h,
+        mipmaps = 1,
+        format = PIXELFORMAT_UNCOMPRESSED_R8G8B8A8,
+    }
+}
+fn texture_from_pixels(_pixels: []Pixel, w, h: i32): Texture {
+    i := image_from_pixels(_pixels, w, h)
+    assert(IsImageValid(i), "Invalid Image.")
+    return LoadTextureFromImage(i)
+}
+
+fn main() {
+    arena := arena_make(1024*1024*32*8);
+    a := arena_allocator(&arena)
+    args := get_gala_args(a)
+    assert(len(args) > 1, "Expected at least two args.")
+
+    width: i32 = -1;
+    height: i32 = -1;
+    channels: i32 = -1;
+
+    img_path := "image.png";
+    img_path = args[1];
+    println(img_path)
+
+    // load image
+    raw_pixel_data := stbi_load(
+        clone_cstring(img_path, a),
+        &width,
+        &height,
+        &channels,
+        STBI_RGB_ALPHA
+    );
+    if raw_pixel_data == NULL {
+        arena_destroy(&arena)
+        r := stbi_failure_reason()
+        println("stb says: {}", transmute(string)slice_from(r, cast(int)strlen(r)))
+        println("Failed to open {}.", img_path);
+        return 
+    }
+    assert(channels == 4, "Expected 4 channels from image, got {}", channels)
+    println("Image data {}x{} with {} channels.", width, height, channels)
+
+    // make slice form pixels
+    pixel_data := slice_from(raw_pixel_data, cast(int)(width*height) * 4)
+    println("len pixel_data:", len(pixel_data), cast(int)(width*height))
+    pixels := make_slice::<Pixel>(cast(int)(width*height), a);
+    for p, i in pixels {
+        _p := Pixel {
+            pixel_data[4*i + 0],
+            pixel_data[4*i + 1],
+            pixel_data[4*i + 2],
+            pixel_data[4*i + 3],
+        }
+        pixels[i] = _p
+    }
+
+    // copy pixels
+    copy := copy_slice(pixels, a)
+
+    i := 0
+    src := pixels
+    while i < 1 {
+        apply(pixel_from_sharpen, src, copy, width, height)
+        src = copy
+        i += 1
+    }
+    copy2 := copy_slice(copy, a)
+    apply(pixel_from_sobel, pixels, copy2, width, height)
+    copy3 := copy_slice(pixels, a)
+    apply(pixel_from_denoise, pixels, copy3, width, height)
+
+
+
+    s :f32= 800/cast(f32)height;
+    InitWindow(cast(i32)((cast(f32)width)*s), cast(i32)((cast(f32)height)*s), clone_cstring(img_path, a))
+
+
+    SetTargetFPS(60)
+    t :f32= 0.0
+    drawings := [4]Texture{
+        texture_from_pixels(pixels, width, height),
+        texture_from_pixels(copy, width, height),
+        texture_from_pixels(copy2, width, height),
+        texture_from_pixels(copy3, width, height),
+    }
+    index := 0
+    scale: f32 = 1
+    pos := Vector2{0, 0}
+    while !WindowShouldClose() {
+        dt := GetFrameTime()
+        if IsKeyPressed(KEY_A) { index += 1; index %= len(drawings) }
+        if IsKeyPressed(KEY_LEFT) { pos.x += 10 * scale }
+        if IsKeyPressed(KEY_RIGHT) { pos.x -= 10 * scale }
+        if IsKeyPressed(KEY_UP) { pos.y -= 10 * scale }
+        if IsKeyPressed(KEY_DOWN) { pos.y += 10 * scale }
+        if IsKeyPressed(KEY_P) { scale *= 1.1 }
+        if IsKeyPressed(KEY_O) { scale /= 1.1 }
+
+        BeginDrawing()
+        ClearBackground(BLACK)
+
+        DrawTextureEx(drawings[index], pos, 0, 800/cast(f32)height * scale, {255, 255, 255, 255})
+        DrawFPS(10, 10)
+
+        EndDrawing()
+    }
+    // UnloadImage(image) // arena allocated
+    for item in drawings {
+        UnloadTexture(item)
+    }
+
+    stbi_image_free(cast(rawptr)raw_pixel_data);
+    arena_destroy(&arena)
+}

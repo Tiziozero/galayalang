@@ -1303,6 +1303,7 @@ resolve_expr :: proc(s: ^Scope, id: ExprId) {
         if se, has_size_expr := i.size_expr.(ExprId); has_size_expr {
             node := get_expr(id).(FixedSizeArray)
             // node.size = const_array_size(s, se)
+            highlight_lines(get_span(id))
             i, _ := parse_integer_literal(get(se).(Number).text)
             node.size = int(i)
             node.size_expr = nil

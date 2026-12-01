@@ -5,6 +5,7 @@
 }
 alias int = i64;
 alias float = f64;
+alias usize = u64;
 fn panic(data: ..any) {
     print_to_fd(FD_STDOUT, data, true)
     exit(-1)

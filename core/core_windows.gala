@@ -1,40 +1,41 @@
 // core_windows.gala
 
-MAX_I64 : i64 = 9223372036854775807;
+NULL            ::          0;
+MAX_I64         ::          9223372036854775807;
+PI              ::          3.141592653589793;
 
-import "./cfunctions_windows.gala";
+forward import "./cfunctions_windows.gala";
 
-
-FD_STDOUT := 1;
-FD_STDERR := 2;
+FD_STDOUT       ::          1;
+FD_STDERR       ::          2;
 
 // ASCII codes (no char literals yet)
-CHAR_NEWLINE  := 10;
-CHAR_SPACE    := 32;
-CHAR_QUOTE    := 34;
-CHAR_MINUS    := 45;
-CHAR_DOT      := 46;
-CHAR_ZERO     := 48;
-CHAR_LBRACKET := 91;
-CHAR_RBRACKET := 93;
-CHAR_LOWER_A  := 97;
-CHAR_LBRACE   := 123;
-CHAR_RBRACE   := 125;
+CHAR_NEWLINE    ::          10;
+CHAR_SPACE      ::          32;
+CHAR_QUOTE      ::          34;
+CHAR_MINUS      ::          45;
+CHAR_DOT        ::          46;
+CHAR_ZERO       ::          48;
+CHAR_LBRACKET   ::          91;
+CHAR_RBRACKET   ::          93;
+CHAR_LOWER_A    ::          97;
+CHAR_LBRACE     ::          123;
+CHAR_RBRACE     ::          125;
 
+KIND_OTHER:   i64 = 0;
+KIND_INT:     i64 = 1;
+KIND_UINT:    i64 = 2;
+KIND_FLOAT:   i64 = 3;
+KIND_BOOL:    i64 = 4;
+KIND_BYTE:    i64 = 5;
+KIND_RUNE:    i64 = 6;
+KIND_STRING:  i64 = 7;
+KIND_POINTER: i64 = 8;
+KIND_ANY:     i64 = 9;
+KIND_STRUCT:  i64 = 10;
+KIND_ARRAY:   i64 = 11;
+KIND_SLICE:   i64 = 12;
 
-KIND_OTHER:   i32 = 0;
-KIND_INT:     i32 = 1;
-KIND_UINT:    i32 = 2;
-KIND_FLOAT:   i32 = 3;
-KIND_BOOL:    i32 = 4;
-KIND_BYTE:    i32 = 5;
-KIND_RUNE:    i32 = 6;
-KIND_STRING:  i32 = 7;
-KIND_POINTER: i32 = 8;
-KIND_ANY:     i32 = 9;
-KIND_STRUCT:  i32 = 10;
-KIND_ARRAY:   i32 = 11;
-KIND_SLICE:   i32 = 12;
 
 
 // ============================================================
@@ -47,17 +48,17 @@ fn any_as::<$T>(v: any): ^T {
     if v.id == type_id(T) {
         return cast(^T)v.data;
     }
-    return 0;
+    return cast(^T)0;
 }
 
 // Pointer to the first element, or 0 if the slice is empty.
 fn raw_data(v: []$T): ^T {
-    if len(v) == 0 { return 0; }
+    if len(v) == 0 { return cast(^T)0; }
     return &v[0];
 }
 
-fn ptr_add(p: rawptr, bytes: i64): rawptr {
-    return cast(rawptr)(cast(i64)p + bytes);
+fn ptr_add(p: rawptr, bytes: u64): rawptr {
+    return cast(rawptr)(cast(u64)p + bytes);
 }
 
 
@@ -87,7 +88,9 @@ fn str_eq(a: string, b: string): bool {
 // ============================================================
 
 // Fixed-size output buffer on the caller's stack (thread-safe).
-// Output past 4096 bytes is dropped.
+// Output past BUILDER_CAPACITY bytes is dropped.
+// NOTE: array sizes below use the literal 4096 (keep in sync with this).
+BUILDER_CAPACITY := 4096;
 
 struct Builder {
     data: [4096]byte,
@@ -99,7 +102,7 @@ fn builder_make(): Builder {
 }
 
 fn builder_push_byte(b: ^Builder, c: byte) {
-    if b^.count < 4096 {
+    if b^.count < BUILDER_CAPACITY {
         b^.data[b^.count] = c;
         b^.count += 1;
     }
@@ -114,11 +117,11 @@ fn builder_push_string(b: ^Builder, s: string) {
 }
 
 // One digit, 0-15, as '0'-'9' / 'a'-'f'.
-fn builder_push_digit(b: ^Builder, d: i64) {
+fn builder_push_digit(b: ^Builder, d: u64) {
     if d < 10 {
-        builder_push_byte(b, cast(byte)(CHAR_ZERO + d));
+        builder_push_byte(b, cast(byte)(cast(u64)CHAR_ZERO + d));
     } else {
-        builder_push_byte(b, cast(byte)(CHAR_LOWER_A + d - 10));
+        builder_push_byte(b, cast(byte)(cast(u64)CHAR_LOWER_A + d - 10));
     }
 }
 
@@ -139,7 +142,7 @@ fn write_fd(fd: i32, data: []byte): i64 {
     size := len(data);
     while total < size {
         rest := data[total:];
-        written := cast(i64)_write(fd, raw_data(rest), len(rest));
+        written := cast(i64)_write(fd, raw_data(rest), cast(u32)len(rest));
         if written <= 0 {
             return -1;
         }
@@ -149,7 +152,7 @@ fn write_fd(fd: i32, data: []byte): i64 {
 }
 
 fn write_stdout(data: []byte): i64 {
-    return write_fd(cast(i32)FD_STDOUT, data);
+    return write_fd(FD_STDOUT, data);
 }
 
 // Writes the builder's contents to `fd` and empties it.
@@ -165,15 +168,15 @@ fn builder_flush(b: ^Builder, fd: i32): i64 {
 // ============================================================
 
 // `v` in the given base, with at least `width` digits (zero padded).
-fn fmt_u64_padded(b: ^Builder, v: i64, base: i64, width: i64) {
-    div: i64 = 1;
+fn fmt_u64_padded(b: ^Builder, v: u64, base: u64, width: i64) {
+    div: u64 = 1;
     digits := 1;
     while v / div >= base {
         div = div * base;
         digits += 1;
     }
     while digits < width {
-        builder_push_byte(b, cast(byte)CHAR_ZERO);
+        builder_push_byte(b, CHAR_ZERO);
         digits += 1;
     }
     while div > 0 {
@@ -182,21 +185,21 @@ fn fmt_u64_padded(b: ^Builder, v: i64, base: i64, width: i64) {
     }
 }
 
-fn fmt_u64(b: ^Builder, v: i64) {
+fn fmt_u64(b: ^Builder, v: u64) {
     fmt_u64_padded(b, v, 10, 1);
 }
 
 fn fmt_i64(b: ^Builder, v: i64) {
     if v < 0 {
         builder_push_byte(b, CHAR_MINUS);
-        // negate in i64 so i64 min works
-        fmt_u64(b, cast(i64)0 - cast(i64)v);
+        // negate in u64 so i64 min works
+        fmt_u64(b, cast(u64)0 - cast(u64)v);
     } else {
-        fmt_u64(b, cast(i64)v);
+        fmt_u64(b, cast(u64)v);
     }
 }
 
-fn fmt_hex(b: ^Builder, v: i64) {
+fn fmt_hex(b: ^Builder, v: u64) {
     builder_push_string(b, "0x");
     fmt_u64_padded(b, v, 16, 1);
 }
@@ -222,8 +225,8 @@ fn fmt_f64(b: ^Builder, x: f64) {
         return;
     }
 
-    int_part := cast(i64)v;
-    frac := cast(i64)((v - cast(f64)int_part) * 1000000.0 + 0.5);
+    int_part := cast(u64)v;
+    frac := cast(u64)((v - cast(f64)int_part) * 1000000.0 + 0.5);
     if frac >= 1000000 {
         int_part += 1;
         frac -= 1000000;
@@ -264,17 +267,17 @@ fn fmt_int_at(b: ^Builder, data: rawptr, size: i64) {
 
 fn fmt_uint_at(b: ^Builder, data: rawptr, size: i64) {
     if size == 8 {
-        p := cast(^i64)data;
+        p := cast(^u64)data;
         fmt_u64(b, p^);
     } else if size == 4 {
         p := cast(^u32)data;
-        fmt_u64(b, cast(i64)(p^));
+        fmt_u64(b, cast(u64)(p^));
     } else if size == 2 {
         p := cast(^u16)data;
-        fmt_u64(b, cast(i64)(p^));
+        fmt_u64(b, cast(u64)(p^));
     } else {
         p := cast(^u8)data;
-        fmt_u64(b, cast(i64)(p^));
+        fmt_u64(b, cast(u64)(p^));
     }
 }
 
@@ -300,7 +303,7 @@ fn fmt_struct_at(b: ^Builder, data: rawptr, info: ^TypeInfo) {
         if i > 0 { builder_push_string(b, ", "); }
         builder_push_string(b, f.name);
         builder_push_string(b, " = ");
-        fmt_value(b, ptr_add(data, cast(i64)f.offset), f.typeid, true);
+        fmt_value(b, ptr_add(data, cast(u64)f.offset), f.typeid, true);
         i += 1;
     }
     builder_push_string(b, " }");
@@ -312,16 +315,16 @@ fn fmt_list_at(b: ^Builder, data: rawptr, info: ^TypeInfo) {
     if info^.kind == KIND_SLICE {
         // slice layout is { ptr, i64 }
         slice_ptr := cast(^rawptr)data;
-        slice_count := cast(^i64)ptr_add(data, 8);
+        slice_count := cast(^i64)ptr_add(data, cast(u64)8);
         elems = slice_ptr^;
         n = slice_count^;
     }
-    elem_size := cast(i64)type_info(info^.elem)^.size;
+    elem_size := cast(u64)type_info(info^.elem)^.size;
     builder_push_byte(b, CHAR_LBRACKET);
     i: i64 = 0;
     while i < n {
         if i > 0 { builder_push_string(b, ", "); }
-        fmt_value(b, ptr_add(elems, cast(i64)i * elem_size), info^.elem, true);
+        fmt_value(b, ptr_add(elems, cast(u64)i * elem_size), info^.elem, true);
         i += 1;
     }
     builder_push_byte(b, CHAR_RBRACKET);
@@ -352,7 +355,7 @@ fn fmt_value(b: ^Builder, data: rawptr, id: i64, nested: bool) {
         builder_push_string(b, str_p^);
         if nested { builder_push_byte(b, CHAR_QUOTE); }
     } else if k == KIND_POINTER {
-        addr_p := cast(^i64)data;
+        addr_p := cast(^u64)data;
         if addr_p^ == 0 {
             builder_push_string(b, "nil");
         } else {
@@ -432,18 +435,18 @@ fn format_into(b: ^Builder, fmt_str: string, args: []any) {
 
 // The leading format string of `data` if it has a "{}", else 0.
 fn leading_format(data: []any): ^string {
-    if len(data) == 0 { return 0; }
+    if len(data) == 0 { return cast(^string)0; }
     first := any_as::<string>(data[0]);
-    if first != 0 && has_placeholder(first^) {
+    if first != cast(^string)0 && has_placeholder(first^) {
         return first;
     }
-    return 0;
+    return cast(^string)0;
 }
 
 // print("a is {}, b is {}", a, b)  or  print(a, b, c)
 fn print_into(b: ^Builder, data: []any, newline: bool) {
     fmt_str := leading_format(data);
-    if fmt_str != 0 {
+    if fmt_str != cast(^string)0 {
         format_into(b, fmt_str^, data[1:]);
     } else {
         i := 0;

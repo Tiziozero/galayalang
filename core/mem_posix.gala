@@ -144,19 +144,19 @@ struct Allocator {
 }
 
 // The allocator used when a call doesn't name one.
-base_allocator: Allocator = { panic_proc, 0 }
+_base_allocator: Allocator = { panic_proc, 0 }
 
 fn set_allocator(a: Allocator) {
-    base_allocator = a;
+    _base_allocator = a;
 }
 
-fn alloc(size: u64, align: u64 = 16, a: Allocator = base_allocator): rawptr {
+fn alloc(size: u64, align: u64, a: Allocator): rawptr {
     cb := a.callback;
     return cb(a.data, MODE_ALLOC, size, align, 0, 0);
 }
 
 // `size` is only needed by allocators that track bytes (see Tracking).
-fn dealloc(p: rawptr, size: u64 = 0, a: Allocator = base_allocator) {
+fn dealloc(p: rawptr, size: u64, a: Allocator) {
     if p == 0 {
         return;
     }
@@ -164,30 +164,30 @@ fn dealloc(p: rawptr, size: u64 = 0, a: Allocator = base_allocator) {
     cb(a.data, MODE_FREE, 0, 0, p, size);
 }
 
-fn dealloc_all(a: Allocator = base_allocator) {
+fn dealloc_all(a: Allocator) {
     cb := a.callback;
     cb(a.data, MODE_FREE_ALL, 0, 0, 0, 0);
 }
 
 // Grows or shrinks `p` (which may be 0). On failure returns 0 and
 // `p` is still valid.
-fn resize(p: rawptr, old_size: u64, new_size: u64, align: u64 = 16, a: Allocator = base_allocator): rawptr {
+fn resize(p: rawptr, old_size: u64, new_size: u64, align: u64, a: Allocator): rawptr {
     cb := a.callback;
     return cb(a.data, MODE_RESIZE, new_size, align, p, old_size);
 }
 
-fn alloc_bytes(n: i64, a: Allocator = base_allocator): []byte {
+fn alloc_bytes(n: i64, a: Allocator): []byte {
     if n <= 0 {
         return bytes_from(0, 0);
     }
-    p := alloc(cast(u64)n, a = a);
+    p := alloc(cast(u64)n, 16, a);
     if p == 0 {
         return bytes_from(0, 0);
     }
     return bytes_from(p, n);
 }
 
-fn free_bytes(b: []byte, a: Allocator = base_allocator) {
+fn free_bytes(b: []byte, a: Allocator) {
     n := len(b);
     if n == 0 {
         return;
@@ -196,12 +196,12 @@ fn free_bytes(b: []byte, a: Allocator = base_allocator) {
 }
 
 // Copies `s` into fresh memory. An empty or failed copy is "".
-fn clone_string(s: string, a: Allocator = base_allocator): string {
+fn clone_string(s: string, a: Allocator): string {
     n := len(s);
     if n == 0 {
         return "";
     }
-    buf := alloc_bytes(n, a = a);
+    buf := alloc_bytes(n, a);
     if len(buf) == 0 {
         return "";
     }
@@ -211,9 +211,9 @@ fn clone_string(s: string, a: Allocator = base_allocator): string {
 
 // Like clone_string, plus a trailing 0 byte so it can go to C.
 // Free with dealloc(p, len(s) + 1, a).
-fn clone_cstring(s: string, a: Allocator = base_allocator): ^byte {
+fn clone_cstring(s: string, a: Allocator): ^byte {
     n := len(s);
-    p := alloc(cast(u64)n + 1, a = a);
+    p := alloc(cast(u64)n + 1, 16, a);
     if p == 0 {
         return transmute(^byte)0;
     }
@@ -223,7 +223,7 @@ fn clone_cstring(s: string, a: Allocator = base_allocator): ^byte {
     return transmute(^byte)p;
 }
 
-fn free_string(s: string, a: Allocator = base_allocator) {
+fn free_string(s: string, a: Allocator) {
     n := len(s);
     if n == 0 {
         return;
@@ -237,17 +237,17 @@ fn free_string(s: string, a: Allocator = base_allocator) {
 // ============================================================
 
 // A zeroed T. T is explicit: new::<v2>(a). Returns 0 (as ^T) on failure.
-fn new::<$T>(a: Allocator = base_allocator): ^T {
+fn new::<$T>(a: Allocator): ^T {
     size := cast(u64)size_of(T);
     return transmute(^T)alloc(size, align_for_size(size), a);
 }
 
-fn del(p: ^$T, a: Allocator = base_allocator) {
+fn del(p: ^$T, a: Allocator) {
     dealloc(transmute(rawptr)p, cast(u64)size_of(T), a);
 }
 
 // make_slice::<f64>(10) gives a []f64 of ten zeroes. Empty on failure.
-fn make_slice::<$T>(n: i64 = 0, a: Allocator = base_allocator): []T {
+fn make_slice::<$T>( n: i64, a: Allocator,): []T {
     if n <= 0 {
         return slice_from(transmute(^T)0, 0);
     }
@@ -259,7 +259,7 @@ fn make_slice::<$T>(n: i64 = 0, a: Allocator = base_allocator): []T {
     return slice_from(transmute(^T)p, n);
 }
 
-fn del_slice(s: []$T, a: Allocator = base_allocator) {
+fn del_slice(s: []$T, a: Allocator) {
     n := len(s);
     if n == 0 {
         return;
@@ -332,7 +332,7 @@ fn arena_init(a: ^Arena, buf: rawptr, size: u64) {
 
 // Arena over a fresh malloc'd buffer. If malloc fails the arena is empty
 // (every allocation returns 0).
-fn arena_make(size: u64): Arena {
+fn arena_make(size: u64, a: Allocator): Arena {
     buf := malloc(size);
     if buf == 0 {
         return arena_empty();
@@ -447,7 +447,7 @@ fn temp_init(size: u64) {
     if temp_arena.buf != 0 {
         arena_destroy(&temp_arena);
     }
-    temp_arena = arena_make(size);
+    temp_arena = arena_make(size, heap_allocator());
 }
 
 fn temp_allocator(): Allocator {

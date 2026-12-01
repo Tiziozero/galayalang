@@ -1,37 +1,38 @@
 // dynarray.gala
 //
-// Growable array. `items.len` is the capacity, `length` is the element count.
-// T is bound by the struct, so plain literals adapt:
-//   da := dyn_make(0, cast(i32)0);  dyn_push(&da, 5);
-// The `like` value only exists so T can be inferred (same trick as make_slice).
+// Growable array. `len(items)` is the capacity, `length` is the element count.
+// T is given with ::<T> on dyn_make; every other function infers it from the
+// array argument:
+//   da := dyn_make::<i32>(0);  dyn_push(&da, 5);     // DynArray::<i32>
 
 import "./core_windows.gala";
 import "./mem_windows.gala";
 
-struct DynArray {
-    items: []$T,
+struct DynArray::<$T> {
+    items: []T,
     length: i64,
     allocator: Allocator,
 }
 
-fn dyn_make::<$T>(cap: i64, a: Allocator = base_allocator): DynArray(T) {
-    return DynArray(T){make_slice::<T>(cap, a), 0, a};
+fn dyn_make::<$T>(cap: i64, a: Allocator = base_allocator): DynArray::<T> {
+    return DynArray::<T>{make_slice::<T>(cap, a), 0, a};
 }
 
-fn dyn_cap(a: ^DynArray($T)): i64 { return len(a^.items); }
+fn dyn_cap(a: ^DynArray::<$T>): i64 { return len(a^.items); }
 
 // View of the live elements. Invalidated by anything that grows the array.
-fn dyn_slice(a: ^DynArray($T)): []T { return a^.items[0:a^.length]; }
+fn dyn_slice(a: ^DynArray::<$T>): []T { return a^.items[0:a^.length]; }
 
 // No bounds checks: the caller guarantees 0 <= idx < length.
-fn dyn_get(a: ^DynArray($T), idx: i64): T { return a^.items[idx]; }
-fn dyn_set(a: ^DynArray($T), idx: i64, v: T) { a^.items[idx] = v; }
-fn dyn_last(a: ^DynArray($T)): T { return a^.items[a^.length - 1]; }
-fn dyn_clear(a: ^DynArray($T)) { a^.length = 0; }
+fn dyn_get(a: ^DynArray::<$T>, idx: i64): T { return a^.items[idx]; }
+fn dyn_set(a: ^DynArray::<$T>, idx: i64, v: T) { a^.items[idx] = v; }
+fn dyn_last(a: ^DynArray::<$T>): T { return a^.items[a^.length - 1]; }
+fn dyn_clear(a: ^DynArray::<$T>) { a^.length = 0; }
 
 // Makes room for at least new_cap elements. False on allocation failure,
-// the array is then unchanged.
-fn dyn_grow(a: ^DynArray($T), new_cap: i64, like: T): bool {
+// the array is then unchanged. `like` is unused (left over from when T had
+// to be inferred from a value); pass any T.
+fn dyn_grow(a: ^DynArray::<$T>, new_cap: i64, like: T): bool {
     if new_cap <= len(a^.items) { return true; }
     bigger := make_slice::<T>(new_cap, a^.allocator);
     if len(bigger) == 0 { return false; }
@@ -44,7 +45,7 @@ fn dyn_grow(a: ^DynArray($T), new_cap: i64, like: T): bool {
     return true;
 }
 
-fn dyn_push(a: ^DynArray($T), v: T): bool {
+fn dyn_push(a: ^DynArray::<$T>, v: T): bool {
     if a^.length == len(a^.items) {
         new_cap := len(a^.items) * 2;
         if new_cap == 0 { new_cap = 4; }
@@ -55,7 +56,7 @@ fn dyn_push(a: ^DynArray($T), v: T): bool {
     return true;
 }
 
-fn dyn_extend(a: ^DynArray($T), src: []T): bool {
+fn dyn_extend(a: ^DynArray::<$T>, src: []T): bool {
     for v in src {
         if !dyn_push(a, v) { return false; }
     }
@@ -63,13 +64,13 @@ fn dyn_extend(a: ^DynArray($T), src: []T): bool {
 }
 
 // The array must not be empty.
-fn dyn_pop(a: ^DynArray($T)): T {
+fn dyn_pop(a: ^DynArray::<$T>): T {
     a^.length -= 1;
     return a^.items[a^.length];
 }
 
 // Keeps order, O(n). idx may be == length (appends).
-fn dyn_insert(a: ^DynArray($T), idx: i64, v: T): bool {
+fn dyn_insert(a: ^DynArray::<$T>, idx: i64, v: T): bool {
     if !dyn_push(a, v) { return false; }
     i := a^.length - 1;
     while i > idx {
@@ -81,7 +82,7 @@ fn dyn_insert(a: ^DynArray($T), idx: i64, v: T): bool {
 }
 
 // Keeps order, O(n).
-fn dyn_remove(a: ^DynArray($T), idx: i64): T {
+fn dyn_remove(a: ^DynArray::<$T>, idx: i64): T {
     removed := a^.items[idx];
     i := idx;
     while i < a^.length - 1 {
@@ -93,16 +94,15 @@ fn dyn_remove(a: ^DynArray($T), idx: i64): T {
 }
 
 // Order not kept, O(1).
-fn dyn_swap_remove(a: ^DynArray($T), idx: i64): T {
+fn dyn_swap_remove(a: ^DynArray::<$T>, idx: i64): T {
     removed := a^.items[idx];
     a^.items[idx] = a^.items[a^.length - 1];
     a^.length -= 1;
     return removed;
 }
 
-fn dyn_free(a: ^DynArray($T)) {
+fn dyn_free(a: ^DynArray::<$T>) {
     del_slice(a^.items, a^.allocator);
-    empty := RawSlice{transmute(^byte)NULL, 0};
-    a^.items = transmute([]T)empty;
+    a^.items = slice_from(transmute(^T)0, 0);
     a^.length = 0;
 }

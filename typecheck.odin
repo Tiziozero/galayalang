@@ -1749,7 +1749,7 @@ tc_stmt :: proc(id: StmtId) {
         ty := get_type(t)
         names := i.names;
         #partial switch ty.kind {
-        case .Slice, .FixedSizeArray: {
+        case .Slice, .FixedSizeArray, .String: {
             // can't really be less than one
             if len(names) > 2 {
                 highlight_lines(span)
@@ -1771,7 +1771,7 @@ tc_stmt :: proc(id: StmtId) {
                 object.type = otyid
             }
         }
-        case: panic("impl")
+        case: debugln(tts(t)); panic("impl")
         }
         tc_loop_body(id, i.block.stmts) // NEW (was: save tctx, set in_loop, tc_stmts, restore)
     }

@@ -1,8 +1,7 @@
 // tls_windows.gala
 //
 // Thin OpenSSL (libssl) bindings for server-side TLS (Windows x64).
-// Same public API as tls_posix.gala, except there is no signal / SIGPIPE
-// (Windows has no SIGPIPE) and TlsConn.fd is an i64 like TcpSocket.fd.
+// Same public API as tls_posix.gala.
 
 import "./cfunctions_windows.gala";
 import "./net_windows.gala";
@@ -31,9 +30,10 @@ extern fn SSL_write(ssl: rawptr, buf: ^byte, num: i32): i32;
 extern fn SSL_shutdown(ssl: rawptr): i32;
 extern fn SSL_get_error(ssl: rawptr, ret: i32): i32;
 
+// Platform-neutral: same fields in tls_posix.gala.
 struct TlsConn {
     ssl: rawptr,
-    fd: i64,
+    sock: TcpSocket,
 }
 
 
@@ -68,7 +68,7 @@ fn tls_make_context(cert_path: string, key_path: string): rawptr {
 fn tls_accept(ctx: rawptr, client: TcpSocket): TlsConn {
     ssl := SSL_new(ctx);
     if ssl == 0 {
-        return TlsConn{ssl=0, fd=client.fd};
+        return TlsConn{ssl=0, sock=client};
     }
 
     // OpenSSL takes the SOCKET as an int; Windows socket handles fit in 32 bits.
@@ -76,10 +76,10 @@ fn tls_accept(ctx: rawptr, client: TcpSocket): TlsConn {
 
     if SSL_accept(ssl) != 1 {
         SSL_free(ssl);
-        return TlsConn{ssl=0, fd=client.fd};
+        return TlsConn{ssl=0, sock=client};
     }
 
-    return TlsConn{ssl=ssl, fd=client.fd};
+    return TlsConn{ssl=ssl, sock=client};
 }
 
 
@@ -93,7 +93,7 @@ fn tls_send(c: TlsConn, data: []byte): i64 {
 }
 
 
-// Sends close_notify and frees the SSL object. Does not close the fd.
+// Sends close_notify and frees the SSL object. Does not close the socket.
 fn tls_close(c: TlsConn) {
     if c.ssl != 0 {
         SSL_shutdown(c.ssl);

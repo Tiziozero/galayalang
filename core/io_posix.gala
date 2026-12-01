@@ -8,7 +8,7 @@ import "./cfunctions_posix.gala";
 // can't be opened or read (an empty file is empty too).
 // Free with free_bytes(data, a).
 //   page := open_file("index.html");
-fn open_file(path: string, a: Allocator = base_allocator): []byte {
+fn open_file(path: string, a: Allocator): []byte {
     cpath := clone_cstring(path, a);
     if cpath == 0 { return alloc_bytes(0, a); }
     f := fopen(cpath, &("rb")[0]);

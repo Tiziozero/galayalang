@@ -28,7 +28,7 @@ struct JsonValue {
     kind: i32,
     str: string,
     num: f64,
-    obj: ^Map(string, JsonValue),
+    obj: ^Map::<string, JsonValue>,
 }
 
 // Set by json_parse on failure: what went wrong and the byte offset.
@@ -88,7 +88,7 @@ fn json_emit(dst: []byte, _write: bool, pos: i64, b: byte) {
 // ---------------------------------------------------------------- free
 
 // For parsed values allocated from the heap (or any allocator that frees).
-fn json_free(v: JsonValue, a: Allocator = base_allocator) {
+fn json_free(v: JsonValue, a: Allocator) {
     if v.kind == JSON_STRING {
         free_string(v.str, a);
         return;
@@ -191,7 +191,7 @@ fn json_decode(p: ^JsonParser, start: i64, dst: []byte, _write: bool, end: ^i64)
 fn json_parse_string(p: ^JsonParser, out: ^string): bool {
     start := p^.pos + 1;
     end := 0;
-    n := json_decode(p, start, bytes_from(NULL, 0), false, &end);
+    n := json_decode(p, start, bytes_from(0, 0), false, &end);
     if n < 0 { return false; }
     buf := alloc_bytes(n, p^.a);
     if n > 0 && len(buf) == 0 {
@@ -249,7 +249,7 @@ fn json_parse_number(p: ^JsonParser, out: ^f64): bool {
     return true;
 }
 
-fn json_obj_fail(p: ^JsonParser, m: ^Map(string, JsonValue)): bool {
+fn json_obj_fail(p: ^JsonParser, m: ^Map::<string, JsonValue>): bool {
     json_free(JsonValue{JSON_OBJECT, "", 0.0, m}, p^.a);
     return false;
 }
@@ -257,12 +257,12 @@ fn json_obj_fail(p: ^JsonParser, m: ^Map(string, JsonValue)): bool {
 // At an opening brace.
 fn json_parse_object(p: ^JsonParser, out: ^JsonValue, depth: i64): bool {
     p^.pos += 1;
-    m := new::<Map(string, JsonValue)>(p^.a);
-    m^ = map_make::<string, JsonValue>(0, hash_str, eq_str, p^.a);
+    m := new::<Map::<string, JsonValue> >(p^.a);
     if m == 0 {
         json_fail(p, "out of memory", p^.pos);
         return false;
     }
+    m^ = map_make::<string, JsonValue>(0, hash_str, eq_str, p^.a);
 
     json_skip_ws(p);
     if p^.pos < len(p^.src) && p^.src[p^.pos] == 125 {
@@ -354,7 +354,7 @@ fn json_parse_value(p: ^JsonParser, out: ^JsonValue, depth: i64): bool {
 
 // Parses `src` into *out. On failure returns false, sets json_error and
 // json_error_pos, and leaves nothing allocated.
-fn json_parse(src: string, out: ^JsonValue, a: Allocator = base_allocator): bool {
+fn json_parse(src: string, out: ^JsonValue, a: Allocator): bool {
     json_error = "";
     json_error_pos = 0;
     p := JsonParser{src, 0, a};
@@ -370,9 +370,9 @@ fn json_parse(src: string, out: ^JsonValue, a: Allocator = base_allocator): bool
 
 // ---------------------------------------------------------------- build / read
 
-fn json_object(a: Allocator = base_allocator): JsonValue {
-    m := new::<Map(string, JsonValue)>(a);
-    m^ = map_make::<string,JsonValue>(0, hash_str, eq_str, a); 
+fn json_object(a: Allocator): JsonValue {
+    m := new::<Map::<string, JsonValue> >(a);
+    m^ = map_make::<string, JsonValue>(0, hash_str, eq_str, a);
     return JsonValue{JSON_OBJECT, "", 0.0, m};
 }
 
@@ -391,7 +391,7 @@ fn json_get(v: JsonValue, key: string, out: ^JsonValue): bool {
 // ---------------------------------------------------------------- dump
 
 struct JsonWriter {
-    out: DynArray(byte),
+    out: DynArray::<byte>,
     ok: bool,
 }
 
@@ -494,7 +494,7 @@ fn json_write_value(w: ^JsonWriter, v: JsonValue) {
 
 // Compact JSON text (keys come out in map order, not insertion order).
 // Returns "" on allocation failure. Free with free_string(out, a).
-fn json_dump(v: JsonValue, a: Allocator = base_allocator): string {
+fn json_dump(v: JsonValue, a: Allocator): string {
     w := JsonWriter{dyn_make::<byte>(0, a), true};
     json_write_value(&w, v);
     if !w.ok {

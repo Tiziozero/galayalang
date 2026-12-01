@@ -13,7 +13,7 @@ struct StringBuilder {
     allocator: Allocator,
 }
 
-fn sb_make(a: Allocator = base_allocator): StringBuilder {
+fn sb_make(a: Allocator): StringBuilder {
     return StringBuilder{
         data = bytes_from(NULL, 0),
         count = 0,
@@ -21,7 +21,7 @@ fn sb_make(a: Allocator = base_allocator): StringBuilder {
     };
 }
 
-fn sb_init(sb: ^StringBuilder, a: Allocator = base_allocator) {
+fn sb_init(sb: ^StringBuilder, a: Allocator) {
     sb^ = sb_make(a);
 }
 

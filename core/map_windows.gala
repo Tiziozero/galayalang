@@ -2,7 +2,7 @@
 //
 // Hash map: open addressing, linear probing, power-of-two capacity.
 // No traits, so hashing and equality are function values stored in the map:
-//   m := map_make::<string, i64>(0, hash_str, eq_str);   // Map(string, i64)
+//   m := map_make::<string, i64>(0, hash_str, eq_str);   // Map::<string, i64>
 // K and V are given explicitly with ::<K, V> on map_make; every other
 // function infers them from the map argument.
 // Slot states live in a separate byte array; deleted slots are tombstones.
@@ -14,9 +14,9 @@ SLOT_EMPTY: byte = 0;
 SLOT_FULL: byte = 1;
 SLOT_DELETED: byte = 2;
 
-struct Map {
-    keys: []$K,
-    vals: []$V,
+struct Map::<$K, $V> {
+    keys: []K,
+    vals: []V,
     state: []byte,
     count: i64,      // live entries
     used: i64,       // live + tombstones, drives the load factor
@@ -58,7 +58,7 @@ fn eq_str(a: string, b: string): bool {
 // ---------------------------------------------------------------- internals
 
 // Inserts without growing. The table must have at least one empty slot.
-fn map_insert_nogrow(m: ^Map($K, $V), k: K, v: V) {
+fn map_insert_nogrow(m: ^Map::<$K, $V>, k: K, v: V) {
     h := m^.hash;
     eq := m^.eq;
     mask := len(m^.state) - 1;
@@ -90,7 +90,7 @@ fn map_insert_nogrow(m: ^Map($K, $V), k: K, v: V) {
 
 // Rebuilds the table with new_cap slots (a power of two), dropping tombstones.
 // On allocation failure returns false and leaves the map untouched.
-fn map_resize(m: ^Map($K, $V), new_cap: i64): bool {
+fn map_resize(m: ^Map::<$K, $V>, new_cap: i64): bool {
     nk := make_slice::<K>(new_cap, m^.allocator);
     nv := make_slice::<V>(new_cap, m^.allocator);
     ns := make_slice::<byte>(new_cap, m^.allocator);
@@ -100,7 +100,7 @@ fn map_resize(m: ^Map($K, $V), new_cap: i64): bool {
         del_slice(ns, m^.allocator);
         return false;
     }
-    fresh := Map(K, V){nk, nv, ns, 0, 0, m^.hash, m^.eq, m^.allocator};
+    fresh := Map::<K, V>{nk, nv, ns, 0, 0, m^.hash, m^.eq, m^.allocator};
     i := 0;
     while i < len(m^.state) {
         if m^.state[i] == SLOT_FULL {
@@ -116,7 +116,7 @@ fn map_resize(m: ^Map($K, $V), new_cap: i64): bool {
 }
 
 // Slot index of k, or -1.
-fn map_find(m: ^Map($K, $V), k: K): i64 {
+fn map_find(m: ^Map::<$K, $V>, k: K): i64 {
     cap := len(m^.state);
     if cap == 0 { return -1; }
     h := m^.hash;
@@ -136,14 +136,14 @@ fn map_find(m: ^Map($K, $V), k: K): i64 {
 
 // ---------------------------------------------------------------- public API
 
-fn map_make::<$K, $V>(cap: i64, hash: fn(hk: K): u64, eq: fn(ea: K, eb: K): bool, a: Allocator = base_allocator): Map(K, V) {
-    m := Map(K, V){make_slice::<K>(0, a), make_slice::<V>(0, a), make_slice::<byte>(0, a), 0, 0, hash, eq, a};
+fn map_make::<$K, $V>(cap: i64, hash: fn(hk: K): u64, eq: fn(ea: K, eb: K): bool, a: Allocator = base_allocator): Map::<K, V> {
+    m := Map::<K, V>{make_slice::<K>(0, a), make_slice::<V>(0, a), make_slice::<byte>(0, a), 0, 0, hash, eq, a};
     if cap > 0 { map_reserve(&m, cap); }
     return m;
 }
 
 // Room for n entries without further growth.
-fn map_reserve(m: ^Map($K, $V), n: i64): bool {
+fn map_reserve(m: ^Map::<$K, $V>, n: i64): bool {
     need := n * 4 / 3 + 1;
     if len(m^.state) >= need { return true; }
     c := 8;
@@ -152,7 +152,7 @@ fn map_reserve(m: ^Map($K, $V), n: i64): bool {
 }
 
 // Inserts or overwrites. False on allocation failure.
-fn map_put(m: ^Map($K, $V), k: K, v: V): bool {
+fn map_put(m: ^Map::<$K, $V>, k: K, v: V): bool {
     cap := len(m^.state);
     if (m^.used + 1) * 4 > cap * 3 {
         new_cap := cap;
@@ -164,23 +164,23 @@ fn map_put(m: ^Map($K, $V), k: K, v: V): bool {
     return true;
 }
 
-fn map_has(m: ^Map($K, $V), k: K): bool { return map_find(m, k) >= 0; }
+fn map_has(m: ^Map::<$K, $V>, k: K): bool { return map_find(m, k) >= 0; }
 
 // Pointer to the stored value (valid until the next put), or 0 if missing.
-fn map_get_ptr(m: ^Map($K, $V), k: K): ^V {
+fn map_get_ptr(m: ^Map::<$K, $V>, k: K): ^V {
     i := map_find(m, k);
-    if i < 0 { return transmute(^V)NULL; }
+    if i < 0 { return transmute(^V)0; }
     return &m^.vals[i];
 }
 
 // Copies the value into `out` if found.
-fn map_get(m: ^Map($K, $V), k: K, out: ^V): bool {
+fn map_get(m: ^Map::<$K, $V>, k: K, out: ^V): bool {
     i := map_find(m, k);
     if i < 0 { return false; }
     out^ = m^.vals[i];
     return true;
 }
-fn map_get_m(m: Map($K, $V), k: K, out: ^V): bool {
+fn map_get_m(m: Map::<$K, $V>, k: K, out: ^V): bool {
     _m := m;
     i := map_find(&_m, k);
     if i < 0 { return false; }
@@ -188,7 +188,7 @@ fn map_get_m(m: Map($K, $V), k: K, out: ^V): bool {
     return true;
 }
 
-fn map_remove(m: ^Map($K, $V), k: K): bool {
+fn map_remove(m: ^Map::<$K, $V>, k: K): bool {
     i := map_find(m, k);
     if i < 0 { return false; }
     m^.state[i] = SLOT_DELETED;
@@ -196,7 +196,7 @@ fn map_remove(m: ^Map($K, $V), k: K): bool {
     return true;
 }
 
-fn map_clear(m: ^Map($K, $V)) {
+fn map_clear(m: ^Map::<$K, $V>) {
     i := 0;
     while i < len(m^.state) {
         m^.state[i] = SLOT_EMPTY;
@@ -206,16 +206,15 @@ fn map_clear(m: ^Map($K, $V)) {
     m^.used = 0;
 }
 
-fn map_free(m: ^Map($K, $V)) {
+fn map_free(m: ^Map::<$K, $V>) {
     del_slice(m^.keys, m^.allocator);
     del_slice(m^.vals, m^.allocator);
     del_slice(m^.state, m^.allocator);
     m^.count = 0;
     m^.used = 0;
-    empty := RawSlice{transmute(^byte)NULL, 0};
-    m^.keys = transmute([]K)empty;
-    m^.vals = transmute([]V)empty;
-    m^.state = transmute([]byte)empty;
+    m^.keys = slice_from(transmute(^K)0, 0);
+    m^.vals = slice_from(transmute(^V)0, 0);
+    m^.state = slice_from(transmute(^byte)0, 0);
 }
 
 // Iteration: walk slots 0..map_slots(&m) and use the full ones.
@@ -224,5 +223,5 @@ fn map_free(m: ^Map($K, $V)) {
 //       if map_slot_full(&m, i) { use(m.keys[i], m.vals[i]); }
 //       i += 1;
 //   }
-fn map_slots(m: ^Map($K, $V)): i64 { return len(m^.state); }
-fn map_slot_full(m: ^Map($K, $V), i: i64): bool { return m^.state[i] == SLOT_FULL; }
+fn map_slots(m: ^Map::<$K, $V>): i64 { return len(m^.state); }
+fn map_slot_full(m: ^Map::<$K, $V>, i: i64): bool { return m^.state[i] == SLOT_FULL; }

@@ -32,6 +32,11 @@ extern fn __errno_location(): ^i32;
 
 extern fn signal(signum: i32, handler: u64): u64;
 
+// DNS resolution. `res` points at an AddrInfoOut, whose single pointer field
+// receives the head of the result list (same ABI as struct addrinfo **).
+extern fn getaddrinfo(node: ^byte, service: ^byte, hints: ^AddrInfo, res: ^AddrInfoOut): i32;
+extern fn freeaddrinfo(res: ^AddrInfo);
+
 
 // ============================================================
 // Constants
@@ -81,6 +86,24 @@ EHOSTUNREACH: i32 = 113;
 struct TimeVal {
     sec: i64,
     usec: i64,
+}
+
+// Linux x86_64 struct addrinfo (48 bytes). `pad` is the alignment hole
+// after ai_addrlen so addr lands at offset 24.
+struct AddrInfo {
+    flags: i32,
+    family: i32,
+    socktype: i32,
+    protocol: i32,
+    addrlen: u32,
+    pad: u32,
+    addr: ^byte,
+    canonname: ^byte,
+    next: ^AddrInfo,
+}
+
+struct AddrInfoOut {
+    p: ^AddrInfo,
 }
 
 
@@ -172,26 +195,72 @@ fn net_send_raw(s: TcpSocket, p: ^byte, count: i64): IoResult {
 // Client
 // ============================================================
 
+// Resolves `host` (DNS name, "localhost" or an IPv4 literal) with
+// getaddrinfo and connects to the first address that accepts.
+// IPv4 only for now: the rest of the net API uses AF_INET sockets.
 fn tcp_connect(host: string, port: u16): SockResult {
-    ip := net_host_to_ipv4(host);
-    if ip < 0 {
+    // getaddrinfo needs C strings; a string slice isn't NUL-terminated.
+    if len(host) == 0 || len(host) >= 256 {
         return net_sock_err(net_error(NET_ERR_BAD_ADDRESS, 0));
     }
-
-    fd := socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if fd < 0 {
-        return net_sock_err(net_fail());
+    host_buf := [256]byte{};
+    i := 0;
+    while i < len(host) {
+        host_buf[i] = host[i];
+        i += 1;
     }
 
-    _addr := net_make_sockaddr(ip, port);
-    rc := connect(fd, cast(^byte)&_addr, 16);
-    if rc < 0 {
-        err := net_fail();
+    // Port as a decimal C string.
+    port_buf := [8]byte{};
+    pv := cast(i64)port;
+    digits := 1;
+    x := pv;
+    while x >= 10 {
+        x = x / 10;
+        digits += 1;
+    }
+    x = pv;
+    j := digits - 1;
+    while j >= 0 {
+        port_buf[j] = cast(byte)(48 + x % 10);
+        x = x / 10;
+        j -= 1;
+    }
+
+    hints := AddrInfo{
+        flags = 0, family = AF_INET, socktype = SOCK_STREAM, protocol = 0,
+        addrlen = 0, pad = 0, addr = 0, canonname = 0, next = 0,
+    };
+    found := AddrInfoOut{ p = 0 };
+
+    rc := getaddrinfo(&host_buf[0], &port_buf[0], &hints, &found);
+    if rc != 0 || found.p == 0 {
+        return net_sock_err(net_error(NET_ERR_BAD_ADDRESS, rc));
+    }
+
+    last := net_error(NET_ERR_BAD_ADDRESS, 0);
+    cur := found.p;
+    while cur != 0 {
+        fd := socket(cur^.family, cur^.socktype, cur^.protocol);
+        if fd < 0 {
+            last = net_fail();
+            cur = cur^.next;
+            continue;
+        }
+
+        crc := connect(fd, cur^.addr, cur^.addrlen);
+        if crc == 0 {
+            freeaddrinfo(found.p);
+            return net_sock_ok(TcpSocket{fd=cast(i64)fd});
+        }
+
+        last = net_fail();
         close(fd);
-        return net_sock_err(err);
+        cur = cur^.next;
     }
 
-    return net_sock_ok(TcpSocket{fd=cast(i64)fd});
+    freeaddrinfo(found.p);
+    return net_sock_err(last);
 }
 
 

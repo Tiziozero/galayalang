@@ -29,7 +29,7 @@
 //
 //   set_allocator(a);                     // make `a` the default
 
-import "./core_posix.gala";
+import "./core.gala";
 import "./cfunctions_posix.gala";
 
 // ============================================================
@@ -389,7 +389,11 @@ fn arena_proc(data: rawptr, mode: i32, size: u64, align: u64, old: rawptr, old_s
     a := transmute(^Arena)data;
 
     if mode == MODE_ALLOC {
-        return arena_push(a, size, align);
+        p := arena_push(a, size, align);
+        if p == 0 {
+            panic("Arena out of memory: tried to allocate {} bytes, {} of {} used.", size, a^.offset, a^.size);
+        }
+        return p;
     }
     if mode == MODE_FREE_ALL {
         arena_reset(a);
@@ -403,7 +407,11 @@ fn arena_proc(data: rawptr, mode: i32, size: u64, align: u64, old: rawptr, old_s
     }
     if mode == MODE_RESIZE {
         if old == 0 {
-            return arena_push(a, size, align);
+            p := arena_push(a, size, align);
+            if p == 0 {
+                panic("Arena out of memory: tried to allocate {} bytes, {} of {} used.", size, a^.offset, a^.size);
+            }
+            return p;
         }
         // the latest allocation can grow or shrink where it is
         if addr(old) == addr(a^.buf) + a^.last && size <= a^.size - a^.last {
@@ -415,7 +423,7 @@ fn arena_proc(data: rawptr, mode: i32, size: u64, align: u64, old: rawptr, old_s
         }
         p := arena_push(a, size, align);
         if p == 0 {
-            return 0;
+            panic("Arena out of memory: tried to grow an allocation from {} to {} bytes, {} of {} used.", old_size, size, a^.offset, a^.size);
         }
         mem_copy(p, old, min_u64(old_size, size));
         return p;

@@ -640,6 +640,8 @@ extern fn LoadTexture(fileName: ^byte): Texture;
 extern fn LoadTextureFromImage(image: Image): Texture;
 extern fn IsTextureValid(texture: Texture): bool;
 extern fn UnloadTexture(texture: Texture);
+// RLAPI Image LoadImageFromMemory(const char *fileType, const unsigned char *fileData, int dataSize);      // Load image from memory buffer, fileType refers to extension: i.e. '.png'
+extern fn LoadImageFromMemory(fileType: ^byte, fileData: ^byte, dataSize: i32): Image;      // Load image from memory buffer, fileType refers to extension: i.e. '.png'
 
 extern fn GenTextureMipmaps(texture: ^Texture);
 extern fn SetTextureFilter(texture: Texture, filter: i32);
@@ -924,3 +926,27 @@ fn UnloadDepthRenderTexture(rt: RenderTexture) {
         rlUnloadFramebuffer(rt.id);
     }
 }
+PIXELFORMAT_UNCOMPRESSED_GRAYSCALE :: 1;
+PIXELFORMAT_UNCOMPRESSED_GRAY_ALPHA :: 2
+PIXELFORMAT_UNCOMPRESSED_R5G6B5 :: 3
+PIXELFORMAT_UNCOMPRESSED_R8G8B8 :: 4
+PIXELFORMAT_UNCOMPRESSED_R5G5B5A1 :: 5
+PIXELFORMAT_UNCOMPRESSED_R4G4B4A4 :: 6
+PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 :: 7
+PIXELFORMAT_UNCOMPRESSED_R32 :: 8
+PIXELFORMAT_UNCOMPRESSED_R32G32B32 :: 9
+PIXELFORMAT_UNCOMPRESSED_R32G32B32A32 :: 10
+PIXELFORMAT_UNCOMPRESSED_R16 :: 11
+PIXELFORMAT_UNCOMPRESSED_R16G16B16 :: 12
+PIXELFORMAT_UNCOMPRESSED_R16G16B16A16 :: 13
+PIXELFORMAT_COMPRESSED_DXT1_RGB :: 14
+PIXELFORMAT_COMPRESSED_DXT1_RGBA :: 15
+PIXELFORMAT_COMPRESSED_DXT3_RGBA :: 16
+PIXELFORMAT_COMPRESSED_DXT5_RGBA :: 17
+PIXELFORMAT_COMPRESSED_ETC1_RGB :: 18
+PIXELFORMAT_COMPRESSED_ETC2_RGB :: 19
+PIXELFORMAT_COMPRESSED_ETC2_EAC_RGBA :: 20
+PIXELFORMAT_COMPRESSED_PVRT_RGB :: 21
+PIXELFORMAT_COMPRESSED_PVRT_RGBA :: 22
+PIXELFORMAT_COMPRESSED_ASTC_4x4_RGBA :: 23
+PIXELFORMAT_COMPRESSED_ASTC_8x8_RGBA :: 24

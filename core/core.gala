@@ -3,6 +3,8 @@
 } else {
     forward import "core/core_posix.gala";
 }
+alias int = i64;
+alias float = f64;
 fn panic(data: ..any) {
     print_to_fd(FD_STDOUT, data, true)
     exit(-1)

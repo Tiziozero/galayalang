@@ -502,6 +502,7 @@ struct_field_index :: proc(type_id: TypeId, name: string) -> (int, bool) {
     return 0, false
 }
 
+// 100% claude
 struct_field_offset_by_name :: proc(
     type_id: TypeId,
     name: string,
@@ -523,6 +524,7 @@ is_void :: proc(ty: TypeId) -> bool {
 
 // ---- cast / transmute ----
 
+// 100% claude
 // Whether the type has a concrete, known size right now. Generic things,
 // void, invalid and untyped literals have none. Unions are *not* excluded
 // here on purpose: type_size panics on them until they're implemented.
@@ -543,6 +545,7 @@ is_sized :: proc(id: TypeId) -> bool {
     return true
 }
 
+// 100% claude
 // transmute reinterprets the bits, so all it needs is two sized types of
 // exactly the same size. type_size matches the LLVM layout, padding included.
 can_transmute_to :: proc(target_id, to_id: TypeId) -> bool {
@@ -550,24 +553,111 @@ can_transmute_to :: proc(target_id, to_id: TypeId) -> bool {
     return type_size(target_id) == type_size(to_id)
 }
 
-// `target_id` is the type of the value being cast, `to_id` is the type it's
-// being cast to. Casts are for scalar conversions, anything that needs
-// reinterpreting aggregates (or slices, strings, ...) goes through transmute.
-//
-//   integer / untyped int  ->  integer, float, byte/rune, bool, pointer, enum
-//   float / untyped float  ->  integer, float, byte/rune
-//   byte / rune            ->  any typed numeric, bool
-//   bool                   ->  integer, byte/rune
-//   pointer                ->  pointer, integer
-//   function               ->  pointer
-//   enum                   ->  integer, byte/rune
-//   anything               ->  itself (same TypeId)
+
+// the fields a type has internally, for casting purposes.
+// slice and string are {ptr, len}, any is {data, id} (see any_fields)
+cast_fields :: proc(id: TypeId) -> ([]Field, bool) {
+    t := get_type(id)
+    #partial switch t.kind {
+    case .Struct:
+        return t.structure.fields, true
+    case .Slice, .String:
+        f := make([]Field, 2)
+        f[0] = {"ptr", ty_from_name("rawptr")}
+        f[1] = {"len", ty_from_name("i64")}
+        return f, true
+    case .Any:
+        return any_fields(), true
+    }
+    return nil, false
+}
+
+// C layout, matching the C backend (void* is 8, anything but f32 is a double).
+// ok = false for types that can't be sized here, which rejects the cast
+// instead of guessing
+type_size_align :: proc(id: TypeId) -> (size, align: int, ok: bool) {
+    t := get_type(id)
+    #partial switch t.kind {
+    case .Bool, .Byte, .UInt_8, .Int_8:
+        return 1, 1, true
+    case .UInt16, .Int16:
+        return 2, 2, true
+    case .UInt32, .Int32, .Rune, .Flt32:
+        return 4, 4, true
+    case .UInt64, .Int64, .Flt64, .Flt16, .Flt_8:
+        return 8, 8, true
+    case .Pointer, .Function:
+        return 8, 8, true
+    case .Slice, .String, .Any:
+        return 16, 8, true
+
+    case .Struct:
+        // copy the slice header: nothing here appends to ctx.types, but be safe
+        fields := t.structure.fields
+        off, max_a := 0, 1
+        for f in fields {
+            s, a, fok := type_size_align(f.type)
+            if !fok do return 0, 0, false
+            off = align_up(off, a) + s
+            max_a = max(max_a, a)
+        }
+        return align_up(off, max_a), max_a, true
+
+    case .Union:
+        fields := t.union_fields
+        sz, max_a := 0, 1
+        for f in fields {
+            s, a, fok := type_size_align(f.type)
+            if !fok do return 0, 0, false
+            sz = max(sz, s)
+            max_a = max(max_a, a)
+        }
+        return align_up(sz, max_a), max_a, true
+
+    case .FixedSizeArray:
+        s, a, fok := type_size_align(t.fixed_size_array.type)
+        if !fok do return 0, 0, false
+        return s * cast(int)t.fixed_size_array.size, a, true
+
+    // .Enum: add your enum's backing int size here once you want enums in casts
+    }
+    return 0, 0, false
+}
+
+// any two field-having types can be cast if:
+//  - same number of fields
+//  - each field casts to the field in the same position
+//  - same size and same alignment (the codebase's own layout functions)
+can_cast_aggregate :: proc(target_id, to_id: TypeId) -> bool {
+    if !is_concrete_type(target_id) || !is_concrete_type(to_id) do return false
+
+    from_fields, ok1 := cast_fields(target_id)
+    to_fields, ok2 := cast_fields(to_id)
+    if !ok1 || !ok2 do return false
+    if len(from_fields) == 0 || len(from_fields) != len(to_fields) do return false
+
+    if type_size(target_id) != type_size(to_id) do return false
+    if type_align(target_id) != type_align(to_id) do return false
+
+    for i in 0..<len(from_fields) {
+        if !can_cast_to(from_fields[i].type, to_fields[i].type) do return false
+    }
+    return true
+}
+
 can_cast_to :: proc(target_id, to_id: TypeId) -> bool {
     // identity cast. TypeId compare only: type_equal can't handle structs yet
     if target_id == to_id do return true
 
     target := get_type(target_id)
     to := get_type(to_id)
+
+    // struct / slice / string / any -> same-shaped aggregate
+    if _, a := cast_fields(target_id); a {
+        if _, b := cast_fields(to_id); b {
+            return can_cast_aggregate(target_id, to_id)
+        }
+    }
 
     // Integer (incl. untyped int literal) -> integer/float/byte/rune/bool/pointer/enum
     if is_integer(target_id) || target.kind == .UntypedInteger {
@@ -613,9 +703,11 @@ can_cast_to :: proc(target_id, to_id: TypeId) -> bool {
         return is_integer(to_id) || is_byte_like(to_id)
     }
 
-    // Struct, Union, Slice, String, FixedSizeArray, Any, Void, UntypedStruct, Invalid
+    // Union, FixedSizeArray, Void, UntypedStruct, Invalid
     return false
 }
+
+// 100% claude
 is_array_type :: proc(t: TypeId) -> bool {
     #partial switch get_type(t).kind {
     case .FixedSizeArray, .Slice, .String:
@@ -633,6 +725,7 @@ is_void_pointer :: proc(id: TypeId) -> bool {
     t := get_type(id)
     return t.kind == .Pointer && get_type(t.ptr).kind == .Void
 }
+// 100% claude
 // A type is concrete when it is fully known at compile time: nothing in it
 // is (or depends on) a generic placeholder like `$T`. Used to reject things
 // such as `any_as(v, $T)` / `type_id($T)` before they reach lowering, where

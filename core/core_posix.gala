@@ -1,6 +1,5 @@
 // core_posix.gala
 
-alias int = i64;
 NULL            ::          0;
 MAX_I64         ::          9223372036854775807;
 PI              ::          3.141592653589793;

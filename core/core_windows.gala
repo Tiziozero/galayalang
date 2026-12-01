@@ -1,6 +1,5 @@
 // core_windows.gala
 
-alias int = i64;
 MAX_I64 : i64 = 9223372036854775807;
 
 import "./cfunctions_windows.gala";

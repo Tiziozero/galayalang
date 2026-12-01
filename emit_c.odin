@@ -604,7 +604,14 @@ emit_c :: proc(prog: IRProgram, path := "out.c") {
         if fn.symbol != "main" do continue
         if _, has := fn.body.?; !has do continue
         ft := p.types[fn.type].(IRFnType)
-        cc_ws(&g, "int main(void) {\n")
+        // before the bodies / entry point
+        cc_ws(&g, "static int gala_argc_v; static char** gala_argv_v;\n")
+        cc_ws(&g, "uint32_t gala_argc(void) { return (uint32_t)gala_argc_v; }\n")
+        cc_ws(&g, "void* gala_argv(uint32_t i) { return gala_argv_v[i]; }\n\n")
+
+        // entry point
+        cc_ws(&g, "int main(int argc, char** argv) {\n")
+        cc_ws(&g, "    gala_argc_v = argc; gala_argv_v = argv;\n")   // must precede $init_globals
         for f in p.fns {
             if f.name == "$init_globals" do cc_wf(&g, "    %s();\n", f.symbol)
         }

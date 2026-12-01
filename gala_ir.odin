@@ -1546,10 +1546,49 @@ lower_fn_lit :: proc(fb: ^FnBuilder, e: FnLit, gt: TypeId, ty: IRTypeId) -> IREx
 }
 
 lower_cast :: proc(fb: ^FnBuilder, target: ExprId, to_gt: TypeId, to: IRTypeId) -> IRExpr {
+    from_gt := ir_expr_ty(fb.l, target)
+    return convert_value(fb, lower_expr(fb, target), from_gt, to_gt, to)
+}
+
+// struct/slice/string/any -> same-shaped aggregate, field by field.
+// The operand goes into a temp first: each field reads it once.
+convert_aggregate :: proc(fb: ^FnBuilder, operand: IRExpr, from_gt, to_gt: TypeId, to: IRTypeId) -> IRExpr {
     l := fb.l
-    from_gt := repr_type(ir_expr_ty(l, target))
+
+    // identical IR layout (string <-> []byte): the bits are already right
+    if operand.type == to do return operand
+
+    from_fields, _ := cast_fields(from_gt)
+    to_fields, _   := cast_fields(to_gt)
+
+    tmp := new_local(fb, "$cast", operand.type)
+    stmts := make([]IRStmt, 1)
+    stmts[0] = IRLet{local = tmp, init = operand}
+    src := IRExpr{operand.type, IRLocalRef{tmp}}
+
+    elems := make([]IRExpr, len(to_fields))
+    for i in 0..<len(to_fields) {
+        ff := from_fields[i].type
+        tf := to_fields[i].type
+        field := IRExpr{lower_type(l, ff), IRField{new_expr_from(src), u32(i)}}
+        elems[i] = convert_value(fb, field, ff, tf, lower_type(l, tf))
+    }
+    value := IRExpr{to, IRAggregate{elems}}
+    return IRExpr{to, IRSeq{stmts, new_expr_from(value)}}
+}
+
+// convert an already-lowered value from one gala type to another
+convert_value :: proc(fb: ^FnBuilder, operand: IRExpr, from_gt, to_gt: TypeId, to: IRTypeId) -> IRExpr {
+    if from_gt == to_gt do return operand
+
+    if _, a := cast_fields(from_gt); a {
+        if _, b := cast_fields(to_gt); b {
+            return convert_aggregate(fb, operand, from_gt, to_gt, to)
+        }
+    }
+
+    from_gt := repr_type(from_gt)
     to_gt := repr_type(to_gt)
-    operand := lower_expr(fb, target)
 
     from_f, to_f := is_float(from_gt), is_float(to_gt)
     from_i := is_integer(from_gt) || is_byte_like(from_gt)
@@ -1570,6 +1609,8 @@ lower_cast :: proc(fb: ^FnBuilder, target: ExprId, to_gt: TypeId, to: IRTypeId) 
         kind = .FPExt if type_size(to_gt) > type_size(from_gt) else .FPTrunc
     case is_pointer(from_gt) && is_pointer(to_gt):
         return IRExpr{to, operand.kind} // opaque pointers
+    case get_type(from_gt).kind == .Function && is_pointer(to_gt):
+        return IRExpr{to, operand.kind} // both are ptr in the IR
     case is_pointer(from_gt) && to_i:
         kind = .PtrToInt
     case from_i && is_pointer(to_gt):
@@ -1579,7 +1620,7 @@ lower_cast :: proc(fb: ^FnBuilder, target: ExprId, to_gt: TypeId, to: IRTypeId) 
     case is_bool(from_gt) && to_i:
         kind = .ZExt
     case:
-        debugln(tts(expr_ty(target)), tts(to_gt))
+        debugln(tts(from_gt), tts(to_gt))
         gala_panic("lower_cast: unsupported (checker should have rejected)")
     }
     return IRExpr{to, IRConvert{kind, new_expr_from(operand)}}

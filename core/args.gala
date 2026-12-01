@@ -1,0 +1,17 @@
+import "core/core.gala"
+import "core/mem.gala"
+extern fn gala_argc(): i32
+extern fn gala_argv(i: i32): ^byte
+
+fn get_gala_args(a: Allocator): []string {
+    n := gala_argc()
+    out := make_slice::<string>(cast(int)n, heap_allocator())
+    i :i32= 0
+    while i < n {
+        p := gala_argv(i)
+        v :struct{ptr: ^byte, l:i64}= {ptr = p, l = cast(i64)strlen(p)}
+        out[i] = transmute(string)v
+        i += 1;
+    }
+    return out
+}

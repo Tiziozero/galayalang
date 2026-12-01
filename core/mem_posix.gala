@@ -32,6 +32,31 @@
 import "./core.gala";
 import "./cfunctions_posix.gala";
 
+
+fn aprint(a: Allocator, data: ..any): string {
+    b := builder_make();
+    print_into(&b, data, false);
+
+    n := b.count;
+    if n == 0 {
+        return "";
+    }
+
+    result := alloc_bytes(n, a);
+    if len(result) != n {
+        return "";
+    }
+
+    mem_copy(
+        cast(rawptr)raw_data(result),
+        cast(rawptr)raw_data(builder_bytes(&b)),
+        cast(u64)n,
+    );
+
+    return transmute(string)result;
+}
+
+
 // ============================================================
 // Constants and raw helpers
 // ============================================================

@@ -1,11 +1,84 @@
 import "core/stb_image.gala";
 import "core/core.gala";
-import "core/rl_posix.gala";
+// import "core/rl_posix.gala";
 import "core/mem.gala";
 import "core/args.gala";
+
+ids := [21]int { 57, 57, 55, 57, 76, 78, 57, 45, 43, 78, 43, 76, 43, 78, 57, 45, 57, 76, 43, 43, 76, }
+
 fn main() {
-    x := 0
-    p := &x
-    p^ = 1
-    println(x)
+    counts := [21]struct{n, c: int}{}
+    for id in ids {
+        set := false
+        for c, i in counts {
+            if c.n == id {
+                counts[i].c += 1
+                set = true
+            }
+        }
+        if !set {
+            i := 0
+            while counts[i].n != 0 {
+                i += 1
+            }
+            counts[i].n = id
+            counts[i].c = 1
+        }
+    }
+    for c in counts {
+        if c.n == 0 {
+            break
+        }
+        println("id {} count {}", c.n, c.c)
+    }
+    common_3 := [3]struct {n, c: int}{}
+    for _i, index in [3]int{} {
+        iln := -1
+        ilc := -1
+        for c in counts {
+            if c.n == 0 {
+                break
+            }
+            if c.c > ilc {
+                exists := false
+                for ec in common_3 {
+                    if c.c == ec.c { exists = true }
+                }
+                if ! exists {
+                    iln = c.n
+                    ilc = c.c
+                }
+            }
+        }
+        common_3[index] = { iln, ilc }
+    }
+    println("Most common:")
+    for c in common_3 {
+        println(c.n, c.c)
+    }
+    least_common_3 := [3]struct {n, c: int}{}
+    for _i, index in [3]int{} {
+        iln := 1000
+        ilc := 1000
+        for c in counts {
+            if c.n == 0 {
+                break
+            }
+            if c.c < ilc {
+                exists := false
+                for ec in least_common_3 {
+                    if c.c == ec.c { exists = true }
+                }
+                if ! exists {
+                    iln = c.n
+                    ilc = c.c
+                }
+            }
+        }
+        least_common_3[index] = { iln, ilc }
+    }
+    println("Least common:")
+    for c in least_common_3 {
+        println(c.n, c.c)
+    }
 }

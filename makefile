@@ -1,6 +1,8 @@
 build: galac
-	./galac main.gala -o:prog -l:libraylib.so.620 -l:lib/stb_image.o
+	./galac main.gala -o:prog # -l:libraylib.so.620 -l:lib/stb_image.o
 all: build
+	LD_LIBRARY_PATH=. ./prog
+run: build
 	LD_LIBRARY_PATH=. ./prog
 debug: galac
 	./galac main.gala -o:prog -l:libraylib.so.620 -l:lib/stb_image.o -debug

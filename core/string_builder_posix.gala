@@ -1,7 +1,7 @@
 // strings.gala: growable StringBuilder and allocator-aware formatting.
 
-import "./core_posix.gala";
-import "./mem_posix.gala";
+import "./core.gala";
+import "./mem.gala";
 
 // ============================================================
 // STRING BUILDER

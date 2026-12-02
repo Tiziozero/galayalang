@@ -462,10 +462,19 @@ cc_type_table :: proc(g: ^CCGen) {
     for info, i in p.type_info {
         if len(info.fields) == 0 do continue
         cc_wf(g, "static T%d gala_tf_%d[%d] = {{\n", tf, i, len(info.fields))
-        for f in info.fields {
+        for f, j in info.fields {
             cc_wf(g, "    {{ .f%d = ", TF_NAME)
             cc_str_init(g, f.name)
-            cc_wf(g, ", .f%d = %dULL, .f%d = %dULL }},\n", TF_TYPE, f.type, TF_OFFSET, f.offset)
+            off: string
+            switch info.kind {
+            case u32(TypeInfoKind.Struct):
+                off = fmt.aprintf("(uint64_t)__builtin_offsetof(T%d, f%d)", int(info.ir), j)
+            case u32(TypeInfoKind.Enum):
+                off = fmt.aprintf("%dULL", f.offset) // the variant's value
+            case:
+                off = "0ULL" // union members
+            }
+            cc_wf(g, ", .f%d = %dULL, .f%d = %s }},\n", TF_TYPE, f.type, TF_OFFSET, off)
         }
         cc_ws(g, "};\n")
     }
@@ -474,8 +483,8 @@ cc_type_table :: proc(g: ^CCGen) {
     for info, i in p.type_info {
         cc_wf(g, "    [%d] = {{ .f%d = ", i, TI_NAME)
         cc_str_init(g, info.name)
-        cc_wf(g, ", .f%d = %dULL, .f%d = %dULL, .f%d = %dULL, .f%d = %dULL, ",
-            TI_KIND, info.kind, TI_SIZE, info.size, TI_ELEM, info.elem, TI_COUNT, info.count)
+        cc_wf(g, ", .f%d = %dULL, .f%d = %s, .f%d = %dULL, .f%d = %dULL, ",
+            TI_KIND, info.kind, TI_SIZE, cc_size_expr(g, info), TI_ELEM, info.elem, TI_COUNT, info.count)
         if len(info.fields) == 0 {
             cc_wf(g, ".f%d = {{ .f0 = (void*)0, .f1 = 0 }}", TI_FIELDS)
         } else {
@@ -540,6 +549,12 @@ cc_fn_def :: proc(g: ^CCGen, id: IRFnId) {
     g.ind = 0
     cc_ws(g, "}\n\n")
     g.fn = nil
+}
+
+// helper
+cc_size_expr :: proc(g: ^CCGen, info: IRTypeInfo) -> string {
+    if cc_is_void(g, info.ir) do return "0ULL"
+    return fmt.aprintf("(uint64_t)sizeof(%s)", cc_type(g, info.ir))
 }
 
 // ===========================================================================

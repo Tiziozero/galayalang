@@ -712,6 +712,15 @@ resolve_type_specifier :: proc(s: ^Scope, t: TypeSpecifier, allow_generic_dec :=
         fields := resolve_anon_fields(s, k.fields, "union", k.span)
         return intern_type({kind = .Union, union_fields = fields})
     }
+    case EnumSpecifier: {
+        // anonymous enum: structural, so it is interned like anonymous structs/unions
+        base, variants := resolve_enum_body(s, k.backing, k.members, k.span, "enum")
+        return intern_type({kind = .Enum, enumeration = {
+            is_anonymous = true,
+            base         = base,
+            variants     = variants,
+        }})
+    }
     case: debugln(t); panic("impl")
     }
     panic("impl");
@@ -1497,7 +1506,7 @@ fold_int_node :: proc(id: ExprId) -> (v: i64, ok: bool, why: string) {
 // Shared by `enum Name {..}` items and anonymous `enum {..}` specifiers.
 // Returns the base type and the folded variants.
 resolve_enum_body :: proc(
-    s: ^ModuleScope,
+    s: ^Scope,            // was ^ModuleScope
     backing: ^TypeSpecifier,
     members: []EnumMember,
     span: Span,

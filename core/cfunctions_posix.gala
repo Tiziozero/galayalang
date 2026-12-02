@@ -34,6 +34,12 @@ SEEK_SET: i32 = 0;
 SEEK_CUR: i32 = 1;
 SEEK_END: i32 = 2;
 
+// directories (readdir returns a pointer to a C `struct dirent`)
+extern fn opendir(path: ^byte): rawptr;
+extern fn readdir(dir: rawptr): rawptr;
+extern fn rewinddir(dir: rawptr);
+extern fn closedir(dir: rawptr): i32;
+
 
 // ============================================================
 // C MEMORY
@@ -106,6 +112,7 @@ extern fn time(timer: rawptr): i64;
 // ============================================================
 
 extern fn exit(status: i32);
+extern fn write(fd: i32, buf: ^byte, count: i64): i64;
 extern fn abort();
 
 extern fn atexit(function: fn()): i32;

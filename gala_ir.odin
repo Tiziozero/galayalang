@@ -38,18 +38,16 @@ IRFnType :: struct { params: []IRTypeId, ret: IRTypeId, variadic: bool }
 
 // table entries refer to each other by table index, not IRTypeId
 IRTypeField :: struct { name: string, type: u64, offset: u64 }
-IRTypeInfo  :: struct {
+// IRTypeField / IRTypeInfo: add `ir`
+IRTypeInfo :: struct {
     name:   string,
     kind:   u32,
     size:   u64,
     elem:   u64,
     count:  u64,
     fields: []IRTypeField,
+    ir:     IRTypeId, // lowered type, so the C backend can use sizeof/offsetof
 }
-
-// add to the IRExprKind union: yields a ptr to table entry `index`
-
-
 
 CallConv :: enum { Gala, C }
 Linkage  :: enum { Internal, External, LinkOnceOdr }
@@ -515,6 +513,8 @@ TypeInfoKind :: enum u32 {
     Union   = 11,
     Array   = 12,
     Slice   = 13,
+    Enum     = 14,
+    Function = 15,
 }
 
 kind_const :: proc(k: TypeKind) -> u32 {
@@ -532,6 +532,9 @@ kind_const :: proc(k: TypeKind) -> u32 {
     case .Union:                             return u32(TypeInfoKind.Union)
     case .FixedSizeArray:                    return u32(TypeInfoKind.Array)
     case .Slice:                             return u32(TypeInfoKind.Slice)
+    // in kind_const, before the final return:
+    case .Enum:                              return u32(TypeInfoKind.Enum)
+    case .Function:                          return u32(TypeInfoKind.Function)
     }
     return u32(TypeInfoKind.Other) // fns, unions, void
 }
@@ -602,10 +605,10 @@ build_type_table :: proc(l: ^Lowerer) {
         case:
             info.size = u64(type_size(tid)) // scalars, string, any
         }
+        info.ir = lower_type(l, tid)
         append(&l.prog.type_info, info)
     }
 }
-
 
 // ===========================================================================
 // Naming

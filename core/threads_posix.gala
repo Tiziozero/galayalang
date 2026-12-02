@@ -7,8 +7,8 @@
 // self-contained (no-shadowing rule: do not declare them in cfunctions_posix.gala).
 // Locals avoid module-level names.
 
-import "./mem_posix.gala";
-import "./core_posix.gala";
+import "./mem.gala";
+import "./core.gala";
 
 
 // --- pthread bindings -----------------------------------------------------

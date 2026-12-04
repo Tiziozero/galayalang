@@ -1,18 +1,32 @@
-build: galac
-	./galac main.gala -o:prog # -l:libraylib.so.620 -l:lib/stb_image.o
-all: build
-	LD_LIBRARY_PATH=. ./prog
-run: build
-	LD_LIBRARY_PATH=. ./prog
-debug: galac
-	./galac main.gala -o:prog -l:libraylib.so.620 -l:lib/stb_image.o -debug
-	LD_LIBRARY_PATH=. ./prog
-tour: galac tour.gala
-	./galac tour.gala -o:tour -l:lib/stb_image.o -debug
-	.LD_LIBRARY_PATH=. /tour
-test: galac tests/test_language.gala
-	./galac tests/test_language.gala -l:lib/stb_image.o -o:test -debug
-	LD_LIBRARY_PATH=. ./test
+.DEFAULT_GOAL := run
 
-galac: *.odin
-	odin build . -out:galac -debug
+ODIN   := odin
+GALAC  := ./galac
+FILE   ?= main.gala
+ARGS   ?=
+
+LD_PATH = LD_LIBRARY_PATH=.:$${LD_LIBRARY_PATH}
+
+RAYLIB := -l:libraylib.so.620 -l:lib/stb_image.o
+
+.PHONY: all build run debug clean
+
+all: run
+
+build: prog
+
+run: prog
+	$(LD_PATH) ./prog $(ARGS)
+
+prog: $(FILE) galac
+	$(GALAC) $(FILE) -o:$@ $(RAYLIB)
+
+debug: $(FILE) galac
+	$(GALAC) $(FILE) -o:prog -debug $(RAYLIB)
+	$(LD_PATH) ./prog $(ARGS)
+
+galac: $(wildcard *.odin)
+	$(ODIN) build . -out:$@ -debug
+
+clean:
+	rm -f galac prog

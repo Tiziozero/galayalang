@@ -292,7 +292,7 @@ fn texture_from_pixels(_pixels: []Pixel, w, h: i32): Texture {
 }
 
 fn main() {
-    arena := arena_make(1024*1024*32*8);
+    arena := arena_make(1024*1024*32*8, heap_allocator());
     a := arena_allocator(&arena)
     args := get_gala_args(a)
     assert(len(args) > 1, "Expected at least two args.")
@@ -350,7 +350,11 @@ fn main() {
     copy2 := copy_slice(copy, a)
     apply(pixel_from_sobel, pixels, copy2, width, height)
     copy3 := copy_slice(pixels, a)
-    apply(pixel_from_denoise, pixels, copy3, width, height)
+    while i < 10 {
+        apply(pixel_from_denoise, pixels, copy3, width, height)
+        apply(pixel_from_sharpen, src, copy3, width, height)
+        i += 1
+    }
 
 
 
@@ -374,8 +378,8 @@ fn main() {
         if IsKeyPressed(KEY_A) { index += 1; index %= len(drawings) }
         if IsKeyPressed(KEY_LEFT) { pos.x += 10 * scale }
         if IsKeyPressed(KEY_RIGHT) { pos.x -= 10 * scale }
-        if IsKeyPressed(KEY_UP) { pos.y -= 10 * scale }
-        if IsKeyPressed(KEY_DOWN) { pos.y += 10 * scale }
+        if IsKeyPressed(KEY_UP) { pos.y += 10 * scale }
+        if IsKeyPressed(KEY_DOWN) { pos.y -= 10 * scale }
         if IsKeyPressed(KEY_P) { scale *= 1.1 }
         if IsKeyPressed(KEY_O) { scale /= 1.1 }
 

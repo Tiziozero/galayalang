@@ -296,7 +296,8 @@ binop :: proc(kind: BinopKind, e1, e2: ExprId, loc:=#caller_location) -> (TypeId
     if !can_binop(r, kind) {
         return 0, false, fmt.aprintf("Can't binop type {} with op {}", tts(r), kind)
     }
-    t, to, ok, msg := binop_res_ty(kind, t1)
+    // t, to, ok, msg := binop_res_ty(kind, t1)
+    t, to, ok, msg := binop_res_ty(kind, r)
     if !ok do return 0, false, msg
     propagate_type(to, e1)
     propagate_type(to, e2)

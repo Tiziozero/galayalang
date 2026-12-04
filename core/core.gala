@@ -13,7 +13,9 @@
 }
 
 alias int = i64;
+alias cint = i32;
 alias float = f64;
+alias cfloat = f32;
 alias usize = u64;
 
 NULL            ::          0;

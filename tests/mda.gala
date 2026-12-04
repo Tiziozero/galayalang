@@ -2,6 +2,9 @@ import "core/core.gala";
 import "core/mem.gala";
 import "core/rl_posix.gala";
 
+// Whatever clone_cstring returns / DrawText takes. Adjust if your binding differs.
+alias CStr = ^byte
+
 enum ActionKind: u32 {
     FuckassNothing,
     Point,
@@ -11,8 +14,8 @@ enum ActionKind: u32 {
     FunctionT,
     FunctionAny,
     Transformed,
+    Text,
 }
-alias float = f64
 
 // A point map: takes a vertex, returns where it ends up.
 // Works on any action because every action is tessellated to vertices first.
@@ -41,6 +44,11 @@ struct Action {
             inner: ^Action,      // copy of the original action (ANY kind), in the allocator
             t: PointMap,         // applied to every vertex of inner
             data: []any,         // extra args for t, deep-copied
+        },
+        text: struct {
+            x, y: f32,           // anchor (top-left of the text), world coords
+            size: i32,           // font size in pixels
+            s: CStr,             // NUL-terminated copy, lives in the allocator given to text()
         },
     }
 }
@@ -82,6 +90,11 @@ fn draw_line   (x1, y1, x2, y2: f32) {
 }
 fn draw_circle (x, y, r: f32) {
     DrawCircleLinesV(project(x, y), r, {255, 255, 255, 255})
+}
+// (x, y) is the top-left of the text in world coords.
+fn draw_text(s: CStr, x, y: f32, size: i32) {
+    p := project(x, y)
+    DrawText(cast(^byte)s, cast(i32)p.x, cast(i32)p.y, size, {255, 255, 255, 255})
 }
 
 fn draw_function(f: fn(i: f32): f32, x1, x2: f32) {
@@ -160,6 +173,11 @@ fn tessellate(a: ^Action, out: ^Poly) {
 
     if k == ActionKind.Point {
         poly_push(out, a^.data.point.x, a^.data.point.y)
+
+    } else if k == ActionKind.Text {
+        // text is one vertex: its anchor. Transforms move the anchor;
+        // state_flush draws the actual text there.
+        poly_push(out, a^.data.text.x, a^.data.text.y)
 
     } else if k == ActionKind.Line {
         x1 := a^.data.line.x1
@@ -267,6 +285,25 @@ fn circle(x, y, r: f32): Action {
     return a
 }
 
+// Text at (x, y) (top-left, world coords). The string is copied (NUL-terminated)
+// into `al`, so it doesn't need to outlive this call. `al` must live at least
+// until the action is flushed (e.g. s^.frame). Allocation failure gives
+// FuckassNothing.
+fn text(al: Allocator, x, y: f32, size: i32, str: string): Action {
+    a: Action = { .FuckassNothing, { point = { 0, 0 } } }
+    cs := clone_cstring(str, al)
+    if cs == 0 {
+        println("Failed to allocate for text")
+        return a
+    }
+    a.kind = ActionKind.Text
+    a.data.text.x = x
+    a.data.text.y = y
+    a.data.text.size = size
+    a.data.text.s = cs
+    return a
+}
+
 fn function(f: fn(i: f32): f32, x1, x2: f32): Action {
     a: Action = { .FuckassNothing, { point = { 0, 0 } } }
     a.kind = ActionKind.Function
@@ -307,7 +344,7 @@ fn function_any(al: Allocator, f: fn(i: f32, data: []any): f32, x1, x2: f32, _da
     return a
 }
 
-// Wraps ANY action (point, line, circle, function, even another Transformed).
+// Wraps ANY action (point, line, circle, text, function, even another Transformed).
 // At draw time the inner action is tessellated to vertices and every vertex
 // goes through t(p, data); the mapped vertices are what's drawn.
 // `inner` is copied into `al`, as are the extra args, so nothing needs to
@@ -363,6 +400,15 @@ fn state_begin(s: ^State) {
     s^.count = 0
 }
 
+// Walks through any Transformed wrappers down to the action that was wrapped.
+fn base_action(a: ^Action): ^Action {
+    cur := a
+    while cur^.kind == ActionKind.Transformed {
+        cur = cur^.data.transformed.inner
+    }
+    return cur
+}
+
 // Draws everything that was queued this frame.
 fn state_flush(s: ^State) {
     i := 0
@@ -374,6 +420,8 @@ fn state_flush(s: ^State) {
             draw_line(a.data.line.x1, a.data.line.y1, a.data.line.x2, a.data.line.y2)
         } else if a.kind == ActionKind.Circle {
             draw_circle(a.data.circle.x, a.data.circle.y, a.data.circle.r)
+        } else if a.kind == ActionKind.Text {
+            draw_text(a.data.text.s, a.data.text.x, a.data.text.y, a.data.text.size)
         } else if a.kind == ActionKind.Function {
             draw_function(a.data.function.f, a.data.function.x1, a.data.function.x2)
         } else if a.kind == ActionKind.FunctionT {
@@ -385,7 +433,15 @@ fn state_flush(s: ^State) {
         } else if a.kind == ActionKind.Transformed {
             s^.poly.n = 0
             tessellate(&a, &s^.poly)
-            draw_polyline(&s^.poly)
+            base := base_action(&a)
+            if base^.kind == ActionKind.Text {
+                // text: tessellation gave us the (transformed) anchor; draw the text there
+                if s^.poly.n == 1 {
+                    draw_text(base^.data.text.s, s^.poly.pts[0].x, s^.poly.pts[0].y, base^.data.text.size)
+                }
+            } else {
+                draw_polyline(&s^.poly)
+            }
         }
         i += 1
     }
@@ -409,6 +465,9 @@ fn translate(a: Action, dx, dy: f32): Action {
     } else if r.kind == ActionKind.Circle {
         r.data.circle.x += dx
         r.data.circle.y += dy
+    } else if r.kind == ActionKind.Text {
+        r.data.text.x += dx
+        r.data.text.y += dy
     }
     return r
 }
@@ -502,16 +561,17 @@ fn eclipse_lower(al: Allocator, x, y, a, b: f32): Action {
     return function_any(al, ellipse_lower_fn, x-a, x+a, x, y, a, b)
 }
 
+
 fn main(): i32 {
     // State is big (actions + poly scratch), so it gets its own arena.
-    persistent := arena_make(1 * MB)
+    persistent := arena_make(1 * MB, heap_allocator())
     // Per-frame scratch: copied action data lives here, reset every frame.
-    frame := arena_make(1 * MB)
+    frame := arena_make(1 * MB, heap_allocator())
 
     s := new::<State>(arena_allocator(&persistent))
     s^.frame = arena_allocator(&frame)
 
-    InitWindow(800, 800, clone_cstring("Hello, Raylib!", arena_allocator(&persistent)), )
+    InitWindow(800, 800, clone_cstring("MDA", arena_allocator(&persistent)), )
     SetTargetFPS(60)
 
     t: f32 = 0
@@ -522,7 +582,7 @@ fn main(): i32 {
         arena_reset(&frame)
         state_begin(s)
 
-        a := line(0, 300, 0, -300)
+        /* a := line(0, 300, 0, -300)
         push_action(s, &a)
         a = line(300, 0, -300, 0)
         push_action(s, &a)
@@ -566,8 +626,56 @@ fn main(): i32 {
         a = line(-200, -250, 200, -250)
         a = transformed(s^.frame, a, tf_ripple, amp, t)
         a = rotated(s^.frame, a, t * 0.5)
+        push_action(s, &a) */
+
+        a := function(fn(i: f32): f32 {
+            if i > 45 && i < 135 { return 100 }
+            return 0
+        }, 0, 2*180)
+        push_action(s, &a)
+        a = transformed(s^.frame, function(fn(i: f32): f32 {
+            if i > 180+90-(130/2) && i < 180+90+130/2 { return 100 }
+            return 0
+        }, 0, 2*180), fn(_i: Vector2, data: []any): Vector2 => { _i.x, _i.y - 150 }) 
+        push_action(s, &a)
+        a = transformed(s^.frame, function(fn(i: f32): f32 {
+            if i > 180+90-(110/2) && i < 180+90+110/2 { return 100 }
+            return 0
+        }, 0, 2*180), fn(_i: Vector2, data: []any): Vector2 => { _i.x, _i.y - 300 }) 
+        push_action(s, &a)
+        a = transformed(s^.frame, function(fn(i: f32): f32 {
+            return  (0.5 + 0.5 * sinf(i/360* 2*PI)) * 100
+        }, 0, 2*180), fn(_i: Vector2, data: []any): Vector2 => { _i.x, _i.y + 300/2 }) 
         push_action(s, &a)
 
+        // plain text, top-left of the window
+        a = text(s^.frame, -200, 150 + 100, 20, "Piston height\nFrom BDC")
+        push_action(s, &a)
+        a = text(s^.frame, -50, 10 + 150 + 100, 20, "10mm")
+        push_action(s, &a)
+        a = text(s^.frame, -50, 10 + 150 + 50 , 20, " 5mm")
+        push_action(s, &a)
+        a = text(s^.frame, -50, 10 + 150      , 20, " 0mm")
+        push_action(s, &a)
+
+        a = text(s^.frame, -200, 100 , 20, "Intake")
+        push_action(s, &a)
+        a = text(s^.frame, -200, -50 , 20, "Transfer")
+        push_action(s, &a)
+        a = text(s^.frame, -200, -50 -150 , 20, "Exhaust")
+        push_action(s, &a)
+        a = line(0, 350, 0, -350)
+        push_action(s, &a)
+        a = line(180, 350, 180, -350)
+        push_action(s, &a)
+        a = line(180*2, 350, 180*2, -350)
+        push_action(s, &a)
+        a = text(s^.frame, -20, -350, 20, "0 deg")
+        push_action(s, &a)
+        a = text(s^.frame, 180 -(10*3.5), -350, 20, "180 deg")
+        push_action(s, &a)
+        a = text(s^.frame, 360 -(10*3.5), -350, 20, "360 deg")
+        push_action(s, &a)
         // --- draw everything at once ---
         BeginDrawing()
         ClearBackground({10, 10, 10, 255})

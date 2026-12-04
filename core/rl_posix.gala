@@ -1,5 +1,5 @@
 // rl.gala
-import "./core_posix.gala";
+import "./core.gala";
 
 // @link("./libraylib.so.600")
 

@@ -333,6 +333,9 @@ lex_file :: proc(buf: []byte) -> [dynamic]Token {
     if len(tokens) > last_len {
         tokens[last_len].nl_before = pending_nl
     }
-    append(&tokens, Token{kind=.EOF})
+    append(&tokens, Token{
+        kind = .EOF,
+        span = Span{current_file, len(buf), len(buf)},
+    })
     return tokens
 }

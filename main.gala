@@ -1,13 +1,34 @@
-import "core/stb_image.gala";
 import "core/core.gala";
-// import "core/rl_posix.gala";
 import "core/mem.gala";
-import "core/args.gala";
-enum E {A, B, C}
-struct v2 { x, y: int }
-fn main() {
-    e: enum {A, B, C } = .A
-    println(e)
-    println(E.A)
-    println(v2{1, 2})
+import "core/rl_posix.gala";
+import "core/draw.gala";
+
+fn main(): i32 {
+    e := engine_init(heap_allocator(), "MDA", 800, 800, 60)
+    if e == 0 { return 1 }
+
+    s := e^.state   // the action queue; s^.frame == e^.frame_al
+
+    while engine_running(e) {
+        engine_begin_frame(e)
+        a := function(fn(i: flt): flt => sinf(i*2*PI/200)*50, -100, 100)
+        push_action(s, &a)
+        m := mat3_mul(mat3_translation(0, 0),
+        mat3_mul(mat3_translation(0, 0),
+        mat3_mul(mat3_rotation(2*PI / 3), mat3_translation(0, 0))))
+        m = mat3_mul(mat3_translation(100, 100), m)
+        m = mat3_mul(mat3_rotation(PI), m)
+        a = transformed_m3(s^.frame, a, m)
+        push_action(s, &a)
+
+        a = line(0, 350, 0, -350)
+        push_action(s, &a)
+        a = line(350, 0, -350, 0)
+        push_action(s, &a)
+
+        engine_end_frame(e)
+    }
+
+    engine_shutdown(e)
+    return 0
 }

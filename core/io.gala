@@ -1,0 +1,158 @@
+// io.gala
+//
+// Files and directories. Platform independent: the OS specific parts live in
+// io_posix.gala / io_windows.gala, which provide exactly these leaf
+// functions (they don't import this file):
+//
+//   Files
+//     fn os_file_open(cpath: cstring): rawptr              // 0 if it can't be opened
+//     fn os_file_size(f: rawptr): i64                    // -1 on error
+//     fn os_file_read(f: rawptr, buf: ^byte, n: i64): i64   // bytes read, may be short
+//     fn os_file_close(f: rawptr)
+//
+//   Directories (iterate with open / next / close)
+//     struct OsDir                                       // must have the fields
+//                                                        //   name: cstring NUL-terminated, valid until the next call
+//                                                        //   kind: i64    see kind_from_code
+//     fn os_dir_make(): OsDir                            // zeroed
+//     fn os_dir_open(cpath: cstring, d: ^OsDir): bool
+//     fn os_dir_next(d: ^OsDir): bool                    // skips "." and "..", false at the end
+//     fn os_dir_close(d: ^OsDir)
+
+@if (WINDOWS) {
+    forward import "./io_windows.gala";
+} else {
+    forward import "./io_posix.gala";
+}
+
+import "./core.gala";
+import "./mem.gala";
+import "./strings.gala";
+
+
+// ============================================================
+// FILES
+// ============================================================
+
+// Reads a whole file into one allocation. Returns an empty slice if the file
+// can't be opened or read (an empty file is empty too).
+// Free with free_bytes(data, a).
+//   page := open_file("index.html", a);
+fn open_file(path: string, a: Allocator): []byte {
+    cpath := clone_cstring(path, a);
+    if cpath == 0 { return alloc_bytes(0, a); }
+    f := os_file_open(cpath);
+    dealloc(transmute(rawptr)cpath, cast(u64)len(path) + 1, a);
+    if f == 0 { return alloc_bytes(0, a); }
+
+    size := os_file_size(f);
+    if size <= 0 {
+        os_file_close(f);
+        return alloc_bytes(0, a);
+    }
+
+    buf := alloc_bytes(size, a);
+    if len(buf) == 0 {
+        os_file_close(f);
+        return buf;
+    }
+    got := os_file_read(f, &buf[0], size);
+    os_file_close(f);
+    if got != size {
+        free_bytes(buf, a);
+        return alloc_bytes(0, a);
+    }
+    return buf;
+}
+
+
+// ============================================================
+// DIRECTORIES
+// ============================================================
+
+enum FileKind {
+    Unknown,    // the filesystem didn't say
+    File,
+    Dir,
+    Symlink,
+    Other,      // sockets, devices, fifos, ...
+}
+
+struct DirEntry {
+    name: string,     // just the name, no path
+    kind: FileKind,
+}
+
+// The platform files report kinds as numbers:
+// 0 unknown, 1 file, 2 dir, 3 symlink, anything else other.
+fn kind_from_code(code: i64): FileKind {
+    if code == 0 { return FileKind.Unknown; }
+    if code == 1 { return FileKind.File; }
+    if code == 2 { return FileKind.Dir; }
+    if code == 3 { return FileKind.Symlink; }
+    return FileKind.Other;
+}
+
+fn dir_name_less(x: string, y: string): bool {
+    n := len(x);
+    if len(y) < n { n = len(y); }
+    i: i64 = 0;
+    while i < n {
+        if x[i] != y[i] { return x[i] < y[i]; }
+        i += 1;
+    }
+    return len(x) < len(y);
+}
+
+fn sort_dir_entries(v: []DirEntry) {
+    i: i64 = 1;
+    while i < len(v) {
+        cur := v[i];
+        j := i - 1;
+        while j >= 0 {
+            prev := v[j];
+            if !dir_name_less(cur.name, prev.name) { break; }
+            v[j + 1] = prev;
+            j -= 1;
+        }
+        v[j + 1] = cur;
+        i += 1;
+    }
+}
+
+// Lists the entries of a directory (without "." and ".."), sorted by name.
+// Names are copied into `a`. Returns an empty slice if the directory can't be
+// opened (or is empty).
+//   for e in list_dir("components", a) { println(e.name, e.kind); }
+fn list_dir(path: string, a: Allocator): []DirEntry {
+    cpath := clone_cstring(path, a);
+    if cpath == 0 { return make_slice::<DirEntry>(0, a); }
+
+    // first pass: count, so the result is one exact allocation
+    d := os_dir_make();
+    count: i64 = 0;
+    if os_dir_open(cpath, &d) {
+        while os_dir_next(&d) { count += 1; }
+        os_dir_close(&d);
+    }
+
+    out := make_slice::<DirEntry>(count, a);
+    i: i64 = 0;
+    if count > 0 && os_dir_open(cpath, &d) {
+        while i < count && os_dir_next(&d) {
+            n := cstr_len(d.name);
+            buf := alloc_bytes(n, a);
+            if n > 0 && len(buf) == n {
+                mem_copy(cast(rawptr)raw_data(buf), cast(rawptr)d.name, cast(u64)n);
+            }
+            out[i] = DirEntry{ name = transmute(string)buf, kind = kind_from_code(d.kind) };
+            i += 1;
+        }
+        os_dir_close(&d);
+    }
+    dealloc(transmute(rawptr)cpath, cast(u64)len(path) + 1, a);
+
+    result := out[0:i];
+    sort_dir_entries(result);
+    return result;
+}

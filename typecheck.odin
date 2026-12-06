@@ -1710,8 +1710,14 @@ tc_stmt :: proc(id: StmtId) {
     case Assignment: {
         tc_expr(i.target)
         tc_expr(i.value)
-        assert(expr_has_address(i.target))
-        assert(!is_untyped(expr_ty(i.target)))
+        if ok, r := expr_has_address(i.target); !ok {
+            highlight_lines(get_span(i.target))
+            gala_panicf("Can't assign to target: {}", r)
+        }
+        if is_untyped(expr_ty(i.target)) {
+            highlight_lines(get_span(i.target))
+            gala_panicf("Can't assign to target: target is untyped")
+        }
         t, ok, msg := assignable(expr_ty(i.target), expr_ty(i.value))
         if !ok {
             highlight_lines(span)

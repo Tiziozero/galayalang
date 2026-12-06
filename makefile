@@ -18,10 +18,10 @@ build: prog
 run: prog
 	$(LD_PATH) ./prog $(ARGS)
 
-prog: $(FILE) galac
+prog: $(FILE) *.gala galac
 	$(GALAC) $(FILE) -o:$@ $(RAYLIB)
 
-debug: $(FILE) galac
+debug: $(FILE) *.gala galac
 	$(GALAC) $(FILE) -o:prog -debug $(RAYLIB)
 	$(LD_PATH) ./prog $(ARGS)
 

@@ -1,68 +1,63 @@
-// io.gala ig
+// io_posix.gala
+//
+// POSIX half of io: the os_file_* and os_dir_* leaf functions (contract in
+// io.gala). Everything platform independent lives in io.gala.
+//
+// Needs these libc bindings from cfunctions_posix.gala: fopen, fseek, ftell,
+// fread, fclose, SEEK_SET, SEEK_END, opendir, readdir, closedir.
+// If cfunctions declares FILE / DIR as something other than rawptr, adjust
+// the handle types here.
 
-import "./core.gala";
-import "./mem.gala";
+forward import "./cfunctions_posix.gala";
 
-// Reads a whole file into one allocation. Returns an empty slice if the file
-// can't be opened or read (an empty file is empty too).
-// Free with free_bytes(data, a).
-//   page := open_file("index.html");
-fn open_file(path: string, a: Allocator): []byte {
-    cpath := clone_cstring(path, a);
-    if cpath == 0 { return alloc_bytes(0, a); }
-    f := fopen(cpath, &("rb")[0]);
-    dealloc(transmute(rawptr)cpath, cast(u64)len(path) + 1, a);
-    if f == NULL { return alloc_bytes(0, a); }
 
+// ============================================================
+// FILES
+// ============================================================
+
+fn os_file_open(cpath: cstring): rawptr {
+    return fopen(cpath, &("rb")[0]);
+}
+
+fn os_file_size(f: rawptr): i64 {
     fseek(f, 0, SEEK_END);
     size := ftell(f);
     fseek(f, 0, SEEK_SET);
-    if size <= 0 {
-        fclose(f);
-        return alloc_bytes(0, a);
-    }
-
-    buf := alloc_bytes(size, a);
-    if len(buf) == 0 {
-        fclose(f);
-        return buf;
-    }
-    got := fread(&buf[0], 1, cast(u64)size, f);
-    fclose(f);
-    if cast(i64)got != size {
-        free_bytes(buf, a);
-        return alloc_bytes(0, a);
-    }
-    return buf;
+    return size;
 }
+
+fn os_file_read(f: rawptr, buf: ^byte, n: i64): i64 {
+    got := fread(buf, 1, cast(u64)n, f);
+    return cast(i64)got;
+}
+
+fn os_file_close(f: rawptr) {
+    fclose(f);
+}
+
 
 // ============================================================
 // DIRECTORIES
 // ============================================================
 
-import "core/core.gala"
-import "core/mem.gala"
-
-enum FileKind {
-    Unknown,    // the filesystem didn't say
-    File,
-    Dir,
-    Symlink,
-    Other,      // sockets, devices, fifos, ...
-}
-
-struct DirEntry {
-    name: string,     // just the name, no path
-    kind: FileKind,
-}
-
 // Linux (glibc) `struct dirent` layout: d_type is a byte at offset 18 and the
-// NUL-terminated d_name starts at offset 19.
+// NUL-terminated d_name starts at offset 19. macOS / BSD use another layout,
+// so this file is Linux only for now.
 DIRENT_TYPE_OFFSET: u64 = 18;
 DIRENT_NAME_OFFSET: u64 = 19;
 
+struct OsDir {
+    handle: rawptr,
+    name: cstring,    // current entry's name, valid until the next os_dir_next
+    kind: i64,      // 0 unknown, 1 file, 2 dir, 3 symlink, 4 other
+}
+
+fn os_dir_make(): OsDir {
+    return OsDir{ handle = 0, name = transmute(^byte)0, kind = 0 };
+}
+
 fn dirent_byte(ent: rawptr, offset: u64): byte {
-    p := cast(^byte)ptr_add(ent, offset);
+    p := transmute(^byte)(transmute(u64)ent + offset);
     return p^;
 }
 
@@ -73,81 +68,35 @@ fn dirent_is_dot(ent: rawptr): bool {
     return c0 == 46 && (c1 == 0 || (c1 == 46 && c2 == 0));
 }
 
-fn dirent_kind(ent: rawptr): FileKind {
+fn dirent_kind_code(ent: rawptr): i64 {
     t := dirent_byte(ent, DIRENT_TYPE_OFFSET);
-    if t == 8 { return FileKind.File; }
-    if t == 4 { return FileKind.Dir; }
-    if t == 10 { return FileKind.Symlink; }
-    if t == 0 { return FileKind.Unknown; }
-    return FileKind.Other;
+    if t == 8 { return 1; }     // DT_REG
+    if t == 4 { return 2; }     // DT_DIR
+    if t == 10 { return 3; }    // DT_LNK
+    if t == 0 { return 0; }     // DT_UNKNOWN
+    return 4;
 }
 
-fn dir_name_less(x: string, y: string): bool {
-    n := len(x);
-    if len(y) < n { n = len(y); }
-    i: i64 = 0;
-    while i < n {
-        if x[i] != y[i] { return x[i] < y[i]; }
-        i += 1;
-    }
-    return len(x) < len(y);
+fn os_dir_open(cpath: cstring, d: ^OsDir): bool {
+    h := opendir(cpath);
+    if h == 0 { return false; }
+    d^.handle = h;
+    return true;
 }
 
-fn sort_dir_entries(v: []DirEntry) {
-    i: i64 = 1;
-    while i < len(v) {
-        cur := v[i];
-        j := i - 1;
-        while j >= 0 {
-            prev := v[j];
-            if !dir_name_less(cur.name, prev.name) { break; }
-            v[j + 1] = prev;
-            j -= 1;
-        }
-        v[j + 1] = cur;
-        i += 1;
+// Moves to the next entry, skipping "." and "..". False at the end.
+fn os_dir_next(d: ^OsDir): bool {
+    ent := readdir(d^.handle);
+    while ent != 0 && dirent_is_dot(ent) {
+        ent = readdir(d^.handle);
     }
+    if ent == 0 { return false; }
+    d^.name = transmute(^byte)(transmute(u64)ent + DIRENT_NAME_OFFSET);
+    d^.kind = dirent_kind_code(ent);
+    return true;
 }
 
-// Lists the entries of a directory (without "." and ".."), sorted by name.
-// Names are copied into `a`. Returns an empty slice if the directory can't be
-// opened (or is empty).
-//   for e in list_dir("components", a) { println(e.name, e.kind); }
-fn list_dir(path: string, a: Allocator): []DirEntry {
-    cpath := clone_cstring(path, a);
-    if cpath == 0 { return make_slice::<DirEntry>(0, a); }
-    dir := opendir(cpath);
-    dealloc(transmute(rawptr)cpath, cast(u64)len(path) + 1, a);
-    if dir == NULL { return make_slice::<DirEntry>(0, a); }
-
-    // first pass: count, so the result is one exact allocation
-    count: i64 = 0;
-    ent := readdir(dir);
-    while ent != NULL {
-        if !dirent_is_dot(ent) { count += 1; }
-        ent = readdir(dir);
-    }
-    rewinddir(dir);
-
-    out := make_slice::<DirEntry>(count, a);
-    i: i64 = 0;
-    ent = readdir(dir);
-    while ent != NULL && i < count {
-        if !dirent_is_dot(ent) {
-            src := ptr_add(ent, DIRENT_NAME_OFFSET);
-            n := cast(i64)strlen(cast(^byte)src);
-            buf := alloc_bytes(n, a);
-            if n > 0 && len(buf) == n {
-                mem_copy(cast(rawptr)raw_data(buf), src, cast(u64)n);
-            }
-            out[i] = DirEntry{ name = transmute(string)buf, kind = dirent_kind(ent) };
-            i += 1;
-        }
-        ent = readdir(dir);
-    }
-    closedir(dir);
-
-    result := out[0:i];
-    sort_dir_entries(result);
-    return result;
+fn os_dir_close(d: ^OsDir) {
+    closedir(d^.handle);
+    d^.handle = 0;
 }

@@ -1,6 +1,8 @@
 import "core/core.gala";
 import "core/mem.gala";
 import "core/rl_posix.gala";
+import "core/fmt.gala";
+import "core/strings.gala";
 
 // Whatever clone_cstring returns / DrawText takes. Adjust if your binding differs.
 alias CStr = ^byte;
@@ -870,4 +872,52 @@ fn transformed_m2(al: Allocator, a: Action, m: mat2): Action {
 }
 fn transformed_m3(al: Allocator, a: Action, m: mat3): Action {
     return transformed(al, a, tf_mat3, m)
+}
+
+
+
+// ============================================================
+// Dependencies: read geometry back out of actions, and v2 math
+// ============================================================
+// Order of statements IS the dependency graph (immediate mode):
+//   v := v2_add(r, v2_scale(a, k))
+//   w := v2_add(v, v2_scale(c, d))
+// and actions can depend on other actions via sample().
+
+fn v2_add(a, b: v2): v2 { return { a.x + b.x, a.y + b.y } }
+fn v2_sub(a, b: v2): v2 { return { a.x - b.x, a.y - b.y } }
+fn v2_scale(a: v2, k: flt): v2 { return { a.x * k, a.y * k } }
+fn v2_mul(a, b: v2): v2 { return { a.x * b.x, a.y * b.y } }   // component-wise
+fn v2_dot(a, b: v2): flt { return a.x*b.x + a.y*b.y }
+fn v2_len(a: v2): flt { return sqrtf(a.x*a.x + a.y*a.y) }
+fn v2_lerp(a, b: v2, u: flt): v2 { return { a.x + (b.x - a.x)*u, a.y + (b.y - a.y)*u } }
+
+// Position at parameter u in [0, 1] along the tessellation of `a`
+// (0 = first vertex, 1 = last). Works on every kind, including Transformed,
+// so it sees the action AFTER its transforms. Uses s^.poly as scratch, which
+// is safe because flush only runs after recording is done.
+// Empty action gives (0, 0); single-vertex actions (point, text) give that vertex.
+fn sample(s: ^State, a: ^Action, _u: flt): v2 {
+    u := _u
+    s^.poly.n = 0
+    tessellate(a, &s^.poly)
+    n := s^.poly.n
+    if n == 0 { return { 0, 0 } }
+    if n == 1 { return s^.poly.pts[0] }
+
+    if u < 0 { u = 0 }
+    if u > 1 { u = 1 }
+    f := u * cast(flt)(n - 1)
+    i := cast(int)f
+    if i >= n - 1 { return s^.poly.pts[n - 1] }
+    return v2_lerp(s^.poly.pts[i], s^.poly.pts[i + 1], f - cast(flt)i)
+}
+
+fn action_start(s: ^State, a: ^Action): v2 { return sample(s, a, 0) }
+fn action_end(s: ^State, a: ^Action): v2 { return sample(s, a, 1) }
+
+// A point action sitting on another action.
+fn point_on(s: ^State, a: ^Action, u: flt): Action {
+    p := sample(s, a, u)
+    return point(p.x, p.y)
 }

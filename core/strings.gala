@@ -1,0 +1,928 @@
+// strings.gala
+//
+// Strings, in the order you'd reach for them:
+//
+//   VIEWS & C STRINGS   str_from_ptr, cstr_view, str_slice, str_take, str_drop
+//   CHARACTERS          is_space, is_digit, to_lower ...        (ASCII only)
+//   COMPARE & SEARCH    str_starts_with, str_index, str_contains, str_count
+//   TRIM & SPLIT        str_trim, str_cut, str_split
+//   PARSE               parse_i64, parse_u64, parse_f64
+//   ALLOCATING          clone_string, str_join, str_replace, str_repeat ...
+//   STRING BUILDER      sb_make, sb_append, sb_append_i64 ...
+//   FORMATTING          tprint, tprintln, tprintfmt, sb_printfmt
+//
+// Everything that returns a `string` without taking an Allocator is a VIEW
+// into its input: no copy, and only valid while the input is. Everything
+// that takes an Allocator returns fresh memory owned by that allocator
+// (free it with free_string(s, a); not needed for arena/temp allocators).
+// Strings are bytes: nothing here knows about UTF-8, and the character
+// helpers only handle ASCII.
+
+import "./core.gala";
+import "./fmt.gala";
+import "./mem.gala";
+
+
+// ============================================================
+// VIEWS & C STRINGS
+// ============================================================
+
+// A string over `n` bytes at `p`. No copy. "" if p is 0 or n <= 0.
+fn str_from_ptr(p: ^byte, n: i64): string {
+    if p == 0 || n <= 0 {
+        return "";
+    }
+    return transmute(string)bytes_from(cast(rawptr)p, n);
+}
+
+// Length of a NUL-terminated string, not counting the NUL. 0 for a null pointer.
+fn cstr_len(p: cstring): i64 {
+    if p == 0 {
+        return 0;
+    }
+    base := cast(rawptr)p;
+    n: i64 = 0;
+    cur := cast(^byte)ptr_add(base, cast(u64)n);
+    while cur^ != 0 {
+        n += 1;
+        cur = cast(^byte)ptr_add(base, cast(u64)n);
+    }
+    return n;
+}
+
+// The NUL-terminated string at `p` as a string. No copy.
+fn cstr_view(p: cstring): string {
+    return str_from_ptr(p, cstr_len(p));
+}
+
+// Bytes lo..hi as a view. Indices are clamped, and hi is never below lo.
+fn str_slice(s: string, lo: i64, hi: i64): string {
+    start := clamp_index(lo, 0, len(s));
+    stop := clamp_index(hi, start, len(s));
+    if stop == start {
+        return "";
+    }
+    v := transmute([]byte)s;
+    part := v[start:stop];
+    return transmute(string)part;
+}
+
+// The first `n` bytes (fewer if the string is shorter).
+fn str_take(s: string, n: i64): string {
+    return str_slice(s, 0, n);
+}
+
+// Everything after the first `n` bytes.
+fn str_drop(s: string, n: i64): string {
+    return str_slice(s, n, len(s));
+}
+
+
+// ============================================================
+// CHARACTERS (ASCII)
+// ============================================================
+
+fn is_space(c: byte): bool {
+    return c == CHAR_SPACE || (c >= CHAR_TAB && c <= CHAR_CR);
+}
+
+fn is_digit(c: byte): bool {
+    return c >= CHAR_ZERO && c <= CHAR_NINE;
+}
+
+fn is_upper(c: byte): bool {
+    return c >= CHAR_UPPER_A && c <= CHAR_UPPER_Z;
+}
+
+fn is_lower(c: byte): bool {
+    return c >= CHAR_LOWER_A && c <= CHAR_LOWER_Z;
+}
+
+fn is_alpha(c: byte): bool {
+    return is_upper(c) || is_lower(c);
+}
+
+fn is_alnum(c: byte): bool {
+    return is_alpha(c) || is_digit(c);
+}
+
+fn to_lower(c: byte): byte {
+    if is_upper(c) {
+        return cast(byte)(cast(u64)c + 32);
+    }
+    return c;
+}
+
+fn to_upper(c: byte): byte {
+    if is_lower(c) {
+        return cast(byte)(cast(u64)c - 32);
+    }
+    return c;
+}
+
+
+// ============================================================
+// COMPARE & SEARCH
+// ============================================================
+
+// true if `needle` appears in `s` starting at byte `i`.
+fn str_eq_at(s: string, i: i64, needle: string): bool {
+    n := len(needle);
+    if i < 0 || i + n > len(s) {
+        return false;
+    }
+    j: i64 = 0;
+    while j < n {
+        if s[i + j] != needle[j] {
+            return false;
+        }
+        j += 1;
+    }
+    return true;
+}
+
+fn str_eq_nocase(a: string, b: string): bool {
+    if len(a) != len(b) {
+        return false;
+    }
+    i: i64 = 0;
+    while i < len(a) {
+        if to_lower(a[i]) != to_lower(b[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+fn str_starts_with(s: string, prefix: string): bool {
+    return str_eq_at(s, 0, prefix);
+}
+
+fn str_ends_with(s: string, suffix: string): bool {
+    return str_eq_at(s, len(s) - len(suffix), suffix);
+}
+
+// Index of the first `c`, or -1.
+fn str_index_byte(s: string, c: byte): i64 {
+    i: i64 = 0;
+    while i < len(s) {
+        if s[i] == c {
+            return i;
+        }
+        i += 1;
+    }
+    return -1;
+}
+
+// Index of the last `c`, or -1.
+fn str_last_index_byte(s: string, c: byte): i64 {
+    i := len(s);
+    while i > 0 {
+        i -= 1;
+        if s[i] == c {
+            return i;
+        }
+    }
+    return -1;
+}
+
+// Index of the first `needle`, or -1. An empty needle is found at 0.
+fn str_index(s: string, needle: string): i64 {
+    n := len(needle);
+    m := len(s);
+    if n == 0 {
+        return 0;
+    }
+    i: i64 = 0;
+    while i <= m - n {
+        if str_eq_at(s, i, needle) {
+            return i;
+        }
+        i += 1;
+    }
+    return -1;
+}
+
+fn str_contains(s: string, needle: string): bool {
+    return str_index(s, needle) >= 0;
+}
+
+// Number of non-overlapping `needle`s (0 for an empty needle).
+fn str_count(s: string, needle: string): i64 {
+    n := len(needle);
+    m := len(s);
+    if n == 0 {
+        return 0;
+    }
+    count: i64 = 0;
+    i: i64 = 0;
+    while i <= m - n {
+        if str_eq_at(s, i, needle) {
+            count += 1;
+            i += n;
+        } else {
+            i += 1;
+        }
+    }
+    return count;
+}
+
+
+// ============================================================
+// TRIM & SPLIT (views, no copies)
+// ============================================================
+
+fn str_trim_left(s: string): string {
+    i: i64 = 0;
+    while i < len(s) && is_space(s[i]) {
+        i += 1;
+    }
+    return str_drop(s, i);
+}
+
+fn str_trim_right(s: string): string {
+    n := len(s);
+    while n > 0 && is_space(s[n - 1]) {
+        n -= 1;
+    }
+    return str_take(s, n);
+}
+
+// Without leading and trailing whitespace.
+fn str_trim(s: string): string {
+    return str_trim_left(str_trim_right(s));
+}
+
+fn str_trim_prefix(s: string, prefix: string): string {
+    if str_starts_with(s, prefix) {
+        return str_drop(s, len(prefix));
+    }
+    return s;
+}
+
+fn str_trim_suffix(s: string, suffix: string): string {
+    if str_ends_with(s, suffix) {
+        return str_take(s, len(s) - len(suffix));
+    }
+    return s;
+}
+
+// Splits around the first `sep`: before / after (neither contains `sep`).
+// If there is no `sep` it returns false with before = s and after = "".
+//   if str_cut("Host: example.com", ": ", &name, &value) { ... }
+fn str_cut(s: string, sep: string, before: ^string, after: ^string): bool {
+    i := str_index(s, sep);
+    if len(sep) == 0 || i < 0 {
+        before^ = s;
+        after^ = "";
+        return false;
+    }
+    before^ = str_take(s, i);
+    after^ = str_drop(s, i + len(sep));
+    return true;
+}
+
+// All the pieces between `sep`s, as views into `s`. Only the []string itself
+// is allocated (in `a`): free it with del_slice(parts, a).
+// "a,b,,c" split on "," is ["a", "b", "", "c"]; an empty `sep` gives [s].
+fn str_split(s: string, sep: string, a: Allocator): []string {
+    if len(sep) == 0 {
+        one := make_slice::<string>(1, a);
+        if len(one) == 1 {
+            one[0] = s;
+        }
+        return one;
+    }
+
+    n := str_count(s, sep) + 1;
+    parts := make_slice::<string>(n, a);
+    if len(parts) != n {
+        return parts;
+    }
+
+    rest := s;
+    before := "";
+    after := "";
+    i: i64 = 0;
+    while i < n - 1 {
+        str_cut(rest, sep, &before, &after);
+        parts[i] = before;
+        rest = after;
+        i += 1;
+    }
+    parts[n - 1] = rest;
+    return parts;
+}
+
+
+// ============================================================
+// PARSE
+// ============================================================
+// All of these want the WHOLE string to be the number (no spaces, no
+// trailing junk) and return false, leaving `out` alone, if it isn't.
+
+fn parse_u64(s: string, out: ^u64): bool {
+    n := len(s);
+    if n == 0 {
+        return false;
+    }
+    max_value := cast(u64)0 - cast(u64)1;
+    v: u64 = 0;
+    i: i64 = 0;
+    while i < n {
+        c := s[i];
+        if !is_digit(c) {
+            return false;
+        }
+        d := cast(u64)c - cast(u64)CHAR_ZERO;
+        if v > (max_value - d) / 10 {
+            return false;      // would overflow
+        }
+        v = v * 10 + d;
+        i += 1;
+    }
+    out^ = v;
+    return true;
+}
+
+// Optional leading '-' or '+', then digits.
+fn parse_i64(s: string, out: ^i64): bool {
+    neg := false;
+    start: i64 = 0;
+    if len(s) > 0 && (s[0] == CHAR_MINUS || s[0] == CHAR_PLUS) {
+        neg = s[0] == CHAR_MINUS;
+        start = 1;
+    }
+    mag: u64 = 0;
+    if !parse_u64(str_drop(s, start), &mag) {
+        return false;
+    }
+    limit := cast(u64)MAX_I64 + 1;
+    if neg {
+        if mag > limit {
+            return false;
+        }
+        out^ = cast(i64)(cast(u64)0 - mag);
+    } else {
+        if mag >= limit {
+            return false;
+        }
+        out^ = cast(i64)mag;
+    }
+    return true;
+}
+
+// "12", "-3.5", ".5", "1e-3", "2.5E+10". Not correctly rounded in every
+// last digit (it multiplies/divides by 10), fine for config and input.
+fn parse_f64(s: string, out: ^f64): bool {
+    n := len(s);
+    i: i64 = 0;
+    neg := false;
+    if i < n && (s[i] == CHAR_MINUS || s[i] == CHAR_PLUS) {
+        neg = s[i] == CHAR_MINUS;
+        i += 1;
+    }
+
+    mant: f64 = 0.0;
+    digits: i64 = 0;
+    exp10: i64 = 0;
+    while i < n && is_digit(s[i]) {
+        mant = mant * 10.0 + cast(f64)(cast(u64)(s[i]) - cast(u64)CHAR_ZERO);
+        digits += 1;
+        i += 1;
+    }
+    if i < n && s[i] == CHAR_DOT {
+        i += 1;
+        while i < n && is_digit(s[i]) {
+            mant = mant * 10.0 + cast(f64)(cast(u64)(s[i]) - cast(u64)CHAR_ZERO);
+            exp10 -= 1;
+            digits += 1;
+            i += 1;
+        }
+    }
+    if digits == 0 {
+        return false;
+    }
+
+    if i < n && (s[i] == 101 || s[i] == 69) {       // 'e' / 'E'
+        i += 1;
+        exp_neg := false;
+        if i < n && (s[i] == CHAR_MINUS || s[i] == CHAR_PLUS) {
+            exp_neg = s[i] == CHAR_MINUS;
+            i += 1;
+        }
+        ex: i64 = 0;
+        exp_digits: i64 = 0;
+        while i < n && is_digit(s[i]) {
+            if ex < 100000 {
+                ex = ex * 10 + cast(i64)(cast(u64)(s[i]) - cast(u64)CHAR_ZERO);
+            }
+            exp_digits += 1;
+            i += 1;
+        }
+        if exp_digits == 0 {
+            return false;
+        }
+        if exp_neg {
+            exp10 -= ex;
+        } else {
+            exp10 += ex;
+        }
+    }
+    if i != n {
+        return false;
+    }
+
+    if exp10 > 400 { exp10 = 400; }
+    if exp10 < -400 { exp10 = -400; }
+    while exp10 > 0 {
+        mant = mant * 10.0;
+        exp10 -= 1;
+    }
+    while exp10 < 0 {
+        mant = mant / 10.0;
+        exp10 += 1;
+    }
+    if neg {
+        mant = 0.0 - mant;
+    }
+    out^ = mant;
+    return true;
+}
+
+
+// ============================================================
+// ALLOCATING
+// ============================================================
+
+// Copies `s` into fresh memory. An empty or failed copy is "".
+fn clone_string(s: string, a: Allocator): string {
+    n := len(s);
+    if n == 0 {
+        return "";
+    }
+    buf := alloc_bytes(n, a);
+    if len(buf) == 0 {
+        return "";
+    }
+    mem_copy(cast(rawptr)raw_data(buf), cast(rawptr)str_data(s), cast(u64)n);
+    return transmute(string)buf;
+}
+
+fn free_string(s: string, a: Allocator) {
+    n := len(s);
+    if n == 0 {
+        return;
+    }
+    dealloc(cast(rawptr)str_data(s), cast(u64)n, a);
+}
+
+// Like clone_string, plus a trailing 0 byte so it can go to C.
+// Free with dealloc(p, len(s) + 1, a). 0 if the allocation failed.
+fn clone_cstring(s: string, a: Allocator): cstring {
+    n := len(s);
+    p := alloc(cast(u64)n + 1, 16, a);
+    if p == 0 {
+        return transmute(cstring)0;
+    }
+    if n > 0 {
+        mem_copy(p, cast(rawptr)str_data(s), cast(u64)n);
+    }
+    return transmute(cstring)p;
+}
+
+// Copies `s` into dst[pos..] and returns the new position.
+// The caller makes sure it fits.
+fn bytes_put(dst: []byte, pos: i64, s: string): i64 {
+    n := len(s);
+    if n == 0 {
+        return pos;
+    }
+    mem_copy(ptr_add(cast(rawptr)raw_data(dst), cast(u64)pos), cast(rawptr)str_data(s), cast(u64)n);
+    return pos + n;
+}
+
+// `s` repeated `n` times.
+fn str_repeat(s: string, n: i64, a: Allocator): string {
+    if n <= 0 || len(s) == 0 {
+        return "";
+    }
+    total := len(s) * n;
+    out := alloc_bytes(total, a);
+    if len(out) != total {
+        return "";
+    }
+    pos: i64 = 0;
+    i: i64 = 0;
+    while i < n {
+        pos = bytes_put(out, pos, s);
+        i += 1;
+    }
+    return transmute(string)out;
+}
+
+// The parts with `sep` between them: str_join(["a", "b"], ", ", a) is "a, b".
+fn str_join(parts: []string, sep: string, a: Allocator): string {
+    count := len(parts);
+    if count == 0 {
+        return "";
+    }
+    total: i64 = len(sep) * (count - 1);
+    i: i64 = 0;
+    while i < count {
+        total += len(parts[i]);
+        i += 1;
+    }
+    if total == 0 {
+        return "";
+    }
+    out := alloc_bytes(total, a);
+    if len(out) != total {
+        return "";
+    }
+    pos: i64 = 0;
+    i = 0;
+    while i < count {
+        if i > 0 {
+            pos = bytes_put(out, pos, sep);
+        }
+        pos = bytes_put(out, pos, parts[i]);
+        i += 1;
+    }
+    return transmute(string)out;
+}
+
+// Every non-overlapping `old` in `s` replaced by `repl`.
+// An empty `old` replaces nothing (you get a copy).
+fn str_replace(s: string, old: string, repl: string, a: Allocator): string {
+    if len(old) == 0 || len(s) == 0 {
+        return clone_string(s, a);
+    }
+    c := str_count(s, old);
+    if c == 0 {
+        return clone_string(s, a);
+    }
+    total := len(s) + c * (len(repl) - len(old));
+    if total <= 0 {
+        return "";
+    }
+    out := alloc_bytes(total, a);
+    if len(out) != total {
+        return "";
+    }
+
+    m := len(s);
+    n := len(old);
+    pos: i64 = 0;
+    last: i64 = 0;
+    i: i64 = 0;
+    while i <= m - n {
+        if str_eq_at(s, i, old) {
+            pos = bytes_put(out, pos, str_slice(s, last, i));
+            pos = bytes_put(out, pos, repl);
+            i += n;
+            last = i;
+        } else {
+            i += 1;
+        }
+    }
+    pos = bytes_put(out, pos, str_slice(s, last, m));
+    return transmute(string)out;
+}
+
+fn str_to_lower(s: string, a: Allocator): string {
+    n := len(s);
+    if n == 0 {
+        return "";
+    }
+    out := alloc_bytes(n, a);
+    if len(out) != n {
+        return "";
+    }
+    i: i64 = 0;
+    while i < n {
+        out[i] = to_lower(s[i]);
+        i += 1;
+    }
+    return transmute(string)out;
+}
+
+fn str_to_upper(s: string, a: Allocator): string {
+    n := len(s);
+    if n == 0 {
+        return "";
+    }
+    out := alloc_bytes(n, a);
+    if len(out) != n {
+        return "";
+    }
+    i: i64 = 0;
+    while i < n {
+        out[i] = to_upper(s[i]);
+        i += 1;
+    }
+    return transmute(string)out;
+}
+
+
+// ============================================================
+// STRING BUILDER
+// ============================================================
+
+struct StringBuilder {
+    data: []byte,       // allocated capacity, not current length
+    count: i64,         // bytes currently written
+    allocator: Allocator,
+}
+
+fn sb_make(a: Allocator): StringBuilder {
+    return StringBuilder{
+        data = bytes_from(NULL, 0),
+        count = 0,
+        allocator = a,
+    };
+}
+
+fn sb_init(sb: ^StringBuilder, a: Allocator) {
+    sb^ = sb_make(a);
+}
+
+// Empties the builder but keeps its storage.
+fn sb_clear(sb: ^StringBuilder) {
+    sb^.count = 0;
+}
+
+// Shortens the content to `n` bytes (does nothing if it's already shorter).
+fn sb_truncate(sb: ^StringBuilder, n: i64) {
+    if n < 0 {
+        sb^.count = 0;
+    } else if n < sb^.count {
+        sb^.count = n;
+    }
+}
+
+fn sb_len(sb: ^StringBuilder): i64 {
+    return sb^.count;
+}
+
+fn sb_capacity(sb: ^StringBuilder): i64 {
+    return len(sb^.data);
+}
+
+// Ensures capacity >= required, keeping the contents.
+// Returns false on allocation failure.
+fn sb_reserve(sb: ^StringBuilder, required: i64): bool {
+    if required < 0 {
+        return false;
+    }
+    if required <= len(sb^.data) {
+        return true;
+    }
+
+    capacity := len(sb^.data);
+    if capacity < 16 {
+        capacity = 16;
+    }
+    while capacity < required {
+        if capacity > MAX_I64 / 2 {
+            capacity = required;
+            break;
+        }
+        capacity *= 2;
+    }
+
+    p := resize(
+        cast(rawptr)raw_data(sb^.data),
+        cast(u64)len(sb^.data),
+        cast(u64)capacity,
+        16,
+        sb^.allocator,
+    );
+    if p == NULL {
+        return false;
+    }
+
+    sb^.data = bytes_from(p, capacity);
+    return true;
+}
+
+// Appends one byte. Returns false if allocation fails.
+fn sb_append_byte(sb: ^StringBuilder, c: byte): bool {
+    if sb^.count == MAX_I64 || !sb_reserve(sb, sb^.count + 1) {
+        return false;
+    }
+    sb^.data[sb^.count] = c;
+    sb^.count += 1;
+    return true;
+}
+
+// Appends a byte slice. Returns false if allocation fails.
+// `src` may point into this builder.
+fn sb_append_bytes(sb: ^StringBuilder, src: []byte): bool {
+    n := len(src);
+    if n == 0 {
+        return true;
+    }
+    if sb^.count > MAX_I64 - n {
+        return false;
+    }
+
+    // reserve may move the buffer, so remember where src sat inside it
+    src_ptr := cast(rawptr)raw_data(src);
+    old_base := addr(cast(rawptr)raw_data(sb^.data));
+    internal := len(sb^.data) > 0
+        && addr(src_ptr) >= old_base
+        && addr(src_ptr) < old_base + cast(u64)len(sb^.data);
+    offset := addr(src_ptr) - old_base;
+
+    if !sb_reserve(sb, sb^.count + n) {
+        return false;
+    }
+
+    base := cast(rawptr)raw_data(sb^.data);
+    if internal {
+        src_ptr = ptr_add(base, offset);
+    }
+    mem_copy(ptr_add(base, cast(u64)sb^.count), src_ptr, cast(u64)n);
+    sb^.count += n;
+    return true;
+}
+
+// Appends a string without adding a terminator.
+fn sb_append(sb: ^StringBuilder, s: string): bool {
+    return sb_append_bytes(sb, transmute([]byte)s);
+}
+
+fn sb_append_cstring(sb: ^StringBuilder, p: cstring): bool {
+    return sb_append(sb, cstr_view(p));
+}
+
+// `c` repeated `n` times.
+fn sb_append_repeat(sb: ^StringBuilder, c: byte, n: i64): bool {
+    i: i64 = 0;
+    while i < n {
+        if !sb_append_byte(sb, c) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+// The bytes written so far (aliases the builder's storage).
+fn sb_bytes(sb: ^StringBuilder): []byte {
+    if sb^.count == 0 {
+        return bytes_from(NULL, 0);
+    }
+    return sb^.data[0:sb^.count];
+}
+
+// Same bytes as a string. NOT NUL-terminated; invalid after the builder
+// is modified or freed.
+fn sb_string(sb: ^StringBuilder): string {
+    return transmute(string)sb_bytes(sb);
+}
+
+// Copy of the content in its own exact-size allocation (free with free_string).
+fn sb_to_string(sb: ^StringBuilder, a: Allocator): string {
+    return clone_string(sb_string(sb), a);
+}
+
+// Copy of the content with a trailing 0, for C (see clone_cstring).
+fn sb_to_cstring(sb: ^StringBuilder, a: Allocator): cstring {
+    return clone_cstring(sb_string(sb), a);
+}
+
+// Releases the storage and resets the builder (keeps its allocator).
+fn sb_free(sb: ^StringBuilder) {
+    free_bytes(sb^.data, sb^.allocator);
+    sb^ = sb_make(sb^.allocator);
+}
+
+// `s` with & < > " ' written as HTML entities.
+fn sb_append_html_escaped(sb: ^StringBuilder, s: string): bool {
+    i: i64 = 0;
+    while i < len(s) {
+        c := s[i];
+        ok := true;
+        if c == 38 {            // &
+            ok = sb_append(sb, "&amp;");
+        } else if c == 60 {     // <
+            ok = sb_append(sb, "&lt;");
+        } else if c == 62 {     // >
+            ok = sb_append(sb, "&gt;");
+        } else if c == CHAR_QUOTE {
+            ok = sb_append(sb, "&quot;");
+        } else if c == 39 {     // '
+            ok = sb_append(sb, "&#39;");
+        } else {
+            ok = sb_append_byte(sb, c);
+        }
+        if !ok {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+
+// ============================================================
+// FORMATTING INTO A STRING BUILDER
+// ============================================================
+// Each call formats through a stack Builder (fmt.gala), so the output
+// of a single call is capped at BUILDER_CAPACITY bytes.
+
+fn sb_append_builder(sb: ^StringBuilder, b: ^Builder): bool {
+    return sb_append_bytes(sb, builder_bytes(b));
+}
+
+// Decimal text, e.g. sb_append_i64(&sb, -42) adds "-42".
+fn sb_append_i64(sb: ^StringBuilder, v: i64): bool {
+    b := builder_make();
+    fmt_i64(&b, v);
+    return sb_append_builder(sb, &b);
+}
+
+fn sb_append_u64(sb: ^StringBuilder, v: u64): bool {
+    b := builder_make();
+    fmt_u64(&b, v);
+    return sb_append_builder(sb, &b);
+}
+
+// Up to 6 fractional digits (see fmt_f64).
+fn sb_append_f64(sb: ^StringBuilder, v: f64): bool {
+    b := builder_make();
+    fmt_f64(&b, v);
+    return sb_append_builder(sb, &b);
+}
+
+// "0x" and lowercase hex.
+fn sb_append_hex(sb: ^StringBuilder, v: u64): bool {
+    b := builder_make();
+    fmt_hex(&b, v);
+    return sb_append_builder(sb, &b);
+}
+
+// Values separated by spaces, plus a newline. Same rules as println.
+fn sb_println(sb: ^StringBuilder, data: ..any): bool {
+    b := builder_make();
+    print_into(&b, data, true);
+    return sb_append_builder(sb, &b);
+}
+
+// Same as sb_println, no newline.
+fn sb_print(sb: ^StringBuilder, data: ..any): bool {
+    b := builder_make();
+    print_into(&b, data, false);
+    return sb_append_builder(sb, &b);
+}
+
+fn sb_printfmt(sb: ^StringBuilder, fmt_str: string, args: ..any): bool {
+    b := builder_make();
+    format_into(&b, fmt_str, args);
+    return sb_append_builder(sb, &b);
+}
+
+
+// ============================================================
+// FORMATTING INTO A NEW STRING
+// ============================================================
+//   tprint("a is {}", a)  or  tprint(a, b, c), exactly like print.
+//   The result is a fresh string owned by `a`: free it with
+//   free_string(s, a) (not needed for arena/temp allocators).
+//   Output is capped at BUILDER_CAPACITY bytes. Empty or failed -> "".
+//
+//   s := tprint(temp_allocator(), "{} + {} = {}", 1, 2, 3);
+
+fn builder_to_string(b: ^Builder, a: Allocator): string {
+    return clone_string(transmute(string)builder_bytes(b), a);
+}
+
+fn tprint(a: Allocator, data: ..any): string {
+    b := builder_make();
+    print_into(&b, data, false);
+    return builder_to_string(&b, a);
+}
+
+// Same as tprint (the name aprint was used in mem.gala before).
+fn aprint(a: Allocator, data: ..any): string {
+    b := builder_make();
+    print_into(&b, data, false);
+    return builder_to_string(&b, a);
+}
+
+// Like tprint, with a trailing newline.
+fn tprintln(a: Allocator, data: ..any): string {
+    b := builder_make();
+    print_into(&b, data, true);
+    return builder_to_string(&b, a);
+}
+
+// Always treats `fmt_str` as a format string, like printfmt.
+fn tprintfmt(a: Allocator, fmt_str: string, args: ..any): string {
+    b := builder_make();
+    format_into(&b, fmt_str, args);
+    return builder_to_string(&b, a);
+}

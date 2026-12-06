@@ -1,15 +1,653 @@
+// mem.gala
+//
+// Memory helpers and allocators, modelled on Odin's allocator interface.
+// Platform independent: the OS specific parts live in mem_posix.gala /
+// mem_windows.gala, which provide exactly these:
+//
+//   fn os_alloc(size: u64): rawptr                      // zeroed, or 0
+//   fn os_realloc(old: rawptr, old_size: u64,
+//                 new_size: u64): rawptr                // new bytes zeroed; 0 on
+//                                                       // failure, `old` stays valid
+//   fn os_free(p: rawptr, size: u64)                    // freeing 0 is a no-op
+//   fn mem_copy(dst: rawptr, src: rawptr, n: u64)       // overlap safe
+//   fn mem_zero(p: rawptr, n: u64)
+//   fn mem_set(p: rawptr, value: i32, n: u64)
+//   fn mem_equal(a: rawptr, b: rawptr, n: u64): bool
+//
+// An Allocator is a callback plus a data pointer. Every operation goes
+// through the callback with a mode:
+//
+//   MODE_ALLOC     size, align       -> zeroed memory, or 0
+//   MODE_FREE      old (old_size)    -> frees `old`
+//   MODE_FREE_ALL                    -> frees everything (arena, pool)
+//   MODE_RESIZE    old, old_size,
+//                  size, align       -> grows/shrinks `old`, or 0
+//
+// Rules for every allocator here:
+//   - memory from ALLOC / RESIZE is zeroed (new bytes only, for resize)
+//   - a failed allocation returns 0 and leaves `old` untouched
+//   - freeing 0 is a no-op
+//   - `old_size` is only needed by allocators that track bytes (Tracking)
+//
+// Usage:
+//   a := heap_allocator();
+//   p := alloc(64, 16, a);
+//   dealloc(p, 64, a);
+//
+//   arena := arena_make(1 * MB, heap_allocator());
+//   a := arena_allocator(&arena);
+//   v := new::<v2>(a);                    // ^v2, zeroed
+//   xs := make_slice::<f64>(100, a);      // []f64, zeroed
+//   arena_destroy(&arena);                // frees it all
+//
+//   set_allocator(a);                     // make `a` the default
+
 @if (WINDOWS) {
-    forward import "core/mem_windows.gala";
+    forward import "./mem_windows.gala";
 } else {
-    forward import "core/mem_posix.gala";
+    forward import "./mem_posix.gala";
 }
+
+import "./core.gala";
+import "./fmt.gala";
+
+
+// ============================================================
+// Constants and raw helpers
+// ============================================================
+
+KB: u64 = 1024;
+MB: u64 = 1048576;
+GB: u64 = 1073741824;
+
+fn addr(p: rawptr): u64 {
+    return transmute(u64)p;
+}
+
+fn from_addr(a: u64): rawptr {
+    return transmute(rawptr)a;
+}
+
+fn is_power_of_two(x: u64): bool {
+    if x == 0 {
+        return false;
+    }
+    return (x & (x - 1)) == 0;
+}
+
+fn align_forward(a: u64, align: u64): u64 {
+    if align <= 1 {
+        return a;
+    }
+    rem := a % align;
+    if rem == 0 {
+        return a;
+    }
+    return a + align - rem;
+}
+
+// Largest power of two <= n, capped at 16. Any real alignment of a type
+// of size n divides this, so it's a safe alignment for a single T.
+fn align_for_size(n: u64): u64 {
+    if n >= 16 { return 16; }
+    if n >= 8  { return 8; }
+    if n >= 4  { return 4; }
+    if n >= 2  { return 2; }
+    return 1;
+}
+
+fn min_u64(a: u64, b: u64): u64 {
+    if a < b {
+        return a;
+    }
+    return b;
+}
+
+fn max_u64(a: u64, b: u64): u64 {
+    if a > b {
+        return a;
+    }
+    return b;
+}
+
+
+// ============================================================
+// Building slices from raw memory
+// ============================================================
+
+// Mirror of the slice ABI: { ptr, i64 }.
+struct RawSlice {
+    data: ^byte,
+    length: i64,
+}
+
+// A []T over `length` elements starting at `ptr`. No allocation.
+fn slice_from(ptr: ^$T, length: i64): []T {
+    r := RawSlice{transmute(^byte)ptr, length};
+    return transmute([]T)r;
+}
+
+fn bytes_from(p: rawptr, n: i64): []byte {
+    r := RawSlice{transmute(^byte)p, n};
+    return transmute([]byte)r;
+}
+
+
+// ============================================================
+// Allocator interface
+// ============================================================
+
+MODE_ALLOC: i32 = 0;
+MODE_FREE: i32 = 1;
+MODE_FREE_ALL: i32 = 2;
+MODE_RESIZE: i32 = 3;
+
+struct Allocator {
+    callback: fn(data: rawptr, mode: i32, size: u64, align: u64, old: rawptr, old_size: u64): rawptr,
+    data: rawptr,
+}
+
+// The allocator used when a call doesn't name one.
+base_allocator: Allocator = { panic_proc, 0 };
+
+fn set_allocator(a: Allocator) {
+    base_allocator = a;
+}
+
+fn alloc(size: u64, align: u64, a: Allocator): rawptr {
+    cb := a.callback;
+    return cb(a.data, MODE_ALLOC, size, align, 0, 0);
+}
+
+// `size` is only needed by allocators that track bytes (see Tracking).
+fn dealloc(p: rawptr, size: u64, a: Allocator) {
+    if p == 0 {
+        return;
+    }
+    cb := a.callback;
+    cb(a.data, MODE_FREE, 0, 0, p, size);
+}
+
+fn dealloc_all(a: Allocator) {
+    cb := a.callback;
+    cb(a.data, MODE_FREE_ALL, 0, 0, 0, 0);
+}
+
+// Grows or shrinks `p` (which may be 0). On failure returns 0 and
+// `p` is still valid.
+fn resize(p: rawptr, old_size: u64, new_size: u64, align: u64, a: Allocator): rawptr {
+    cb := a.callback;
+    return cb(a.data, MODE_RESIZE, new_size, align, p, old_size);
+}
+
+
+// ============================================================
+// Bytes
+// ============================================================
+
+fn alloc_bytes(n: i64, a: Allocator): []byte {
+    if n <= 0 {
+        return bytes_from(0, 0);
+    }
+    p := alloc(cast(u64)n, 16, a);
+    if p == 0 {
+        return bytes_from(0, 0);
+    }
+    return bytes_from(p, n);
+}
+
+fn free_bytes(b: []byte, a: Allocator) {
+    n := len(b);
+    if n == 0 {
+        return;
+    }
+    dealloc(cast(rawptr)raw_data(b), cast(u64)n, a);
+}
+
+
+// ============================================================
+// Typed helpers (generic)
+// ============================================================
+
+// A zeroed T. T is explicit: new::<v2>(a). Returns 0 (as ^T) on failure.
+fn new::<$T>(a: Allocator): ^T {
+    size := cast(u64)size_of(T);
+    return transmute(^T)alloc(size, align_for_size(size), a);
+}
+
+fn del(p: ^$T, a: Allocator) {
+    dealloc(transmute(rawptr)p, cast(u64)size_of(T), a);
+}
+
+// make_slice::<f64>(10) gives a []f64 of ten zeroes. Empty on failure.
+fn make_slice::<$T>(n: i64, a: Allocator): []T {
+    if n <= 0 {
+        return slice_from(transmute(^T)0, 0);
+    }
+    size := cast(u64)size_of(T);
+    p := alloc(size * cast(u64)n, align_for_size(size), a);
+    if p == 0 {
+        return slice_from(transmute(^T)0, 0);
+    }
+    return slice_from(transmute(^T)p, n);
+}
+
+fn del_slice(s: []$T, a: Allocator) {
+    n := len(s);
+    if n == 0 {
+        return;
+    }
+    total := cast(u64)size_of(T) * cast(u64)n;
+    dealloc(cast(rawptr)raw_data(s), total, a);
+}
+
+// Copies the value of an `any` into fresh memory and points `out` at it.
+// Returns false if the allocation failed.
 fn copy_any(v: any, out: ^any, al: Allocator): bool {
-    size := cast(u64)type_info(v.id)^.size
-    out^ = v
-    if size == 0 { return true }
-    p := alloc(size, align_for_size(size), al)
-    if p == 0 { return false }
-    mem_copy(p, cast(rawptr)v.data, size)
-    out^.data = p
-    return true
+    size := cast(u64)type_info(v.id)^.size;
+    out^ = v;
+    if size == 0 { return true; }
+    p := alloc(size, align_for_size(size), al);
+    if p == 0 { return false; }
+    mem_copy(p, cast(rawptr)v.data, size);
+    out^.data = p;
+    return true;
 }
+
+
+// ============================================================
+// Heap (the OS heap, through the os_* functions)
+// ============================================================
+
+// Alignment above 16 isn't supported (what the OS heaps guarantee): returns 0.
+fn heap_proc(data: rawptr, mode: i32, size: u64, align: u64, old: rawptr, old_size: u64): rawptr {
+    if (mode == MODE_ALLOC || mode == MODE_RESIZE) && align > 16 {
+        return 0;
+    }
+
+    if mode == MODE_ALLOC {
+        return os_alloc(size);
+    }
+    if mode == MODE_FREE {
+        os_free(old, old_size);
+        return 0;
+    }
+    if mode == MODE_RESIZE {
+        return os_realloc(old, old_size, size);
+    }
+    // MODE_FREE_ALL: the heap can't free everything
+    return 0;
+}
+
+fn heap_allocator(): Allocator {
+    return Allocator{heap_proc, 0};
+}
+
+
+// ============================================================
+// Arena (bump allocator over one fixed buffer)
+// ============================================================
+
+// Freeing the newest allocation gives its bytes back; freeing anything
+// else is a no-op. MODE_FREE_ALL resets the whole arena.
+struct Arena {
+    buf: rawptr,
+    size: u64,
+    offset: u64,
+    last: u64,    // offset of the latest allocation, for in-place resize/free
+    owns: bool,   // buf came from arena_make and is freed by arena_destroy
+}
+
+fn arena_empty(): Arena {
+    return Arena{0, 0, 0, 0, false};
+}
+
+// Arena over memory you already have (stack buffer, another allocation).
+fn arena_init(a: ^Arena, buf: rawptr, size: u64) {
+    a^ = Arena{buf, size, 0, 0, false};
+}
+
+// Arena over a fresh buffer from the OS heap. If that fails the arena is
+// empty (every allocation returns 0).
+// `a` is not used yet (the buffer always comes from the OS heap); the
+// parameter is kept so existing callers keep compiling.
+fn arena_make(size: u64, a: Allocator): Arena {
+    buf := os_alloc(size);
+    if buf == 0 {
+        return arena_empty();
+    }
+    return Arena{buf, size, 0, 0, true};
+}
+
+fn arena_destroy(a: ^Arena) {
+    if a^.owns {
+        os_free(a^.buf, a^.size);
+    }
+    a^ = arena_empty();
+}
+
+fn arena_reset(a: ^Arena) {
+    a^.offset = 0;
+    a^.last = 0;
+}
+
+fn arena_used(a: ^Arena): u64 {
+    return a^.offset;
+}
+
+fn arena_remaining(a: ^Arena): u64 {
+    return a^.size - a^.offset;
+}
+
+// Scratch scopes: take a mark, allocate, restore to free everything since.
+fn arena_mark(a: ^Arena): u64 {
+    return a^.offset;
+}
+
+fn arena_restore(a: ^Arena, mark: u64) {
+    a^.offset = mark;
+    a^.last = mark;
+}
+
+// Bumps the offset. Written so a huge `size` can't overflow the bounds check.
+fn arena_push(a: ^Arena, size: u64, align: u64): rawptr {
+    base := addr(a^.buf);
+    limit := base + a^.size;
+    start := align_forward(base + a^.offset, align);
+    if start > limit || size > limit - start {
+        return 0;
+    }
+    a^.offset = start + size - base;
+    a^.last = start - base;
+    p := from_addr(start);
+    mem_zero(p, size);
+    return p;
+}
+
+fn arena_proc(data: rawptr, mode: i32, size: u64, align: u64, old: rawptr, old_size: u64): rawptr {
+    a := transmute(^Arena)data;
+
+    if mode == MODE_ALLOC {
+        p := arena_push(a, size, align);
+        if p == 0 {
+            panic("Arena out of memory: tried to allocate {} bytes, {} of {} used.", size, a^.offset, a^.size);
+        }
+        return p;
+    }
+    if mode == MODE_FREE_ALL {
+        arena_reset(a);
+        return 0;
+    }
+    if mode == MODE_FREE {
+        if old != 0 && addr(old) == addr(a^.buf) + a^.last {
+            a^.offset = a^.last;
+        }
+        return 0;
+    }
+    if mode == MODE_RESIZE {
+        if old == 0 {
+            p := arena_push(a, size, align);
+            if p == 0 {
+                panic("Arena out of memory: tried to allocate {} bytes, {} of {} used.", size, a^.offset, a^.size);
+            }
+            return p;
+        }
+        // the latest allocation can grow or shrink where it is
+        if addr(old) == addr(a^.buf) + a^.last && size <= a^.size - a^.last {
+            if size > old_size {
+                mem_zero(ptr_add(old, old_size), size - old_size);
+            }
+            a^.offset = a^.last + size;
+            return old;
+        }
+        p := arena_push(a, size, align);
+        if p == 0 {
+            panic("Arena out of memory: tried to grow an allocation from {} to {} bytes, {} of {} used.", old_size, size, a^.offset, a^.size);
+        }
+        mem_copy(p, old, min_u64(old_size, size));
+        return p;
+    }
+    return 0;
+}
+
+fn arena_allocator(a: ^Arena): Allocator {
+    return Allocator{arena_proc, transmute(rawptr)a};
+}
+
+
+// ============================================================
+// Temp allocator (one global arena, reset it every frame/iteration)
+// ============================================================
+
+temp_arena: Arena = Arena{0, 0, 0, 0, false};
+
+// Optional: pick the size (default 4 MB, created on first use).
+fn temp_init(size: u64) {
+    if temp_arena.buf != 0 {
+        arena_destroy(&temp_arena);
+    }
+    temp_arena = arena_make(size, heap_allocator());
+}
+
+fn temp_allocator(): Allocator {
+    if temp_arena.buf == 0 {
+        temp_init(4 * MB);
+    }
+    return arena_allocator(&temp_arena);
+}
+
+fn temp_reset() {
+    arena_reset(&temp_arena);
+}
+
+
+// ============================================================
+// Pool (fixed-size chunks with an intrusive free list)
+// ============================================================
+
+// Chunks are 16-aligned and at least 16 bytes. Allocation is O(1), and a
+// freed pointer is checked to be a chunk of this pool (double frees aren't
+// detected).
+struct Pool {
+    buf: rawptr,
+    chunk_size: u64,
+    count: u64,
+    free_head: rawptr,
+    used: u64,
+}
+
+fn link_get(chunk: rawptr): rawptr {
+    pp := transmute(^rawptr)chunk;
+    return pp^;
+}
+
+fn link_set(chunk: rawptr, next: rawptr) {
+    pp := transmute(^rawptr)chunk;
+    pp^ = next;
+}
+
+// Puts every chunk back on the free list, first chunk first.
+fn pool_reset(p: ^Pool) {
+    p^.free_head = 0;
+    p^.used = 0;
+    if p^.buf == 0 {
+        return;
+    }
+    base := addr(p^.buf);
+    i := p^.count;
+    while i > 0 {
+        i -= 1;
+        chunk := from_addr(base + i * p^.chunk_size);
+        link_set(chunk, p^.free_head);
+        p^.free_head = chunk;
+    }
+}
+
+// If the OS heap fails (or the total size overflows) the pool is empty:
+// every allocation returns 0.
+fn pool_make(chunk_size: u64, count: u64): Pool {
+    cs := max_u64(align_forward(chunk_size, 16), 16);
+    max_value := cast(u64)0 - cast(u64)1;
+    if count == 0 || count > max_value / cs {
+        return Pool{0, cs, 0, 0, 0};
+    }
+    buf := os_alloc(cs * count);
+    if buf == 0 {
+        return Pool{0, cs, 0, 0, 0};
+    }
+    pl := Pool{buf, cs, count, 0, 0};
+    pool_reset(&pl);
+    return pl;
+}
+
+fn pool_destroy(p: ^Pool) {
+    os_free(p^.buf, p^.chunk_size * p^.count);
+    p^ = Pool{0, 0, 0, 0, 0};
+}
+
+fn pool_owns(p: ^Pool, ptr: rawptr): bool {
+    if p^.buf == 0 {
+        return false;
+    }
+    start := addr(p^.buf);
+    x := addr(ptr);
+    if x < start {
+        return false;
+    }
+    off := x - start;
+    if off >= p^.chunk_size * p^.count {
+        return false;
+    }
+    return (off % p^.chunk_size) == 0;
+}
+
+fn pool_proc(data: rawptr, mode: i32, size: u64, align: u64, old: rawptr, old_size: u64): rawptr {
+    p := transmute(^Pool)data;
+
+    if mode == MODE_ALLOC {
+        if size > p^.chunk_size || align > 16 || p^.free_head == 0 {
+            return 0;
+        }
+        chunk := p^.free_head;
+        p^.free_head = link_get(chunk);
+        p^.used += 1;
+        mem_zero(chunk, p^.chunk_size);
+        return chunk;
+    }
+    if mode == MODE_FREE {
+        if old == 0 || !pool_owns(p, old) {
+            return 0;
+        }
+        link_set(old, p^.free_head);
+        p^.free_head = old;
+        if p^.used > 0 {
+            p^.used -= 1;
+        }
+        return 0;
+    }
+    if mode == MODE_FREE_ALL {
+        pool_reset(p);
+        return 0;
+    }
+    if mode == MODE_RESIZE {
+        // chunks never change size: keep the same chunk if it still fits
+        if old != 0 && size <= p^.chunk_size {
+            if size > old_size {
+                mem_zero(ptr_add(old, old_size), size - old_size);
+            }
+            return old;
+        }
+        return 0;
+    }
+    return 0;
+}
+
+fn pool_allocator(p: ^Pool): Allocator {
+    return Allocator{pool_proc, transmute(rawptr)p};
+}
+
+
+// ============================================================
+// Tracking (wraps another allocator and counts)
+// ============================================================
+
+// Byte counts only stay accurate if frees pass the size (see dealloc;
+// the typed helpers del / del_slice do that for you).
+struct Tracking {
+    backing: Allocator,
+    allocs: i64,
+    frees: i64,
+    fails: i64,
+    live: i64,
+    peak: i64,
+    total: i64,
+}
+
+fn tracking_init(t: ^Tracking, backing: Allocator) {
+    t^ = Tracking{backing, 0, 0, 0, 0, 0, 0};
+}
+
+// Clears the counters, keeps the backing allocator.
+fn tracking_reset(t: ^Tracking) {
+    tracking_init(t, t^.backing);
+}
+
+fn tracking_proc(data: rawptr, mode: i32, size: u64, align: u64, old: rawptr, old_size: u64): rawptr {
+    t := transmute(^Tracking)data;
+    b := t^.backing;
+    cb := b.callback;
+    p := cb(b.data, mode, size, align, old, old_size);
+
+    if mode == MODE_ALLOC {
+        if p != 0 {
+            t^.allocs += 1;
+            t^.live += cast(i64)size;
+            t^.total += cast(i64)size;
+        } else {
+            t^.fails += 1;
+        }
+    } else if mode == MODE_FREE {
+        if old != 0 {
+            t^.frees += 1;
+            t^.live -= cast(i64)old_size;
+        }
+    } else if mode == MODE_FREE_ALL {
+        t^.live = 0;
+    } else if mode == MODE_RESIZE {
+        if p != 0 {
+            t^.live += cast(i64)size - cast(i64)old_size;
+            t^.total += cast(i64)size;
+        } else {
+            t^.fails += 1;
+        }
+    }
+    if t^.live > t^.peak {
+        t^.peak = t^.live;
+    }
+    return p;
+}
+
+fn tracking_allocator(t: ^Tracking): Allocator {
+    return Allocator{tracking_proc, transmute(rawptr)t};
+}
+
+fn tracking_report(t: ^Tracking) {
+    println("allocs:", t^.allocs, "frees:", t^.frees, "failed:", t^.fails);
+    println("live bytes:", t^.live, "peak:", t^.peak, "total:", t^.total);
+}
+
+
+// ============================================================
+// Panic allocator (for buffers that must not be allocated from)
+// ============================================================
+
+fn panic_proc(data: rawptr, mode: i32, size: u64, align: u64, old: rawptr, old_size: u64): rawptr {
+    eprintln("PANIC: attempted allocation operation on a wrapped buffer");
+    exit(1);
+    return 0;
+}
+
+PANIC_ALLOCATOR := Allocator{
+    callback = panic_proc,
+    data = 0,
+};

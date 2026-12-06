@@ -2,6 +2,8 @@ import "core/core.gala";
 import "core/mem.gala";
 import "core/rl_posix.gala";
 import "core/draw.gala";
+import "core/fmt.gala";
+import "core/strings.gala";
 
 fn main(): i32 {
     e := engine_init(heap_allocator(), "MDA", 800, 800, 60)
@@ -24,6 +26,26 @@ fn main(): i32 {
         a = line(0, 350, 0, -350)
         push_action(s, &a)
         a = line(350, 0, -350, 0)
+        push_action(s, &a)
+
+
+        curve := function(fn(i: flt): flt => sinf(i*2*PI/200)*50, -100, 100)
+        push_action(s, &curve)
+
+        moved := transformed_m3(s^.frame, curve, m)
+        push_action(s, &moved)
+
+        // u animates 0..1 over 4 seconds
+        _u := (e^.t / 4) - cast(flt)cast(int)(e^.t / 4)
+
+        p := sample(s, &moved, _u)             // depends on `moved`
+        q := v2_add(p, v2_scale({1, 0}, 30))  // depends on p  (w = v + c*d style)
+
+        a = point(p.x, p.y)
+        push_action(s, &a)
+        a = circle(q.x, q.y, 10)              // depends on q
+        push_action(s, &a)
+        a = line(p.x, p.y, q.x, q.y)          // link between the two
         push_action(s, &a)
 
         engine_end_frame(e)

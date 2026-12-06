@@ -1,38 +1,175 @@
-// io.gala ig
+// io_windows.gala
+//
+// Windows half of io: the same os_file_* and os_dir_* contract as
+// io_posix.gala (contract in io.gala), on top of kernel32. Paths go to the
+// ANSI (-A) functions, so they're in the system code page for now.
+// NOTE: not compiled yet, written as the counterpart of io_posix.gala.
 
-import "./core_windows.gala";
-import "./mem_windows.gala";
-import "./cfunctions_windows.gala";
+// WIN32_FIND_DATAA, 320 bytes. FILETIMEs are split in two u32 so the layout
+// is the same as C's without needing 8-byte alignment.
+struct FindData {
+    attrs: u32,
+    ctime_lo: u32,
+    ctime_hi: u32,
+    atime_lo: u32,
+    atime_hi: u32,
+    wtime_lo: u32,
+    wtime_hi: u32,
+    size_hi: u32,
+    size_lo: u32,
+    reserved0: u32,
+    reserved1: u32,
+    name: [260]byte,
+    alt_name: [14]byte,
+    pad: [2]byte,
+}
 
-// Reads a whole file into one allocation. Returns an empty slice if the file
-// can't be opened or read (an empty file is empty too).
-// Free with free_bytes(data, a).
-//   page := open_file("index.html");
-fn open_file(path: string, a: Allocator = base_allocator): []byte {
-    cpath := clone_cstring(path, a);
-    if cpath == 0 { return alloc_bytes(0, a); }
-    f := fopen(cpath, &("rb")[0]);
-    dealloc(transmute(rawptr)cpath, cast(u64)len(path) + 1, a);
-    if f == NULL { return alloc_bytes(0, a); }
+extern fn CreateFileA(name: ^byte, access: u32, share: u32, security: rawptr, disposition: u32, flags: u32, template: rawptr): rawptr;
+extern fn GetFileSizeEx(h: rawptr, size: ^i64): i32;
+extern fn ReadFile(h: rawptr, buf: ^byte, n: u32, read: ^u32, overlapped: rawptr): i32;
+extern fn CloseHandle(h: rawptr): i32;
+extern fn FindFirstFileA(pattern: ^byte, data: ^FindData): rawptr;
+extern fn FindNextFileA(h: rawptr, data: ^FindData): i32;
+extern fn FindClose(h: rawptr): i32;
 
-    fseek(f, 0, SEEK_END);
-    size := ftell(f);
-    fseek(f, 0, SEEK_SET);
-    if size <= 0 {
-        fclose(f);
-        return alloc_bytes(0, a);
+GENERIC_READ: u32 = 2147483648;
+FILE_SHARE_READ: u32 = 1;
+OPEN_EXISTING: u32 = 3;
+FILE_ATTRIBUTE_NORMAL: u32 = 128;
+FILE_ATTRIBUTE_DIRECTORY: u32 = 16;
+FILE_ATTRIBUTE_REPARSE_POINT: u32 = 1024;
+
+// INVALID_HANDLE_VALUE is (HANDLE)-1
+fn win_is_invalid(h: rawptr): bool {
+    return cast(i64)transmute(u64)h == -1;
+}
+
+fn win_byte_at(base: u64, i: i64): byte {
+    p := transmute(^byte)(base + cast(u64)i);
+    return p^;
+}
+
+
+// ============================================================
+// FILES
+// ============================================================
+
+// Returns 0 if the file can't be opened.
+fn os_file_open(cpath: cstring): rawptr {
+    h := CreateFileA(cpath, GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
+    if win_is_invalid(h) { return 0; }
+    return h;
+}
+
+fn os_file_size(f: rawptr): i64 {
+    size: i64 = 0;
+    if GetFileSizeEx(f, &size) == 0 { return -1; }
+    return size;
+}
+
+// ReadFile takes a 32-bit count, so big files are read in chunks.
+fn os_file_read(f: rawptr, buf: ^byte, n: i64): i64 {
+    total: i64 = 0;
+    while total < n {
+        chunk := n - total;
+        if chunk > 1073741824 { chunk = 1073741824; }
+        got: u32 = 0;
+        dst := transmute(^byte)(transmute(u64)buf + cast(u64)total);
+        ok := ReadFile(f, dst, cast(u32)chunk, &got, 0);
+        if ok == 0 || got == 0 { return total; }
+        total += cast(i64)got;
+    }
+    return total;
+}
+
+fn os_file_close(f: rawptr) {
+    CloseHandle(f);
+}
+
+
+// ============================================================
+// DIRECTORIES
+// ============================================================
+
+struct OsDir {
+    handle: rawptr,
+    name: cstring,        // current entry's name, valid until the next os_dir_next
+    kind: i64,          // 0 unknown, 1 file, 2 dir, 3 symlink, 4 other
+    pending: bool,      // FindFirstFile already filled `data` with an entry
+    pattern: [1024]byte,
+    data: FindData,
+}
+
+fn os_dir_make(): OsDir {
+    return OsDir{
+        handle = 0,
+        name = transmute(^byte)0,
+        kind = 0,
+        pending = false,
+        pattern = [1024]byte{},
+        data = FindData{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, [260]byte{}, [14]byte{}, [2]byte{}},
+    };
+}
+
+// FindFirstFile wants a pattern: "<path>\*".
+// Paths of 1000 bytes or more are rejected (the pattern buffer is 1024).
+fn os_dir_open(cpath: cstring, d: ^OsDir): bool {
+    base := transmute(u64)cpath;
+    n: i64 = 0;
+    while win_byte_at(base, n) != 0 { n += 1; }
+    if n == 0 || n >= 1000 { return false; }
+
+    i: i64 = 0;
+    while i < n {
+        d^.pattern[i] = win_byte_at(base, i);
+        i += 1;
+    }
+    last := d^.pattern[n - 1];
+    if last != 92 && last != 47 {      // '\' and '/'
+        d^.pattern[n] = 92;
+        n += 1;
+    }
+    d^.pattern[n] = 42;                // '*'
+    d^.pattern[n + 1] = 0;
+
+    h := FindFirstFileA(&d^.pattern[0], &d^.data);
+    if win_is_invalid(h) { return false; }
+    d^.handle = h;
+    d^.pending = true;
+    return true;
+}
+
+fn win_is_dot(d: ^OsDir): bool {
+    c0 := d^.data.name[0];
+    c1 := d^.data.name[1];
+    c2 := d^.data.name[2];
+    return c0 == 46 && (c1 == 0 || (c1 == 46 && c2 == 0));
+}
+
+// Moves to the next entry, skipping "." and "..". False at the end.
+fn os_dir_next(d: ^OsDir): bool {
+    while true {
+        if d^.pending {
+            d^.pending = false;
+        } else if FindNextFileA(d^.handle, &d^.data) == 0 {
+            return false;
+        }
+        if !win_is_dot(d) { break; }
     }
 
-    buf := alloc_bytes(size, a);
-    if len(buf) == 0 {
-        fclose(f);
-        return buf;
+    d^.name = &d^.data.name[0];
+    attrs := d^.data.attrs;
+    if (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+        d^.kind = 3;
+    } else if (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0 {
+        d^.kind = 2;
+    } else {
+        d^.kind = 1;
     }
-    got := fread(&buf[0], 1, cast(u64)size, f);
-    fclose(f);
-    if cast(i64)got != size {
-        free_bytes(buf, a);
-        return alloc_bytes(0, a);
-    }
-    return buf;
+    return true;
+}
+
+fn os_dir_close(d: ^OsDir) {
+    FindClose(d^.handle);
+    d^.handle = 0;
 }

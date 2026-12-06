@@ -1,8 +1,23 @@
 // core_windows.gala
 //
 // Windows half of core. Everything platform independent lives in core.gala.
+// Provides the same contract as core_posix.gala:
+//   write_fd, sleep_ms, exit
+//
+// Uses the C runtime for fd output (_write) and kernel32 for Sleep, so it
+// needs no separate cfunctions file.
+// NOTE: not compiled yet, written as the counterpart of core_posix.gala.
 
-forward import "./cfunctions_windows.gala";
+extern fn _write(fd: i32, buf: ^byte, count: u32): i32;
+extern fn Sleep(ms: u32);
+extern fn exit(code: i32);
+
+// Pointer to the first element, or 0 if the slice is empty.
+fn _raw_data(v: []$T): ^T {
+    if len(v) == 0 { return cast(^T)0; }
+    return &v[0];
+}
+
 
 // ============================================================
 // FD OUTPUT
@@ -10,17 +25,19 @@ forward import "./cfunctions_windows.gala";
 
 // Writes all of `data` to `fd`, retrying on short writes.
 // Returns the byte count written, or -1 on error.
-// (_write comes from cfunctions_windows.gala and takes a u32 count.)
 fn write_fd(fd: i32, data: []byte): i64 {
     total: i64 = 0;
     size := len(data);
     while total < size {
         rest := data[total:];
-        written := cast(i64)_write(fd, raw_data(rest), cast(u32)len(rest));
+        chunk := len(rest);
+        // _write takes an unsigned int count
+        if chunk > 1073741824 { chunk = 1073741824; }
+        written := _write(fd, _raw_data(rest), cast(u32)chunk);
         if written <= 0 {
             return -1;
         }
-        total += written;
+        total += cast(i64)written;
     }
     return total;
 }
@@ -30,11 +47,12 @@ fn write_fd(fd: i32, data: []byte): i64 {
 // TIME
 // ============================================================
 
-extern fn Sleep(ms: u32);
-
 fn sleep_ms(ms: i64) {
-    if ms <= 0 {
-        return;
+    left := ms;
+    while left > 0 {
+        step := left;
+        if step > 1000000000 { step = 1000000000; }
+        Sleep(cast(u32)step);
+        left -= step;
     }
-    Sleep(cast(u32)ms);
 }

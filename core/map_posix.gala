@@ -248,3 +248,35 @@ fn map_free(m: ^Map::<$K, $V>) {
 //   }
 fn map_slots(m: ^Map::<$K, $V>): i64 { return len(m^.state); }
 fn map_slot_full(m: ^Map::<$K, $V>, i: i64): bool { return m^.state[i] == SLOT_FULL; }
+
+fn map_keys(m: Map::<$K, $V>, a: Allocator): []K {
+    result := make_slice::<K>(m.count, a)
+    if len(result) != m.count { return result; }
+
+    i := 0;
+    j := 0;
+    while i < len(m.state) {
+        if m.state[i] == SLOT_FULL {
+            result[j] = m.keys[i];
+            j += 1;
+        }
+        i += 1;
+    }
+    return result;
+}
+
+fn map_values(m: Map::<$K, $V>, a: Allocator): []V {
+    result := make_slice::<V>(m.count, a)
+    if len(result) != m.count { return result; }
+
+    i := 0;
+    j := 0;
+    while i < len(m.state) {
+        if m.state[i] == SLOT_FULL {
+            result[j] = m.vals[i];
+            j += 1;
+        }
+        i += 1;
+    }
+    return result;
+}

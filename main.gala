@@ -4,8 +4,9 @@ import "core/rl_posix.gala";
 import "core/draw.gala";
 import "core/fmt.gala";
 import "core/strings.gala";
+import "core/map_posix.gala";
 
-fn main(): i32 {
+fn _main(): i32 {
     e := engine_init(heap_allocator(), "MDA", 800, 800, 60)
     if e == 0 { return 1 }
 
@@ -53,4 +54,9 @@ fn main(): i32 {
 
     engine_shutdown(e)
     return 0
+}
+
+
+fn main() {
+    println(hash_compare_items("", "hh"))
 }

@@ -5,8 +5,8 @@
 // array argument:
 //   da := dyn_make::<i32>(0);  dyn_push(&da, 5);     // DynArray::<i32>
 
-import "./core_posix.gala";
-import "./mem_posix.gala";
+import "./core.gala";
+import "./mem.gala";
 
 struct DynArray::<$T> {
     items: []T,

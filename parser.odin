@@ -779,8 +779,41 @@ type_specifier_span :: proc(t: TypeSpecifier) -> Span {
 
 // All names in an `a, b: T` group share T; only the first may declare a `$T`.
 share_type :: proc(ty: TypeSpecifier, index: int) -> TypeSpecifier {
-    if g, ok := ty.(GenericSpecifier); ok && index > 0 {
-        return BaseType{ident=g.name, span=g.span}
+    if index == 0 { return ty }
+    #partial switch k in ty {
+    case GenericSpecifier: return BaseType{ident=k.name, span=k.span}
+    case PointerType:
+        v := new(TypeSpecifier)
+        v^ = share_type(k.ptr^, index)
+        return PointerType{ v, k.span }
+    case SliceSpecifier:
+        v := new(TypeSpecifier)
+        v^ = share_type(k.base^, index)
+        return SliceSpecifier{ v, k.span }
+    case BaseType: return ty
+    case StructSpecifier: {
+        nt := k
+        for f, i in nt.fields {
+            nt.fields[i] = { name=f.name, t = share_type(f.t, index), span = f.span }
+        }
+        return nt
+    }
+    case FnSpecifier: {
+        nt := k
+        assert(len(nt.generics) == 0)
+        for f, i in nt.params {
+            f := f
+            f.t = share_type(f.t, index)
+            nt.params[i] = f
+        }
+        if t, ok := nt.ret_ty.(TypeSpecifier); ok {
+            nt.ret_ty = share_type(t, index)
+        }
+        if nt.is_variadic {
+            nt.variadic_ty = share_type(nt.variadic_ty, index)
+        }
+    }
+    case: debugln(k); panic("impl")
     }
     return ty
 }

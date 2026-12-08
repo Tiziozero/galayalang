@@ -8,7 +8,8 @@
 // If cfunctions declares FILE / DIR as something other than rawptr, adjust
 // the handle types here.
 
-forward import "./cfunctions_posix.gala";
+import "./cfunctions_posix.gala";
+import "./core.gala"
 
 
 // ============================================================

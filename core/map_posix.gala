@@ -7,8 +7,9 @@
 // function infers them from the map argument.
 // Slot states live in a separate byte array; deleted slots are tombstones.
 
-import "./core_posix.gala";
-import "./mem_posix.gala";
+import "./core.gala";
+import "./fmt.gala";
+import "./mem.gala";
 
 SLOT_EMPTY: byte = 0;
 SLOT_FULL: byte = 1;
@@ -20,42 +21,62 @@ struct Map::<$K, $V> {
     state: []byte,
     count: i64,      // live entries
     used: i64,       // live + tombstones, drives the load factor
-    hash: fn(hash_key: K): u64,
-    eq: fn(eq_a: K, eq_b: K): bool,
+    hash: fn(a: K): u64,
+    eq: fn(a, b: V): bool,
     allocator: Allocator,
 }
 
 // ---------------------------------------------------------------- hashing
 
-fn hash_i64(k: i64): u64 {
-    x := cast(u64)k * 0x2545F4914F6CDD1D;
-    return x + (x >> 32);
-}
-
-fn eq_i64(a: i64, b: i64): bool { return a == b; }
-
-fn hash_i32(k: i32): u64 { return hash_i64(cast(i64)k); }
-fn eq_i32(a: i32, b: i32): bool { return a == b; }
-
-// djb2
-fn hash_str(s: string): u64 {
-    h : u64 = 5381;
-    i := 0;
-    while i < len(s) {
-        h = h * 33 + cast(u64)s[i];
-        i += 1;
+HASH_BASE :: (cast(u64)14695981039346656037);
+fn hash_item::<$T>(p: ^T): u64 {
+    ty := type_info(type_id(T))^ // copy of type info
+    h := HASH_BASE
+    if ty.kind == KIND_INT || ty.kind == KIND_UINT || ty.kind == KIND_BYTE {
+        data := slice_from(cast(^byte)p, ty.size)
+        hash_bytes(&h, data)
+    } else if ty.kind == KIND_STRING {
+        data := cast([]byte)((cast(^string)p)^)
+        hash_bytes(&h, data)
+        count := len(data)
+        hash_bytes(&h, cast([]byte)slice_from(&count, type_info(type_id(count))^.size))
+    } else {
+        panic("Can't hash.", ty)
     }
-    return h;
+    return h
 }
-
-fn eq_str(a: string, b: string): bool {
-    n := len(a);
-    if n != len(b) { return false; }
-    if n == 0 { return true; }
-    return mem_equal(transmute(rawptr)&a[0], transmute(rawptr)&b[0], cast(u64)n);
+fn slice_cmp(d1, d2: []$T): bool {
+    if len(d1) != len(d2) { return false }
+    for _i, j in d1 {
+        v := d1[j]
+        k := d2[j]
+        if v != k { return false }
+    }
+    return true
 }
-
-// ---------------------------------------------------------------- internals
+fn hash_compare_items::<$T>(i, j: T): bool {
+    ty := type_info(type_id(T))^ // copy of type info
+    _i := i
+    _j := j
+    if ty.kind == KIND_INT || ty.kind == KIND_UINT || ty.kind == KIND_BYTE {
+        d1 := cast([]byte)slice_from(&_i, ty.size)
+        d2 := cast([]byte)slice_from(&_j, ty.size)
+        return slice_cmp(d1, d2)
+    } else if ty.kind == KIND_STRING {
+        d1 := (cast(^[]byte)&_i)^
+        d2 := (cast(^[]byte)&_j)^
+        return slice_cmp(cast([]byte)d1, cast([]byte)d2)
+    } else {
+        panic("Can't hash.", ty)
+    }
+    // println("Hashed type", ty)
+    return false
+}
+fn hash_bytes(h: ^u64, bytes: []byte) {
+    for b in bytes {
+        h^ = (h^ ~ cast(u64)b) * HASH_BASE
+    }
+}
 
 // Inserts without growing. The table must have at least one empty slot.
 fn map_insert_nogrow(m: ^Map::<$K, $V>, k: K, v: V) {
@@ -136,8 +157,8 @@ fn map_find(m: ^Map::<$K, $V>, k: K): i64 {
 
 // ---------------------------------------------------------------- public API
 
-fn map_make::<$K, $V>(cap: i64, hash: fn(hk: K): u64, eq: fn(ea: K, eb: K): bool, a: Allocator): Map::<K, V> {
-    m := Map::<K, V>{make_slice::<K>(0, a), make_slice::<V>(0, a), make_slice::<byte>(0, a), 0, 0, hash, eq, a};
+fn map_make::<$K, $V>(cap: i64, a: Allocator): Map::<K, V> {
+    m := Map::<K, V>{make_slice::<K>(0, a), make_slice::<V>(0, a), make_slice::<byte>(0, a), 0, 0, hash_item::<K>, hash_compare_items::<K>, a};
     if cap > 0 { map_reserve(&m, cap); }
     return m;
 }

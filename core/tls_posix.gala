@@ -6,6 +6,8 @@
 import "core/cfunctions_posix.gala";
 import "core/net_posix.gala";
 import "core/core.gala";
+import "core/mem.gala";
+import "core/fmt.gala";
 
 @link("/usr/lib/x86_64-linux-gnu/libssl.so.3")
 @link("/usr/lib/x86_64-linux-gnu/libcrypto.so.3")

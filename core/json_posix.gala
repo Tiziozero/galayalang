@@ -12,8 +12,8 @@
 // Everything is allocated from `a`. With an arena just destroy it; with the
 // heap call json_free(v, a) on parsed values and free_string(out, a) on dumps.
 
-import "./core_posix.gala";
-import "./mem_posix.gala";
+import "./core.gala";
+import "./mem.gala";
 import "./cfunctions_posix.gala";
 import "./map_posix.gala";
 import "./dynarray_posix.gala";
@@ -262,7 +262,7 @@ fn json_parse_object(p: ^JsonParser, out: ^JsonValue, depth: i64): bool {
         json_fail(p, "out of memory", p^.pos);
         return false;
     }
-    m^ = map_make::<string, JsonValue>(0, hash_str, eq_str, p^.a);
+    m^ = map_make::<string, JsonValue>(0, p^.a);
 
     json_skip_ws(p);
     if p^.pos < len(p^.src) && p^.src[p^.pos] == 125 {
@@ -372,7 +372,7 @@ fn json_parse(src: string, out: ^JsonValue, a: Allocator): bool {
 
 fn json_object(a: Allocator): JsonValue {
     m := new::<Map::<string, JsonValue> >(a);
-    m^ = map_make::<string, JsonValue>(0, hash_str, eq_str, a);
+    m^ = map_make::<string, JsonValue>(0, a);
     return JsonValue{JSON_OBJECT, "", 0.0, m};
 }
 

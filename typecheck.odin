@@ -541,6 +541,7 @@ unify :: proc(template_type_id, arg_type_id: TypeId, bindings: ^map[TypeId]TypeI
                 tts(arg_type_id),
             )
         }
+        debugln("unify type slice.")
 
         if is_generic(p.slice.type) {
             np := p^
@@ -553,8 +554,11 @@ unify :: proc(template_type_id, arg_type_id: TypeId, bindings: ^map[TypeId]TypeI
                     tts(p.slice.type), tts(aty.slice.type), msg,
                 )
             }
-            return intern_type(np), true, ""
+            t := intern_type(np)
+            debugln("returning", tts(t))
+            return t, true, ""
         }
+        debugln("returning", tts(template_type_id), tts(arg_type_id))
 
         return assignable(template_type_id, arg_type_id)
     }
@@ -775,6 +779,7 @@ solve_generic_bindings :: proc(template: TypeId, ty_args, args: []TypeId, explic
         for a, i in fn.args {
             t, ok, msg := unify(a.ty, args[i], bindings)
             if !ok {
+                debugln("In normal ass arg")
                 return false, fmt.aprintf("{} in arg {}", msg, i)
             }
         }

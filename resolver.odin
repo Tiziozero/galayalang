@@ -104,9 +104,10 @@ add_type :: proc(t: Type, span: Span) -> TypeId {
     return id
 }
 // Names share one namespace and can't shadow, so parents are checked too.
-check_undeclared :: proc(s: ^Scope, name: string, span: Span) {
+check_undeclared :: proc(s: ^Scope, name: string, span: Span, loc := #caller_location) {
     if !name_exists(s, name, true) do return
-    highlight_lines(span)
+    highlight_lines(span, loc)
+    debugln(loc)
     gala_panicf("\"%s\" is already declared (shadowing isn't allowed).", name)
 }
 
@@ -584,18 +585,20 @@ resolve_anon_fields :: proc(s: ^Scope, fields: []StructField, what: string, span
     return out
 }
 
-resolve_type_specifier :: proc(s: ^Scope, t: TypeSpecifier, allow_generic_dec := true) -> TypeId {
+resolve_type_specifier :: proc(s: ^Scope, t: TypeSpecifier, allow_generic_dec := true, loc := #caller_location) -> TypeId {
     #partial switch k in t {
     case GenericSpecifier: {
         if !INFERRED_GENERICS_ENABLED {
+            debugln(loc)
             highlight_lines(k.span)
             gala_panicf("Inferred generics (`${}`) are disabled. Declare `{}` in `::<...>` and refer to it by name.", k.name, k.name)
         }
         if ! allow_generic_dec {
+            debugln(loc)
             highlight_lines(k.span);
             gala_panic("can't specify generic item here")
         }
-        check_undeclared(s, k.name, k.span)
+        check_undeclared(s, k.name, k.span, loc)
         // return new generic type - do not intern
         return new_generic_param(s, {name=k.name, span=k.span});
     }
@@ -603,6 +606,8 @@ resolve_type_specifier :: proc(s: ^Scope, t: TypeSpecifier, allow_generic_dec :=
         return intern_type({kind=.Any})
     }
     case SliceSpecifier: {
+        debugln(t)
+        debugln(loc)
         base := resolve_type_specifier(s, k.base^)
         return intern_type({kind=.Slice, slice={type=base}})
     }
@@ -907,6 +912,7 @@ resolve_function_item_signature :: proc(s: ^Scope, sig: FnDecSignature, id: Item
 
 // 10% claude
 resolve_generic_function_signature :: proc(s: ^Scope, sig: FnDecSignature, id: ItemId) -> (TypeId, Scope, bool) {
+    debugln(sig)
     ty := Type{kind=.Function};
 
     fn_scope := new_scope(s);

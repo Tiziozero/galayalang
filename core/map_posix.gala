@@ -22,15 +22,17 @@ struct Map::<$K, $V> {
     count: i64,      // live entries
     used: i64,       // live + tombstones, drives the load factor
     hash: fn(a: K): u64,
-    eq: fn(a, b: V): bool,
+    eq: fn(a, b: K): bool,
     allocator: Allocator,
 }
 
 // ---------------------------------------------------------------- hashing
 
 HASH_BASE :: (cast(u64)14695981039346656037);
-fn hash_item::<$T>(p: ^T): u64 {
+fn hash_item::<$T>(_p: T): u64 {
     ty := type_info(type_id(T))^ // copy of type info
+    copy := _p
+    p := &copy
     h := HASH_BASE
     if ty.kind == KIND_INT || ty.kind == KIND_UINT || ty.kind == KIND_BYTE {
         data := slice_from(cast(^byte)p, ty.size)

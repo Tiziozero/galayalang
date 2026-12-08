@@ -13,6 +13,8 @@
 // heap call json_free(v, a) on parsed values and free_string(out, a) on dumps.
 
 import "./core.gala";
+import "./fmt.gala";
+import "./strings.gala";
 import "./mem.gala";
 import "./cfunctions_posix.gala";
 import "./map_posix.gala";

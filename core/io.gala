@@ -156,3 +156,22 @@ fn list_dir(path: string, a: Allocator): []DirEntry {
     sort_dir_entries(result);
     return result;
 }
+
+// Writes `data` to `path`, replacing the file if it exists.
+// Returns false if it can't be created or written completely.
+fn write_file(path: string, data: []byte, a: Allocator): bool {
+    cpath := clone_cstring(path, a)
+    if cpath == 0 { return false; }
+    f := os_file_create(cpath)
+    dealloc(transmute(rawptr)cpath, cast(u64)len(path) + 1, a)
+    if f == 0 { return false; }
+
+    ok := true
+    n := len(data)
+    if n > 0 {
+        wrote := os_file_write(f, &data[0], n)
+        ok = wrote == n
+    }
+    os_file_close(f)
+    return ok
+}

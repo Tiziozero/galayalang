@@ -129,7 +129,29 @@ cli_options :: proc() ->CliOptions {
     debugln(opts)
     return opts
 }
+BUILTIN_FILE :: "<builtin>"
 
+// Synthetic source for the builtin types. Each type gets a line
+// `name :: builtin` and a span pointing at it, so diagnostics that
+// reference a builtin have a real file to print.
+builtin_src: strings.Builder
+
+builtin_span :: proc(name: string) -> Span {
+    start := strings.builder_len(builtin_src)
+    strings.write_string(&builtin_src, name)
+    end := strings.builder_len(builtin_src)
+    strings.write_string(&builtin_src, " :: builtin\n")
+
+    // re-register every time: the builder may have reallocated, which
+    // would leave the previously stored string dangling
+    get_ctx().files[BUILTIN_FILE] = strings.to_string(builtin_src)
+
+    return Span{start = start, end = end, file_name = BUILTIN_FILE}
+}
+
+new_builtin_type :: proc(ctx: ^Context, t: Type) {
+    new_type(&ctx.base_mod, t, builtin_span(t.name))
+}
 main :: proc() {
     general_arena := mem.Dynamic_Arena{};
     mem.dynamic_arena_init(&general_arena, );
@@ -154,43 +176,46 @@ main :: proc() {
 
     ctx.base_mod = new_module_scope()
 
+        ctx.base_mod = new_module_scope()
+    builtin_src = strings.builder_make(context.allocator)
+
     // integer types
-    new_type(&ctx.base_mod, Type{name="i8", kind=.Int_8}, {});
-    new_type(&ctx.base_mod, Type{name="i16", kind=.Int16}, {});
-    new_type(&ctx.base_mod, Type{name="i32", kind=.Int32}, {});
-    new_type(&ctx.base_mod, Type{name="i64", kind=.Int64}, {});
+    new_builtin_type(&ctx, Type{name="i8",  kind=.Int_8})
+    new_builtin_type(&ctx, Type{name="i16", kind=.Int16})
+    new_builtin_type(&ctx, Type{name="i32", kind=.Int32})
+    new_builtin_type(&ctx, Type{name="i64", kind=.Int64})
 
-    new_type(&ctx.base_mod, Type{name="u8", kind=.UInt_8 }, {});
-    new_type(&ctx.base_mod, Type{name="u16", kind=.UInt16}, {});
-    new_type(&ctx.base_mod, Type{name="u32", kind=.UInt32}, {});
-    new_type(&ctx.base_mod, Type{name="u64", kind=.UInt64}, {});
+    new_builtin_type(&ctx, Type{name="u8",  kind=.UInt_8})
+    new_builtin_type(&ctx, Type{name="u16", kind=.UInt16})
+    new_builtin_type(&ctx, Type{name="u32", kind=.UInt32})
+    new_builtin_type(&ctx, Type{name="u64", kind=.UInt64})
 
-    new_type(&ctx.base_mod, Type{name="f8", kind=.Flt_8}, {});
-    new_type(&ctx.base_mod, Type{name="f16", kind=.Flt16}, {});
-    new_type(&ctx.base_mod, Type{name="f32", kind=.Flt32}, {});
-    new_type(&ctx.base_mod, Type{name="f64", kind=.Flt64}, {});
-    new_type(&ctx.base_mod, Type{name="void", kind=.Void}, {});
-    new_type(&ctx.base_mod, Type{name="any", kind=.Any}, {});
+    new_builtin_type(&ctx, Type{name="f8",  kind=.Flt_8})
+    new_builtin_type(&ctx, Type{name="f16", kind=.Flt16})
+    new_builtin_type(&ctx, Type{name="f32", kind=.Flt32})
+    new_builtin_type(&ctx, Type{name="f64", kind=.Flt64})
+    new_builtin_type(&ctx, Type{name="void", kind=.Void})
+    new_builtin_type(&ctx, Type{name="any",  kind=.Any})
 
-    new_type(&ctx.base_mod, Type{name="bool", kind=.Bool}, {});
-    new_type(&ctx.base_mod, Type{name="byte", kind=.Byte}, {});
-    void_ty, _ := scope_find_type(&ctx.base_mod, "void");
-    new_type(&ctx.base_mod, Type{name="rawptr", kind=.Pointer, ptr=void_ty}, {});
-    new_type(&ctx.base_mod, Type{name="string", kind=.String}, {});
+    new_builtin_type(&ctx, Type{name="bool", kind=.Bool})
+    new_builtin_type(&ctx, Type{name="byte", kind=.Byte})
+    void_ty, _ := scope_find_type(&ctx.base_mod, "void")
+    new_builtin_type(&ctx, Type{name="rawptr", kind=.Pointer, ptr=void_ty})
+    new_builtin_type(&ctx, Type{name="string", kind=.String})
 
     // runtime type table layout. The compiler owns it (build_type_table in
     // lower.odin fills it, the C backend emits it). Keep the field order in
     // sync with the TI_* / TF_* constants in the backend
-    i64_ty, _    := scope_find_type(&ctx.base_mod, "i64");
-    string_ty, _ := scope_find_type(&ctx.base_mod, "string");
+    i64_ty, _    := scope_find_type(&ctx.base_mod, "i64")
+    string_ty, _ := scope_find_type(&ctx.base_mod, "string")
 
     // slice literals would live on this stack frame, so allocate the fields
     tf_fields := make([]Field, 3)
     tf_fields[0] = Field{"name",   string_ty}
     tf_fields[1] = Field{"typeid", i64_ty}
     tf_fields[2] = Field{"offset", i64_ty}
-    new_type(&ctx.base_mod, Type{name="TypeField", kind=.Struct, structure={fields=tf_fields}}, {});
-    type_field_ty, _ := scope_find_type(&ctx.base_mod, "TypeField");
+    new_builtin_type(&ctx, Type{name="TypeField", kind=.Struct, structure={fields=tf_fields}})
+    type_field_ty, _ := scope_find_type(&ctx.base_mod, "TypeField")
 
     ti_fields := make([]Field, 6)
     ti_fields[0] = Field{"name",   string_ty}
@@ -199,7 +224,7 @@ main :: proc() {
     ti_fields[3] = Field{"elem",   i64_ty}
     ti_fields[4] = Field{"count",  i64_ty}
     ti_fields[5] = Field{"fields", slice_from(type_field_ty)}
-    new_type(&ctx.base_mod, Type{name="TypeInfo", kind=.Struct, structure={fields=ti_fields}}, {});
+    new_builtin_type(&ctx, Type{name="TypeInfo", kind=.Struct, structure={fields=ti_fields}})
 
     handle_file("", get_ctx().entry_file);
 

@@ -1,0 +1,223 @@
+
+import "core/core.gala";
+import "core/mem.gala";
+import "core/rl_posix.gala";
+import "core/draw.gala";
+import "core/fmt.gala";
+import "core/strings.gala";
+import "core/map_posix.gala";
+
+SPLINE_MAX_POINTS :: 128 * 16
+SPLINE_SAMPLES    :: 32
+
+// Evaluates a natural cubic spline and draws it.
+fn draw_spline(s: ^State, points: []v2, samples := SPLINE_SAMPLES) {
+    n := len(points)
+    if n < 2 {
+        panic("draw_spline: requires at least 2 control points")
+    }
+   if n > SPLINE_MAX_POINTS {
+       panic(
+               "draw_spline: too many control points (",
+               n,
+               " > ",
+               SPLINE_MAX_POINTS,
+               ")"
+            )
+   }
+
+    // --------------------------------------------------------
+    // 1. Calculate cumulative distances (parameter values)
+    // --------------------------------------------------------
+
+    h:= [128*16]flt{}
+
+    i := 0
+    while i < n-1 {
+        h[i] = Vector2Distance(points[i], points[i+1])
+
+        // Consecutive duplicate points cause division by zero.
+        if h[i] <= 0.0001 {
+            return
+        }
+
+        i += 1
+    }
+
+    // --------------------------------------------------------
+    // 2. Solve for second derivatives using Thomas algorithm
+    // --------------------------------------------------------
+
+    m:=[128*16]v2{}
+    c_prime:=[128*16]flt{}
+    d_prime:=[128*16]v2{}
+
+    // Natural spline boundary conditions:
+    m[0] = {0, 0}
+    m[n-1] = {0, 0}
+
+    // Forward elimination.
+    i = 1
+    while i < n-1 {
+        lower := h[i-1]
+        diag := 2 * (h[i-1] + h[i])
+        upper := h[i]
+
+        slope_prev := Vector2Scale(
+            Vector2Subtract(points[i], points[i-1]),
+            1 / h[i-1]
+        )
+
+        slope_next := Vector2Scale(
+            Vector2Subtract(points[i+1], points[i]),
+            1 / h[i]
+        )
+
+        rhs := Vector2Scale(
+            Vector2Subtract(slope_next, slope_prev),
+            6
+        )
+
+        denom := diag - lower*c_prime[i-1]
+
+        c_prime[i] = upper / denom
+
+        d_prime[i] = Vector2Scale(
+            Vector2Subtract(rhs, Vector2Scale(d_prime[i-1], lower)),
+            1 / denom
+        )
+
+        i += 1
+    }
+
+    // Back substitution.
+    i = n-2
+    while i >= 1 {
+        m[i] = Vector2Subtract(
+            d_prime[i],
+            Vector2Scale(m[i+1], c_prime[i])
+        )
+
+        i -= 1
+    }
+
+    // --------------------------------------------------------
+    // 3. Calculate cubic coefficients and draw each segment
+    // --------------------------------------------------------
+
+    i = 0
+    while i < n-1 {
+        hi := h[i]
+
+        a := points[i]
+
+        b := Vector2Subtract(
+            Vector2Scale(
+                Vector2Subtract(points[i+1], points[i]),
+                1 / hi
+            ),
+            Vector2Scale(
+                Vector2Add(
+                    Vector2Scale(m[i], 2),
+                    m[i+1]
+                ),
+                hi / 6
+            )
+        )
+
+        c := Vector2Scale(m[i], 0.5)
+
+        d := Vector2Scale(
+            Vector2Subtract(m[i+1], m[i]),
+            1 / (6 * hi)
+        )
+
+        // Sample the cubic polynomial.
+        prev := points[i]
+
+        j := 1
+        while j <= samples {
+            u := hi * cast(flt)j / cast(flt)samples
+
+            u2 := u*u
+            u3 := u2*u
+
+            p := Vector2Add(
+                Vector2Add(
+                    a,
+                    Vector2Scale(b, u)
+                ),
+                Vector2Add(
+                    Vector2Scale(c, u2),
+                    Vector2Scale(d, u3)
+                )
+            )
+
+            if j == samples {
+                p = points[i+1]
+            }
+
+            action := line(prev.x, prev.y, p.x, p.y)
+            push_action(s, &action)
+
+            prev = p
+            j += 1
+        }
+
+        i += 1
+    }
+}
+
+fn main(): i32 {
+    e := engine_init(heap_allocator(), "MDA", 800, 800, 60)
+    if e == 0 { return 1 }
+
+    s := e^.state
+
+    _points := [4]v2{
+        { -100, 100 },
+        { -50, -200 },
+        { 200, 350 },
+        { 200, 200 },
+    }
+
+    points := [800]v2{}
+    for v, i in points {
+        points[i] = { cast(flt)i - 400, 200 * sinf(cast(flt)i/100) }
+    }
+
+    _i := 0.0;
+    while engine_running(e) {
+        _i += 0.5
+        engine_begin_frame(e)
+
+        // Axes.
+        a := line(0, 350, 0, -350)
+        push_action(s, &a)
+
+        a = line(-350, 0, 350, 0)
+        push_action(s, &a)
+
+        // Original control points.
+        i := 0
+        while i < len(points) && false {
+            a = point(points[i].x, points[i].y)
+            push_action(s, &a)
+            i += 1
+        }
+
+        // Spline.
+        if cast(int)(_i / 60) % 2 == 0 {
+            draw_spline(s, points[:])
+        } else {
+            draw_spline(s, points[:], 1)
+        }
+
+        // draw_spline(s, points[:], 10)
+
+        engine_end_frame(e)
+    }
+
+    engine_shutdown(e)
+    return 0
+}

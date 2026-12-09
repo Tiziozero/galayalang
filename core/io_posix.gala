@@ -4,7 +4,7 @@
 // io.gala). Everything platform independent lives in io.gala.
 //
 // Needs these libc bindings from cfunctions_posix.gala: fopen, fseek, ftell,
-// fread, fclose, SEEK_SET, SEEK_END, opendir, readdir, closedir.
+// fread, fwrite, fclose, SEEK_SET, SEEK_END, opendir, readdir, closedir.
 // If cfunctions declares FILE / DIR as something other than rawptr, adjust
 // the handle types here.
 
@@ -20,6 +20,11 @@ fn os_file_open(cpath: cstring): rawptr {
     return fopen(cpath, &("rb")[0]);
 }
 
+// Opens for writing, creating the file or truncating it. 0 on failure.
+fn os_file_create(cpath: cstring): rawptr {
+    return fopen(cpath, &("wb")[0]);
+}
+
 fn os_file_size(f: rawptr): i64 {
     fseek(f, 0, SEEK_END);
     size := ftell(f);
@@ -30,6 +35,12 @@ fn os_file_size(f: rawptr): i64 {
 fn os_file_read(f: rawptr, buf: ^byte, n: i64): i64 {
     got := fread(buf, 1, cast(u64)n, f);
     return cast(i64)got;
+}
+
+// Bytes written, may be short.
+fn os_file_write(f: rawptr, buf: ^byte, n: i64): i64 {
+    wrote := fwrite(buf, 1, cast(u64)n, f);
+    return cast(i64)wrote;
 }
 
 fn os_file_close(f: rawptr) {

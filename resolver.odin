@@ -466,12 +466,7 @@ resolve_type_specifier_old :: proc(s: ^Scope, t: TypeSpecifier, allow_generic_de
     }
     case FixedArreySpecifier: {
         id := resolve_type_specifier(s, k.base^)
-        size := k.size
-        if se, has_size_expr := k.size_expr.(ExprId); has_size_expr {
-            i, _ := parse_integer_literal(get(se).(Number).text)
-            size = cast(int)i
-            // size = const_array_size(s, se)
-        }
+        size := resolve_array_size(s, k.size, k.size_expr, type_specifier_span(t))
         return intern_type({kind=.FixedSizeArray,
             fixed_size_array={type=id, size=size}})
     }
@@ -625,12 +620,8 @@ resolve_type_specifier :: proc(s: ^Scope, t: TypeSpecifier, allow_generic_dec :=
     }
     case FixedArreySpecifier: {
         id := resolve_type_specifier(s, k.base^)
-        size := k.size
-        if se, has_size_expr := k.size_expr.(ExprId); has_size_expr {
-            i, _ := parse_integer_literal(get(se).(Number).text)
-            size = cast(int)i
-            // size = const_array_size(s, se)
-        }
+        // plain size from the parser, or a constant expression folded here
+        size := resolve_array_size(s, k.size, k.size_expr, type_specifier_span(t))
         return intern_type({kind=.FixedSizeArray,
             fixed_size_array={type=id, size=size}})
     }
@@ -1314,21 +1305,17 @@ resolve_expr :: proc(s: ^Scope, id: ExprId) {
     case BoolLitFalse, BoolLitTrue: {}
     // copied from old galayalang
     case FixedSizeArray: {
-        // `[MAX_COUNT]byte{}`: fold the constant size into `size`
-        if se, has_size_expr := i.size_expr.(ExprId); has_size_expr {
-            node := get_expr(id).(FixedSizeArray)
-            // node.size = const_array_size(s, se)
+        // `[MAX_COUNT * 4]byte{}`: fold the constant size expression into `size`.
+        // Always runs, so a plain `[0]T{}` from the parser is rejected too.
+        node := get_expr(id).(FixedSizeArray)
+        node.size = resolve_array_size(s, node.size, node.size_expr, get_span(id))
+        node.size_expr = nil
+        if len(node.initialiser) > node.size {
             highlight_lines(get_span(id))
-            i, _ := parse_integer_literal(get(se).(Number).text)
-            node.size = int(i)
-            node.size_expr = nil
-            if len(node.initialiser) > node.size {
-                highlight_lines(get_span(id))
-                gala_panicf("Too many elements in array initialiser: the array holds %d, got %d.",
-                    node.size, len(node.initialiser))
-            }
-            get_expr(id)^ = node
+            gala_panicf("Too many elements in array initialiser: the array holds %d, got %d.",
+                node.size, len(node.initialiser))
         }
+        get_expr(id)^ = node
         get_ctx().expr_types[id] = resolve_type_specifier(s, i.ty, false)
         for el in i.initialiser do resolve_expr(s, el)
     }
@@ -1509,6 +1496,28 @@ fold_int_node :: proc(id: ExprId) -> (v: i64, ok: bool, why: string) {
     }
     return 0, false, "not a constant integer expression"
 }
+
+// The size of `[N]T` / `[N]T{...}`. `size` is what the parser already set (a
+// plain number literal), `size_expr` is set instead when the size was an
+// arbitrary expression (`128*16`, `MAX_SAMPLES * 4`), which is resolved and
+// folded here. The result must be > 0.
+resolve_array_size :: proc(s: ^Scope, size: int, size_expr: Maybe(ExprId), span: Span) -> int {
+    n := size
+    if se, has_size_expr := size_expr.(ExprId); has_size_expr {
+        v, ok, why := fold_const_int(s, se)
+        if !ok {
+            highlight_lines(get_span(se))
+            gala_panicf("Array size must be a constant integer expression: %s.", why)
+        }
+        n = int(v)
+    }
+    if n <= 0 {
+        highlight_lines(span)
+        gala_panicf("Array size must be greater than 0 (got %d).", n)
+    }
+    return n
+}
+
 // Shared by `enum Name {..}` items and anonymous `enum {..}` specifiers.
 // Returns the base type and the folded variants.
 resolve_enum_body :: proc(
@@ -1718,3 +1727,4 @@ resolve_module_ast :: proc(ast: ^AST, path: string) -> ModId {
     alias_active = prev_aliases
     return mid
 }
+

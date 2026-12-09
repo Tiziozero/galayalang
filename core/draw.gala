@@ -6,7 +6,6 @@ import "core/strings.gala";
 
 // Whatever clone_cstring returns / DrawText takes. Adjust if your binding differs.
 alias CStr = ^byte;
-alias flt = f32;
 alias v2 = Vector2;
 alias mat2 = [4]flt;
 alias mat3 = [9]flt;
@@ -70,8 +69,9 @@ struct Poly {
     n: int,
 }
 
+MAX_ACTIONS :: 1024 * 16
 struct State {
-    actions: [1024]Action,
+    actions: [MAX_ACTIONS]Action,
     count: int,
     frame: Allocator,      // per-frame allocator; the engine resets it each frame
     poly: Poly,            // scratch for tessellation at flush time
@@ -496,7 +496,7 @@ fn transformed(al: Allocator, inner: Action, t: PointMap, _data: ..any): Action 
 // Copies *a into the state's queue.
 fn push_action(s: ^State, a: ^Action) {
     if a^.kind == .FuckassNothing { println("Can't push action of fuckass nothing to state. {}", cast(int)a^.kind); panic() }
-    if s^.count >= 1024 { return }   // queue full: drop
+    if s^.count >= MAX_ACTIONS { return }   // queue full: drop
     s^.actions[s^.count] = a^
     s^.count += 1
 }

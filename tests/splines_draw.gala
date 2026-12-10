@@ -1,0 +1,743 @@
+import "core/core.gala";
+import "core/mem.gala";
+import "core/rl_posix.gala";
+import "core/fmt.gala";
+import "core/strings.gala";
+import "core/io.gala";
+import "core/map_posix.gala";
+
+alias v2 = Vector2
+
+SPLINE_MAX_POINTS :: 128 * 16
+SPLINE_SAMPLES    :: 32
+
+fn spline_points(points: []v2, a: Allocator, samples := SPLINE_SAMPLES): []v2 {
+    n := len(points)
+
+    if n < 2 {
+        panic("spline_points: requires at least 2 control points")
+    }
+
+    if n > SPLINE_MAX_POINTS {
+        panic("spline_points: too many control points (", n, " > ", SPLINE_MAX_POINTS, ")")
+    }
+
+    if samples < 1 {
+        panic("spline_points: samples must be at least 1")
+    }
+
+    // One sample set per segment, plus the initial point.
+    result := make_slice::<v2>((n-1)*samples + 1, a)
+
+    if len(result) == 0 {
+        panic("spline_points: allocation failed")
+    }
+
+    // --------------------------------------------------------
+    // 1. Calculate cumulative distances (parameter values)
+    // --------------------------------------------------------
+
+    h := [128*16]flt{}
+
+    i := 0
+    while i < n-1 {
+        h[i] = Vector2Distance(points[i], points[i+1])
+
+        if h[i] <= 0.0001 {
+            panic("spline_points: consecutive control points are too close (index ", i, ")")
+        }
+
+        i += 1
+    }
+
+    // --------------------------------------------------------
+    // 2. Solve for second derivatives using Thomas algorithm
+    // --------------------------------------------------------
+
+    m := [128*16]v2{}
+    c_prime := [128*16]flt{}
+    d_prime := [128*16]v2{}
+
+    m[0] = {0, 0}
+    m[n-1] = {0, 0}
+
+    // Forward elimination.
+    i = 1
+    while i < n-1 {
+        lower := h[i-1]
+        diag := 2 * (h[i-1] + h[i])
+        upper := h[i]
+
+        slope_prev := Vector2Scale(
+            Vector2Subtract(points[i], points[i-1]),
+            1 / h[i-1]
+        )
+
+        slope_next := Vector2Scale(
+            Vector2Subtract(points[i+1], points[i]),
+            1 / h[i]
+        )
+
+        rhs := Vector2Scale(
+            Vector2Subtract(slope_next, slope_prev),
+            6
+        )
+
+        denom := diag - lower*c_prime[i-1]
+
+        c_prime[i] = upper / denom
+
+        d_prime[i] = Vector2Scale(
+            Vector2Subtract(rhs, Vector2Scale(d_prime[i-1], lower)),
+            1 / denom
+        )
+
+        i += 1
+    }
+
+    // Back substitution.
+    i = n-2
+    while i >= 1 {
+        m[i] = Vector2Subtract(
+            d_prime[i],
+            Vector2Scale(m[i+1], c_prime[i])
+        )
+
+        i -= 1
+    }
+
+    // --------------------------------------------------------
+    // 3. Calculate cubic coefficients and interpolate
+    // --------------------------------------------------------
+
+    result[0] = points[0]
+
+    i = 0
+    while i < n-1 {
+        hi := h[i]
+
+        a0 := points[i]
+
+        b := Vector2Subtract(
+            Vector2Scale(
+                Vector2Subtract(points[i+1], points[i]),
+                1 / hi
+            ),
+            Vector2Scale(
+                Vector2Add(
+                    Vector2Scale(m[i], 2),
+                    m[i+1]
+                ),
+                hi / 6
+            )
+        )
+
+        c := Vector2Scale(m[i], 0.5)
+
+        d := Vector2Scale(
+            Vector2Subtract(m[i+1], m[i]),
+            1 / (6 * hi)
+        )
+
+        j := 1
+        while j <= samples {
+            u := hi * cast(flt)j / cast(flt)samples
+
+            u2 := u*u
+            u3 := u2*u
+
+            p := Vector2Add(
+                Vector2Add(
+                    a0,
+                    Vector2Scale(b, u)
+                ),
+                Vector2Add(
+                    Vector2Scale(c, u2),
+                    Vector2Scale(d, u3)
+                )
+            )
+
+            if j == samples {
+                p = points[i+1]
+            }
+
+            result[i*samples + j] = p
+
+            j += 1
+        }
+
+        i += 1
+    }
+
+    return result
+}
+
+// ============================================================
+// Strokes
+// ============================================================
+//
+// A stroke is what the user draws with one press-drag-release.
+//   pts   : the control points, in IMAGE space (so they stay glued to the
+//           image when panning/zooming). While drawing, len(pts) is the
+//           capacity and `count` is how many are used. After the stroke
+//           is finished, pts is shrunk so len(pts) == count.
+//   curve : the spline through pts, computed once when the stroke is
+//           finished. Empty while the stroke is still being drawn.
+// Everything lives on the heap allocator so it can grow and be freed
+// individually (the arena can't give memory back).
+
+MAX_STROKES       :: 1024
+MIN_POINT_DIST_PX :: 6.0   // min distance between control points, in screen pixels
+LINE_THICKNESS    :: 2.0   // screen pixels
+POINT_RADIUS      :: 3.0
+
+STROKES_FILE      :: "strokes.csv"
+
+// Line assist.
+//   Stabiliser: while drawing, the brush trails the mouse on a "rope".
+//               Higher = heavier rope = smoother (but laggier) lines.
+//   Relax:      when the stroke ends, the control points are averaged
+//               with their neighbours this many passes (strength * 10).
+ASSIST_DEFAULT :: 0.7
+ASSIST_STEP    :: 0.05
+ASSIST_MAX     :: 0.95
+
+struct Stroke {
+    pts: []v2,
+    count: i64,
+    curve: []v2,
+}
+
+fn stroke_empty(): Stroke {
+    return Stroke{
+        make_slice::<v2>(0, heap_allocator()),
+        0,
+        make_slice::<v2>(0, heap_allocator())
+    }
+}
+
+// Frees both slices and resets the stroke to empty.
+fn stroke_free(s: ^Stroke) {
+    h := heap_allocator()
+    del_slice(s^.pts, h)
+    del_slice(s^.curve, h)
+    s^ = stroke_empty()
+}
+
+// Appends a control point, growing the buffer if needed.
+// Returns false if the stroke is full (or allocation failed).
+fn stroke_push(s: ^Stroke, p: v2): bool {
+    if s^.count >= SPLINE_MAX_POINTS {
+        return false
+    }
+
+    h := heap_allocator()
+
+    if s^.count >= len(s^.pts) {
+        new_cap := len(s^.pts) * 2
+        if new_cap < 16 {
+            new_cap = 16
+        }
+        if new_cap > SPLINE_MAX_POINTS {
+            new_cap = SPLINE_MAX_POINTS
+        }
+
+        bigger := make_slice::<v2>(new_cap, h)
+        if len(bigger) == 0 {
+            return false
+        }
+
+        old := s^.pts
+        i := 0
+        while i < s^.count {
+            bigger[i] = old[i]
+            i += 1
+        }
+
+        del_slice(old, h)
+        s^.pts = bigger
+    }
+
+    pts := s^.pts
+    pts[s^.count] = p
+    s^.count += 1
+    return true
+}
+
+// Is `p` far enough (in screen pixels) from the last point to be worth adding?
+fn stroke_wants_point(s: ^Stroke, p: v2, scale: flt): bool {
+    if s^.count == 0 {
+        return true
+    }
+    pts := s^.pts
+    last := pts[s^.count - 1]
+    return Vector2Distance(last, p) * scale >= MIN_POINT_DIST_PX
+}
+
+// Like stroke_push, but silently skips a point that is (almost) on top of
+// the previous one, so a hand-edited CSV can't trip the spline's
+// "points too close" panic. Returns false only on a real push failure.
+fn stroke_push_distinct(s: ^Stroke, p: v2): bool {
+    if s^.count > 0 {
+        pts := s^.pts
+        last := pts[s^.count - 1]
+        if Vector2Distance(last, p) <= 0.001 {
+            return true
+        }
+    }
+    return stroke_push(s, p)
+}
+
+// Relaxes the points: each interior point is replaced by a 1-2-1 weighted
+// average of itself and its neighbours. Endpoints stay fixed. Done in place
+// (no allocation) by remembering the original value of the previous point.
+// Repeated passes smooth more, and shrink corners a little.
+fn points_relax(pts: []v2, n: i64, passes: i64) {
+    if n < 3 {
+        return
+    }
+
+    pass := 0
+    while pass < passes {
+        prev := pts[0]
+
+        i := 1
+        while i < n-1 {
+            cur := pts[i]
+
+            pts[i] = Vector2Add(
+                Vector2Add(
+                    Vector2Scale(prev, 0.25),
+                    Vector2Scale(cur, 0.5)
+                ),
+                Vector2Scale(pts[i+1], 0.25)
+            )
+
+            prev = cur
+            i += 1
+        }
+
+        pass += 1
+    }
+}
+
+// Ends the stroke: shrinks pts to fit, relaxes them, and builds the spline.
+// `relax_passes` of 0 keeps the points exactly as drawn.
+// Returns true if the stroke was kept. Strokes with fewer than 2 points
+// are discarded (and the stroke is reset to empty, ready for reuse).
+fn stroke_finish(s: ^Stroke, relax_passes: i64): bool {
+    if s^.count < 2 {
+        stroke_free(s)
+        return false
+    }
+
+    h := heap_allocator()
+
+    exact := make_slice::<v2>(s^.count, h)
+    if len(exact) == 0 {
+        stroke_free(s)
+        return false
+    }
+
+    old := s^.pts
+    i := 0
+    while i < s^.count {
+        exact[i] = old[i]
+        i += 1
+    }
+
+    del_slice(old, h)
+
+    points_relax(exact, s^.count, relax_passes)
+
+    s^.pts = exact
+    s^.curve = spline_points(exact, h)
+    return true
+}
+
+// ============================================================
+// Saving and loading (CSV)
+// ============================================================
+//
+// One row per control point, in image space:
+//
+//   stroke,x,y
+//   0,102.500000,88.250000
+//   0,110.000000,91.000000
+//   1,300.000000,40.000000
+//   ...
+//
+// Rows with the same stroke number belong to the same stroke, in order.
+// Only the control points are stored; the spline is rebuilt on load.
+
+fn strokes_save(path: string, strokes: []Stroke, count: i64): bool {
+    h := heap_allocator()
+    sb := sb_make(h)
+
+    sb_append(&sb, "stroke,x,y\n")
+
+    k := 0
+    while k < count {
+        s := &strokes[k]
+        pts := s^.pts
+
+        i := 0
+        while i < s^.count {
+            p := pts[i]
+
+            sb_append_i64(&sb, k)
+            sb_append_byte(&sb, 44)                  // ,
+            sb_append_f64(&sb, cast(f64)p.x)
+            sb_append_byte(&sb, 44)                  // ,
+            sb_append_f64(&sb, cast(f64)p.y)
+            sb_append_byte(&sb, 10)                  // newline
+
+            i += 1
+        }
+
+        k += 1
+    }
+
+    ok := write_file(path, sb_bytes(&sb), h)
+    sb_free(&sb)
+    return ok
+}
+
+// Replaces the current strokes with the ones in the file.
+// `old_count` is how many finished strokes exist now (they are freed, but
+// only once the file has been read successfully).
+// Returns the new stroke count, or -1 if the file couldn't be read
+// (in which case nothing was touched).
+fn strokes_load(path: string, strokes: []Stroke, old_count: i64): i64 {
+    h := heap_allocator()
+
+    data := open_file(path, h)
+    if len(data) == 0 {
+        return -1
+    }
+
+    // The file is readable: throw away what we have.
+    k := 0
+    while k < old_count {
+        stroke_free(&strokes[k])
+        k += 1
+    }
+
+    lines := str_split(transmute(string)data, "\n", h)
+
+    count := 0
+    cur_id: i64 = -1
+
+    // Line 0 is the header.
+    li := 1
+    while li < len(lines) {
+        line := str_trim(lines[li])
+        li += 1
+
+        if len(line) > 0 {
+            fields := str_split(line, ",", h)
+
+            if len(fields) == 3 {
+                id: i64 = 0
+                x: f64 = 0.0
+                y: f64 = 0.0
+
+                if parse_i64(str_trim(fields[0]), &id)
+                    && parse_f64(str_trim(fields[1]), &x)
+                    && parse_f64(str_trim(fields[2]), &y) {
+
+                    // New stroke number: close the one we were building.
+                    if id != cur_id {
+                        if cur_id >= 0 && count < MAX_STROKES {
+                            if stroke_finish(&strokes[count], 0) {
+                                count += 1
+                            }
+                        }
+                        cur_id = id
+                    }
+
+                    if count < MAX_STROKES {
+                        stroke_push_distinct(&strokes[count], Vector2{cast(flt)x, cast(flt)y})
+                    }
+                }
+            }
+
+            del_slice(fields, h)
+        }
+    }
+
+    // Close the last stroke.
+    if cur_id >= 0 && count < MAX_STROKES {
+        if stroke_finish(&strokes[count], 0) {
+            count += 1
+        }
+    }
+
+    del_slice(lines, h)
+    free_bytes(data, h)
+    return count
+}
+
+// ============================================================
+// Coordinate helpers
+// ============================================================
+
+fn to_screen(p: v2, position: v2, scale: flt): v2 {
+    return Vector2Add(position, Vector2Scale(p, scale))
+}
+
+fn to_image(p: v2, position: v2, scale: flt): v2 {
+    return Vector2Scale(Vector2Subtract(p, position), 1 / scale)
+}
+
+// Draws a list of points as connected segments.
+fn draw_polyline(pts: []v2, count: i64, position: v2, scale: flt, color: Color) {
+    i := 0
+    while i < count - 1 {
+        DrawLineEx(
+            to_screen(pts[i], position, scale),
+            to_screen(pts[i+1], position, scale),
+            LINE_THICKNESS,
+            color
+        )
+        i += 1
+    }
+}
+
+fn draw_points(pts: []v2, count: i64, position: v2, scale: flt, color: Color) {
+    i := 0
+    while i < count {
+        DrawCircleV(to_screen(pts[i], position, scale), POINT_RADIUS, color)
+        i += 1
+    }
+}
+
+SCREEN :: 1024
+fn main(): i32 {
+    arena := arena_make(1*MB, heap_allocator())
+    a := arena_allocator(&arena)
+
+    InitWindow(SCREEN, SCREEN, clone_cstring("Hello, World!", a))
+
+    img := LoadImage(clone_cstring("img.png", a))
+    // img := LoadImage(clone_cstring("../image.png", a))
+
+    if img.data == 0 {
+        panic("Failed to load img.png")
+    }
+
+    txt := LoadTextureFromImage(img)
+
+    if txt.id == 0 {
+        panic("Failed to load img.png")
+    }
+
+    // Image position and zoom.
+    position := Vector2{0, 0}
+    scale := SCREEN / cast(flt)img.height
+
+    // Drawn strokes. strokes[0 .. stroke_count) are finished;
+    // strokes[stroke_count] is the one being drawn while `drawing` is true.
+    strokes := make_slice::<Stroke>(MAX_STROKES, heap_allocator())
+    stroke_count := 0
+    drawing := false
+    show_points := false
+
+    // Line assist state.
+    assist_on := true
+    assist := ASSIST_DEFAULT
+    lazy := Vector2{0, 0}     // the brush position, in image space
+
+    SetTargetFPS(60)
+
+    while !WindowShouldClose() {
+        // Pan with middle mouse button.
+        if IsMouseButtonDown(MOUSE_BUTTON_MIDDLE) {
+            delta := GetMouseDelta()
+            position = Vector2Add(position, delta)
+        }
+
+        // Zoom towards the mouse cursor.
+        wheel := GetMouseWheelMove()
+
+        if wheel != 0 {
+            mouse := GetMousePosition()
+
+            old_scale := scale
+            scale *= 1 + wheel * 0.1
+
+            // Clamp zoom.
+            if scale < 0.05 {
+                scale = 0.05
+            }
+
+            if scale > 20 {
+                scale = 20
+            }
+
+            ratio := scale / old_scale
+
+            // Keep the point under the cursor stationary.
+            position = Vector2Subtract(
+                mouse,
+                Vector2Scale(
+                    Vector2Subtract(mouse, position),
+                    ratio
+                )
+            )
+        }
+
+        // A: toggle line assist. [ and ]: weaker / stronger assist.
+        if IsKeyPressed(KEY_A) {
+            assist_on = !assist_on
+        }
+
+        if IsKeyPressed(KEY_LEFT) {
+            assist -= ASSIST_STEP
+            if assist < 0 {
+                assist = 0
+            }
+        }
+
+        if IsKeyPressed(KEY_RIGHT) {
+            assist += ASSIST_STEP
+            if assist > ASSIST_MAX {
+                assist = ASSIST_MAX
+            }
+        }
+
+        // How many relax passes to run when a stroke ends.
+        passes := 0
+        if assist_on {
+            passes = cast(i64)(assist * 10.0 + 0.5)
+        }
+
+        // Draw with the left mouse button.
+        if IsMouseButtonDown(MOUSE_BUTTON_LEFT) {
+            raw := to_image(GetMousePosition(), position, scale)
+
+            if !drawing {
+                if stroke_count < MAX_STROKES {
+                    drawing = true
+                    lazy = raw
+                    cur := &strokes[stroke_count]
+                    stroke_push(cur, lazy)
+                }
+            } else {
+                // The brush is pulled towards the mouse a fraction of the
+                // way each frame. assist = 0 follows the mouse exactly.
+                if assist_on {
+                    pull := Vector2Scale(Vector2Subtract(raw, lazy), 1 - cast(flt)assist)
+                    lazy = Vector2Add(lazy, pull)
+                } else {
+                    lazy = raw
+                }
+
+                cur := &strokes[stroke_count]
+                if stroke_wants_point(cur, lazy, scale) {
+                    if !stroke_push(cur, lazy) {
+                        // Stroke is full: end it here.
+                        if stroke_finish(cur, passes) {
+                            stroke_count += 1
+                        }
+                        drawing = false
+                    }
+                }
+            }
+        } else if drawing {
+            cur := &strokes[stroke_count]
+            if stroke_finish(cur, passes) {
+                stroke_count += 1
+            }
+            drawing = false
+        }
+
+        // Z: undo last stroke. P: toggle control points.
+        if IsKeyPressed(KEY_Z) && !drawing && stroke_count > 0 {
+            stroke_count -= 1
+            stroke_free(&strokes[stroke_count])
+        }
+
+        if IsKeyPressed(KEY_P) {
+            show_points = !show_points
+        }
+
+        // S: save strokes to CSV. L: load them back (replaces current ones).
+        if IsKeyPressed(KEY_S) && !drawing {
+            if strokes_save(STROKES_FILE, strokes, stroke_count) {
+                println("saved", stroke_count, "strokes to", STROKES_FILE)
+            } else {
+                println("save failed:", STROKES_FILE)
+            }
+        }
+
+        if IsKeyPressed(KEY_L) && !drawing {
+            loaded := strokes_load(STROKES_FILE, strokes, stroke_count)
+            if loaded < 0 {
+                println("load failed (missing or empty file):", STROKES_FILE)
+            } else {
+                stroke_count = loaded
+                println("loaded", stroke_count, "strokes from", STROKES_FILE)
+            }
+        }
+
+        BeginDrawing()
+        ClearBackground({0, 0, 0, 255})
+
+        DrawTextureEx(
+            txt,
+            position,
+            0,
+            scale,
+            {255, 255, 255, 255}
+        )
+
+        // Finished strokes: the smooth spline.
+        k := 0
+        while k < stroke_count {
+            s := &strokes[k]
+            draw_polyline(s^.curve, len(s^.curve), position, scale, {255, 60, 60, 255})
+
+            if show_points {
+                draw_points(s^.pts, s^.count, position, scale, {255, 255, 0, 255})
+            }
+
+            k += 1
+        }
+
+        // Stroke in progress: raw polyline preview.
+        if drawing {
+            s := &strokes[stroke_count]
+            draw_polyline(s^.pts, s^.count, position, scale, {255, 160, 160, 255})
+            draw_points(s^.pts, s^.count, position, scale, {255, 255, 0, 255})
+
+            // The "rope" from the brush to the mouse.
+            if assist_on {
+                DrawLineEx(
+                    to_screen(lazy, position, scale),
+                    GetMousePosition(),
+                    1.0,
+                    {120, 200, 255, 255}
+                )
+            }
+        }
+
+        DrawFPS(10, 10)
+        EndDrawing()
+    }
+
+    // Free every stroke (including one still being drawn).
+    k := 0
+    while k < MAX_STROKES {
+        stroke_free(&strokes[k])
+        k += 1
+    }
+    del_slice(strokes, heap_allocator())
+
+    UnloadTexture(txt)
+    UnloadImage(img)
+    CloseWindow()
+
+    arena_destroy(&arena)
+    return 0
+}

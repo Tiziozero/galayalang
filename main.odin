@@ -112,23 +112,276 @@ handle_file :: proc(from, file_name: string) -> string {
 
 print_usage :: proc() {
     gala_infof("Gala Version {}", VERSION)
-    gala_infof("usage: galac <file.gala> [-c] [-S -emit-llvm | -emit-llvm] [-o <name>] [--dev|--release] [--abi sysv|win64] [-l <library>]...")
+    gala_infof("usage: galac <file.gala> [options]")
+    gala_infof("")
+    gala_infof("output kind (pick at most one):")
+    gala_infof("  (default)            compile and link an executable")
+    gala_infof("  -c                   compile to an object file, do not link")
+    gala_infof("  -S                   emit assembly")
+    gala_infof("  -emit-llvm           with -c (or alone): LLVM bitcode (.bc); with -S: LLVM IR (.ll)")
+    gala_infof("  -emit-c              stop after generating the C file")
+    gala_infof("  -shared              link a shared library (.so / .dylib / .dll)")
+    gala_infof("  -static              create a static library (.a / .lib)")
+    gala_infof("")
+    gala_infof("general:")
+    gala_infof("  -o:<path>            output path (default derived from the input file name)")
+    gala_infof("  -release             optimise (-O2, no debug info unless -g)")
+    gala_infof("  -O0 -O1 -O2 -O3 -Os  explicit optimisation level, overrides the default")
+    gala_infof("  -g                   emit debug info (always on in dev builds)")
+    gala_infof("  -fPIC                position independent code for -c (always on for -shared/-static)")
+    gala_infof("  -target:<triple>     cross compile, passed to the C compiler")
+    gala_infof("  -abi:sysv|win64      calling convention ABI")
+    gala_infof("  -cc:<compiler>       C compiler to use (default: clang)")
+    gala_infof("")
+    gala_infof("linking:")
+    gala_infof("  -l:<library>         link a library (a bare name becomes -l<name>; anything with a '.' or '/' is passed as is)")
+    gala_infof("  -L:<dir>             add a library search directory")
+    gala_infof("  -Xcc:<arg>           pass an extra argument to the C compiler (repeatable)")
+    gala_infof("  -Xlinker:<arg>       pass an extra argument to the linker (repeatable)")
+    gala_infof("")
+    gala_infof("misc:")
+    gala_infof("  -keep-c              keep the generated C file")
+    gala_infof("  -v                   print the commands that are run")
+    gala_infof("  -debug               compiler debug output")
+    gala_infof("  -version             print the version and exit")
+    gala_infof("  -help                print the generated flag help and exit")
 }
 
 
 CliOptions :: struct {
-    file:    string `args:"pos=0,required"`,
-    program_name: string `args:"name=o"`,
-    debug:   bool   `args:"name=debug"`,
-    libs:    [dynamic]string `args:"name=l"`,
+    file:         string `args:"pos=0" usage:"Input .gala file."`,
+
+    // output kind
+    compile_only: bool   `args:"name=c" usage:"Compile to an object file, do not link."`,
+    asm_out:      bool   `args:"name=S" usage:"Emit assembly."`,
+    emit_llvm:    bool   `args:"name=emit-llvm" usage:"Emit LLVM bitcode (with -c) or IR (with -S)."`,
+    emit_c:       bool   `args:"name=emit-c" usage:"Stop after generating the C file."`,
+    shared:       bool   `args:"name=shared" usage:"Link a shared library."`,
+    static_lib:   bool   `args:"name=static" usage:"Create a static library."`,
+
+    // general
+    output:       string `args:"name=o" usage:"Output path."`,
+    release:      bool   `args:"name=release" usage:"Optimised build."`,
+    opt_0:        bool   `args:"name=O0" usage:"No optimisation."`,
+    opt_1:        bool   `args:"name=O1" usage:"Optimisation level 1."`,
+    opt_2:        bool   `args:"name=O2" usage:"Optimisation level 2."`,
+    opt_3:        bool   `args:"name=O3" usage:"Optimisation level 3."`,
+    opt_s:        bool   `args:"name=Os" usage:"Optimise for size."`,
+    debug_info:   bool   `args:"name=g" usage:"Emit debug info."`,
+    pic:          bool   `args:"name=fPIC" usage:"Position independent code."`,
+    target:       string `args:"name=target" usage:"Target triple."`,
+    abi:          string `args:"name=abi" usage:"sysv or win64."`,
+    cc:           string `args:"name=cc" usage:"C compiler to use."`,
+
+    // linking
+    libs:         [dynamic]string `args:"name=l" usage:"Library to link."`,
+    lib_dirs:     [dynamic]string `args:"name=L" usage:"Library search directory."`,
+    cc_args:      [dynamic]string `args:"name=Xcc" usage:"Extra C compiler argument."`,
+    linker_args:  [dynamic]string `args:"name=Xlinker" usage:"Extra linker argument."`,
+
+    // misc
+    keep_c:       bool   `args:"name=keep-c" usage:"Keep the generated C file."`,
+    verbose:      bool   `args:"name=v" usage:"Print the commands that are run."`,
+    debug:        bool   `args:"name=debug" usage:"Compiler debug output."`,
+    version:      bool   `args:"name=version" usage:"Print the version."`,
 }
-cli_options :: proc() ->CliOptions {
+
+cli_options :: proc() -> CliOptions {
     opts: CliOptions
     debugln(os.args)
+    // Odin style: `-o:name`, `-l:m -l:SDL2`, `-emit-llvm`. `-help` is
+    // handled by core:flags itself (the name is reserved).
     flags.parse_or_exit(&opts, os.args[:])
     debugln(opts)
     return opts
 }
+
+// ---------------------------------------------------------------------
+// Output kinds / paths
+// ---------------------------------------------------------------------
+
+Output_Kind :: enum {
+    Executable,
+    Object,
+    Assembly,
+    LLVM_IR,
+    LLVM_BC,
+    C_Source,
+    Shared,
+    Static,
+}
+
+Target_OS :: enum { Linux, Darwin, Windows }
+
+host_target_os :: proc() -> Target_OS {
+    when ODIN_OS == .Windows {
+        return .Windows
+    } else when ODIN_OS == .Darwin {
+        return .Darwin
+    } else {
+        return .Linux
+    }
+}
+
+// Best effort guess of the OS a target triple is for. Empty = host.
+target_os_of :: proc(triple: string) -> Target_OS {
+    if triple == "" do return host_target_os()
+    if strings.contains(triple, "windows") || strings.contains(triple, "mingw") || strings.contains(triple, "msvc") {
+        return .Windows
+    }
+    if strings.contains(triple, "apple") || strings.contains(triple, "darwin") || strings.contains(triple, "macos") {
+        return .Darwin
+    }
+    return .Linux
+}
+
+pick_output_kind :: proc(o: CliOptions) -> Output_Kind {
+    modes := 0
+    if o.compile_only do modes += 1
+    if o.asm_out      do modes += 1
+    if o.emit_c       do modes += 1
+    if o.shared       do modes += 1
+    if o.static_lib   do modes += 1
+    if modes > 1 {
+        gala_panic("Only one of -c, -S, -emit-c, -shared and -static can be used at a time.")
+    }
+    if o.emit_llvm && (o.emit_c || o.shared || o.static_lib) {
+        gala_panic("-emit-llvm can only be combined with -c or -S.")
+    }
+
+    switch {
+    case o.emit_c:       return .C_Source
+    case o.shared:       return .Shared
+    case o.static_lib:   return .Static
+    case o.asm_out:      return .LLVM_IR if o.emit_llvm else .Assembly
+    case o.compile_only: return .LLVM_BC if o.emit_llvm else .Object
+    case o.emit_llvm:    return .LLVM_BC
+    }
+    return .Executable
+}
+
+strip_ext :: proc(path: string) -> string {
+    return path[:len(path) - len(filepath.ext(path))]
+}
+
+// `libfoo.so` for base "foo" / "dir/foo"
+lib_file_name :: proc(base, ext: string, with_prefix: bool) -> string {
+    dir  := filepath.dir(base)
+    name := filepath.base(base)
+    if with_prefix do name = strings.concatenate({"lib", name})
+    name = strings.concatenate({name, ext})
+    if dir == "." || dir == "" do return name
+    joined, _ := filepath.join({dir, name})
+    return joined
+}
+
+default_output_path :: proc(base: string, kind: Output_Kind, tos: Target_OS) -> string {
+    win := tos == .Windows
+    switch kind {
+    case .Executable:
+        return strings.concatenate({base, ".exe"}) if win else base
+    case .Object:
+        return strings.concatenate({base, ".obj" if win else ".o"})
+    case .Assembly:
+        return strings.concatenate({base, ".s"})
+    case .LLVM_IR:
+        return strings.concatenate({base, ".ll"})
+    case .LLVM_BC:
+        return strings.concatenate({base, ".bc"})
+    case .C_Source:
+        return strings.concatenate({base, ".c"})
+    case .Shared:
+        switch tos {
+        case .Windows: return lib_file_name(base, ".dll",   false)
+        case .Darwin:  return lib_file_name(base, ".dylib", true)
+        case .Linux:   return lib_file_name(base, ".so",    true)
+        }
+    case .Static:
+        if win do return lib_file_name(base, ".lib", false)
+        return lib_file_name(base, ".a", true)
+    }
+    return base
+}
+
+// ---------------------------------------------------------------------
+// C compiler driver
+// ---------------------------------------------------------------------
+
+opt_flag :: proc(o: CliOptions) -> string {
+    switch {
+    case o.opt_0: return "-O0"
+    case o.opt_1: return "-O1"
+    case o.opt_2: return "-O2"
+    case o.opt_3: return "-O3"
+    case o.opt_s: return "-Os"
+    }
+    return "-O2" if o.release else "-O0"
+}
+
+// target, optimisation, debug info and user supplied -Xcc args
+append_common_flags :: proc(cmd: ^[dynamic]string, o: CliOptions) {
+    if o.target != "" {
+        append(cmd, "-target", o.target)
+    }
+    append(cmd, opt_flag(o))
+    if o.debug_info || !o.release {
+        append(cmd, "-g")
+    }
+    for a in o.cc_args {
+        append(cmd, a)
+    }
+}
+
+// `-l foo` -> `-lfoo`; paths / flags are passed through untouched
+lib_arg :: proc(lib: string) -> string {
+    if strings.has_prefix(lib, "-") do return lib
+    if strings.contains_any(lib, "/\\.") do return lib
+    return strings.concatenate({"-l", lib})
+}
+
+append_link_inputs :: proc(cmd: ^[dynamic]string, o: CliOptions) {
+    for d in o.lib_dirs {
+        append(cmd, strings.concatenate({"-L", d}))
+    }
+    append(cmd, "-lm")
+    for lib in o.libs {
+        append(cmd, lib_arg(lib))
+    }
+    for a in o.linker_args {
+        append(cmd, "-Xlinker", a)
+    }
+}
+
+run_cmd :: proc(cmd: []string, verbose: bool) {
+    if verbose {
+        fmt.println(strings.join(cmd, " ", context.allocator))
+    }
+    ps, stdout, stderr, err := os.process_exec({command = cmd}, context.allocator)
+    if ps.exit_code != 0 || err != nil {
+        fmt.println(cmd)
+        fmt.println(string(stdout))
+        fmt.println(string(stderr))
+        fmt.println(err)
+        gala_panic("Command failed:", cmd[0])
+    }
+    if verbose && len(stderr) > 0 {
+        // warnings from the C compiler
+        fmt.println(string(stderr))
+    }
+}
+
+// Object files don't link anything, so remember which libraries the final
+// link will need. Written next to the object as `<obj>.links`.
+write_links_file :: proc(out_path: string, o: CliOptions) {
+    sb := strings.builder_make(context.allocator)
+    for lib in o.libs {
+        strings.write_string(&sb, lib_arg(lib))
+        strings.write_string(&sb, "\n")
+    }
+    path := strings.concatenate({out_path, ".links"})
+    _ = os.write_entire_file(path, transmute([]byte)strings.to_string(sb))
+}
+
 BUILTIN_FILE :: "<builtin>"
 
 // Synthetic source for the builtin types. Each type gets a line
@@ -162,15 +415,39 @@ main :: proc() {
     ctx.debug = false;
     ctx.backend = .C
     opts := cli_options()
+
+    if opts.version {
+        gala_infof("Gala Version {}", VERSION)
+        return
+    }
     if opts.file == "" {
         print_usage()
         gala_panic("Need input file")
     }
-    if opts.program_name != "" {
-        ctx.program_name = opts.program_name
+    if opts.abi != "" && opts.abi != "sysv" && opts.abi != "win64" {
+        gala_panic("Unknown ABI (expected sysv or win64):", opts.abi)
+    }
+    // TODO: hand opts.abi to the backend (lowering / emit_c)
+
+    kind := pick_output_kind(opts)
+    tos  := target_os_of(opts.target)
+
+    // base name: the -o path without its extension, otherwise the input
+    // file's name. The generated C file is `<base>.c`
+    if opts.output != "" {
+        ctx.program_name = strip_ext(opts.output)
     } else {
+        ctx.program_name = filepath.stem(opts.file)
+    }
+    if ctx.program_name == "" {
         ctx.program_name = "main"
     }
+
+    out_path := opts.output
+    if out_path == "" {
+        out_path = default_output_path(ctx.program_name, kind, tos)
+    }
+
     get_ctx().entry_file = resolve_import_path("", opts.file);
     if opts.debug do ctx.debug = true;
 
@@ -241,26 +518,80 @@ main :: proc() {
     }
 
     program_ir := lower_program(&ctx, units[:])
-    cfile := fmt.aprintf("%s.c", ctx.program_name)
+
+    // -emit-c writes the C file straight to the output path, everything
+    // else goes through an intermediate `<base>.c`
+    cfile := out_path if kind == .C_Source else fmt.aprintf("%s.c", ctx.program_name)
     emit_c(program_ir, cfile)
     // if get_ctx().debug do dump_program(program_ir)
 
-    cmd := make([dynamic]string)
-    append(&cmd, "clang", "-o", ctx.program_name, cfile, "-lm")
-    for lib in opts.libs {
-        append(&cmd, lib)
+    cc := "clang"
+    if opts.cc != "" do cc = opts.cc
+
+    switch kind {
+    case .C_Source:
+        // nothing left to do
+
+    case .Executable, .Shared:
+        cmd := make([dynamic]string)
+        append(&cmd, cc)
+        append_common_flags(&cmd, opts)
+        if kind == .Shared {
+            append(&cmd, "-dynamiclib" if tos == .Darwin else "-shared")
+            if tos != .Windows do append(&cmd, "-fPIC")
+        }
+        append(&cmd, "-o", out_path, cfile)
+        append_link_inputs(&cmd, opts)
+        run_cmd(cmd[:], opts.verbose)
+
+    case .Object, .Assembly, .LLVM_IR, .LLVM_BC:
+        cmd := make([dynamic]string)
+        append(&cmd, cc)
+        append_common_flags(&cmd, opts)
+        switch kind {
+        case .Object:
+            append(&cmd, "-c")
+            if opts.pic && tos != .Windows do append(&cmd, "-fPIC")
+        case .Assembly:
+            append(&cmd, "-S")
+        case .LLVM_IR:
+            append(&cmd, "-S", "-emit-llvm")
+        case .LLVM_BC:
+            append(&cmd, "-c", "-emit-llvm")
+        case .Executable, .C_Source, .Shared, .Static:
+        }
+        append(&cmd, "-o", out_path, cfile)
+        run_cmd(cmd[:], opts.verbose)
+
+        if kind == .Object do write_links_file(out_path, opts)
+
+    case .Static:
+        obj_file := strings.concatenate({ctx.program_name, ".obj" if tos == .Windows else ".o"})
+
+        cmd := make([dynamic]string)
+        append(&cmd, cc)
+        append_common_flags(&cmd, opts)
+        append(&cmd, "-c")
+        if tos != .Windows do append(&cmd, "-fPIC")
+        append(&cmd, "-o", obj_file, cfile)
+        run_cmd(cmd[:], opts.verbose)
+
+        ar := make([dynamic]string)
+        append(&ar, "llvm-ar" if tos == .Windows else "ar")
+        append(&ar, "rcs", out_path, obj_file)
+        run_cmd(ar[:], opts.verbose)
+
+        _ = os.remove(obj_file)
+        write_links_file(out_path, opts)
     }
 
-    ps, stdout, stderr, err := os.process_exec({command=cmd[:]}, context.allocator)
-    // ps, stdout, stderr, err := os.process_exec({command=[]string{"clang", "-o", ctx.program_name, cfile }}, context.allocator)
-    if ps.exit_code != 0 || err != nil {
-        fmt.println(cmd[:])
-        fmt.println(stdout)
-        fmt.println(string(stderr))
-        fmt.println(err)
-        gala_panicf("Failed to compile file \"{}\".", cfile)
+    // the C file is only an intermediate unless asked for. (If a command
+    // above fails we panic before this point, so it stays around to debug.)
+    if kind != .C_Source && !opts.keep_c {
+        _ = os.remove(cfile)
     }
 
     if get_ctx().debug do print_loc()
     debugln("Finished compiling");
 }
+

@@ -38,11 +38,12 @@
 
 alias int = i64;
 alias cint = i32;
-alias flt= f32;
 alias float = f64;
 alias cfloat = f32;
 alias usize = u64;
+
 alias cstring = ^byte;      // NUL-terminated, for C
+alias flt = f32;
 
 NULL            ::          0;
 MAX_I64         ::          9223372036854775807;

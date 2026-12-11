@@ -905,9 +905,19 @@ fn tprint(a: Allocator, data: ..any): string {
     print_into(&b, data, false);
     return builder_to_string(&b, a);
 }
+fn tprint_fmt(a: Allocator, data: []any): string {
+    b := builder_make();
+    print_into(&b, data, false);
+    return builder_to_string(&b, a);
+}
 
 // Same as tprint (the name aprint was used in mem.gala before).
 fn aprint(a: Allocator, data: ..any): string {
+    b := builder_make();
+    print_into(&b, data, false);
+    return builder_to_string(&b, a);
+}
+fn aprint_fmt(a: Allocator, data: []any): string {
     b := builder_make();
     print_into(&b, data, false);
     return builder_to_string(&b, a);

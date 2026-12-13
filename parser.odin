@@ -1,5 +1,7 @@
 package main
 
+import "core:path/filepath"
+
 import "core:strings"
 
 Parser :: struct {
@@ -1376,15 +1378,16 @@ parse_import :: proc(p: ^Parser) -> ItemId {
 // cond := or ; or := and ("||" and)* ; and := not ("&&" not)*
 // not  := "!" not | "(" cond ")" | WINDOWS | POSIX
 //
-// Note: this reads the *host* OS, not the --abi target.
+// ASTRA 6.2 FIX: evaluate conditions against the compilation target.
 
 comptime_name :: proc(t: Token) -> bool {
     switch t.text {
-    case "WINDOWS": return ODIN_OS == .Windows
-    case "POSIX":   return ODIN_OS != .Windows
+    case "WINDOWS": return compilation_target_os == .Windows
+    case "POSIX":   return compilation_target_os != .Windows
+    case "LINUX":   return compilation_target_os == .Linux
     }
     highlight_lines(cur_file(), t.span)
-    gala_panic("Unknown compile-time condition:", t.text, "(expected WINDOWS or POSIX)")
+    gala_panic("Unknown compile-time condition:", t.text, "(expected WINDOWS, LINUX or POSIX)")
 }
 
 parse_comptime_not :: proc(p: ^Parser) -> bool {
@@ -1479,7 +1482,11 @@ parse_comptime_if :: proc(p: ^Parser, items: ^[dynamic]ItemId) {
 // the directive. Anything else (absolute paths, bare names) goes to ld as is.
 resolve_link_path :: proc(importer: string, path: string) -> string {
     if strings.has_prefix(path, "./") || strings.has_prefix(path, "../") {
-        return resolve_import_path(importer, path)
+        // ASTRA 6.2 FIX: keep explicit paths distinguishable from library names.
+        resolved := resolve_import_path(importer, path)
+        absolute, err := filepath.abs(resolved)
+        if err == nil do return absolute
+        return resolved
     }
     return path
 }

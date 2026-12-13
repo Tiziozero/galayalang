@@ -22,9 +22,11 @@
 
 // §1.1 — Imports
 
-import { any_as, int, println } from "core/core.gala";
+import { any_as, int} from "core/core.gala";
+import { println } from "core/fmt.gala";
 import { printf } from "core/cfunctions_posix.gala";
 import "core/mem.gala";
+import "core/strings.gala";
 
 
 // §1.2 — External functions
@@ -75,7 +77,7 @@ fn main() {
 
     println("Hello World!");
 
-    a := arena_make(TWO_HUNDRED * KB);
+    a := arena_make(TWO_HUNDRED * KB, heap_allocator());
 
     // cstr is a ^byte
     cstr := clone_cstring("Hello World from printf!\n", arena_allocator(&a), );

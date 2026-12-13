@@ -211,6 +211,9 @@ Output_Kind :: enum {
 
 Target_OS :: enum { Linux, Darwin, Windows }
 
+// ASTRA 6.2 FIX: source directives must use the requested target OS.
+compilation_target_os: Target_OS
+
 host_target_os :: proc() -> Target_OS {
     when ODIN_OS == .Windows {
         return .Windows
@@ -331,26 +334,65 @@ append_common_flags :: proc(cmd: ^[dynamic]string, o: CliOptions) {
     }
 }
 
-// `-l foo` -> `-lfoo`; paths / flags are passed through untouched
-lib_arg :: proc(lib: string) -> string {
-    if strings.has_prefix(lib, "-") do return lib
-    if strings.contains_any(lib, "/\\.") do return lib
-    return strings.concatenate({"-l", lib})
+// ASTRA 6.2 FIX: distinguish the target ABI from the compiler executable name.
+compiler_is_msvc :: proc(tool: string, o: CliOptions) -> (bool, bool) {
+    cmd := make([dynamic]string)
+    append(&cmd, tool)
+    if o.target != "" do append(&cmd, "-target", o.target)
+    for a in o.cc_args do append(&cmd, a)
+    append(&cmd, "-dumpmachine")
+    ps, stdout, stderr, err := os.process_exec({command = cmd[:]}, context.allocator)
+    if err != nil || ps.exit_code != 0 {
+        fmt.println("Could not determine compiler target:", tool, err, string(stderr))
+        return false, false
+    }
+    triple := strings.trim_space(string(stdout))
+    if triple == "" do return false, false
+    if o.verbose do fmt.println("Compiler target:", triple)
+    return strings.contains(triple, "msvc"), true
 }
 
-append_link_inputs :: proc(cmd: ^[dynamic]string, o: CliOptions) {
+// ASTRA 6.2 FIX: translate logical library names for the actual target ABI.
+// Empty result means the library is already provided by the default CRT.
+lib_arg :: proc(lib: string, msvc: bool = false) -> string {
+    if lib == "m" || lib == "-lm" {
+        return "" if msvc else "-lm"
+    }
+    if strings.has_prefix(lib, "-l") && len(lib) > 2 && !strings.has_prefix(lib, "-l:") {
+        if msvc do return strings.concatenate({lib[2:], ".lib"})
+        return lib
+    }
+    if strings.has_prefix(lib, "-") do return lib
+    if strings.contains_any(lib, "/\\.") do return lib
+    return strings.concatenate({lib, ".lib"}) if msvc else strings.concatenate({"-l", lib})
+}
+
+append_link_inputs :: proc(cmd: ^[dynamic]string, o: CliOptions, msvc: bool) {
     for d in o.lib_dirs {
         append(cmd, strings.concatenate({"-L", d}))
     }
     for lib in o.libs {
-        append(cmd, lib_arg(lib))
+        arg := lib_arg(lib, msvc)
+        if arg != "" do append(cmd, arg)
     }
-    if target_os_of(o.target) != .Windows || strings.contains(o.target, "gnu") {
-        append(cmd, "-lm")
-    }
+    if !msvc do append(cmd, "-lm")
     for a in o.linker_args {
         append(cmd, "-Xlinker", a)
     }
+}
+
+// ASTRA 6.2 FIX: rebuild linker arguments for each fallback compiler.
+run_link_build :: proc(base: []string, tools: []string, o: CliOptions) {
+    for tool in tools {
+        msvc, ok := compiler_is_msvc(tool, o)
+        if !ok do continue
+        cmd := make([dynamic]string)
+        append(&cmd, ..base)
+        cmd[0] = tool
+        append_link_inputs(&cmd, o, msvc)
+        if try_cmd(cmd[:], o.verbose) do return
+    }
+    gala_panic("Failed to compile/link generated C with available tools. See diagnostics above.")
 }
 
 // ASTRA 6.2 FIX: distinguish missing tools from failed compilation/linking.
@@ -368,12 +410,9 @@ try_cmd :: proc(cmd: []string, verbose: bool) -> bool {
         if len(stderr) > 0 do fmt.println(string(stderr))
         return false
     }
-
-    // don't print stdout
-
-    // Do not hide compiler warnings in non-verbose builds.
-    if len(stderr) > 0 do fmt.println(string(stderr))
-    // if verbose && len(stdout) > 0 do fmt.println(string(stdout))
+    // Do not (yes instead, warnings show up and that's annoying) hide compiler warnings in non-verbose builds.
+    if verbose && len(stderr) > 0 do fmt.println(string(stderr))
+    if verbose && len(stdout) > 0 do fmt.println(string(stdout))
     return true
 }
 
@@ -408,7 +447,8 @@ run_build :: proc(cmd: []string, tools: []string, verbose: bool, stage: string) 
 write_links_file :: proc(out_path: string, o: CliOptions) {
     sb := strings.builder_make(context.allocator)
     for lib in o.libs {
-        strings.write_string(&sb, lib_arg(lib))
+        // ASTRA 6.2 FIX: preserve logical dependencies for later linking.
+        strings.write_string(&sb, lib)
         strings.write_string(&sb, "\n")
     }
     path := strings.concatenate({out_path, ".links"})
@@ -475,6 +515,7 @@ main :: proc() {
 
     kind := pick_output_kind(opts)
     tos  := target_os_of(opts.target)
+    compilation_target_os = tos
     if opts.abi != "" && opts.abi != ("win64" if tos == .Windows else "sysv") {
         gala_panic("ABI does not match target OS:", opts.abi)
     }
@@ -579,6 +620,9 @@ main :: proc() {
 
     handle_file("", get_ctx().entry_file);
 
+    // ASTRA 6.2 FIX: include @link directives from all parsed modules.
+    append(&opts.libs, ..ctx.links[:])
+
     // big moment
     resolve_and_typecheck_generics();
 
@@ -623,8 +667,7 @@ main :: proc() {
             if tos != .Windows do append(&cmd, "-fPIC")
         }
         append(&cmd, "-o", out_path, cfile)
-        append_link_inputs(&cmd, opts)
-        run_build(cmd[:], compilers[:], opts.verbose, "compile/link generated C")
+        run_link_build(cmd[:], compilers[:], opts)
 
     case .Object, .Assembly, .LLVM_IR, .LLVM_BC:
         cmd := make([dynamic]string)
@@ -682,5 +725,4 @@ main :: proc() {
     if get_ctx().debug do print_loc()
     debugln("Finished compiling");
 }
-
 

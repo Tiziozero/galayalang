@@ -640,7 +640,9 @@ emit_c :: proc(prog: IRProgram, path := "out.c") {
     }
 
     data := transmute([]byte)strings.to_string(g.sb)
-    _ = os.write_entire_file(path, data)
+    // ASTRA 6.2 FIX: report failed C source writes before invoking the toolchain.
+    if err := os.write_entire_file(path, data); err != nil {
+        gala_panic("Failed to write generated C:", path, err)
+    }
     debugln("wrote", path)
 }
-

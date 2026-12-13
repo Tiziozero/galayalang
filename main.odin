@@ -129,9 +129,9 @@ print_usage :: proc() {
     gala_infof("  -O0 -O1 -O2 -O3 -Os  explicit optimisation level, overrides the default")
     gala_infof("  -g                   emit debug info (always on in dev builds)")
     gala_infof("  -fPIC                position independent code for -c (always on for -shared/-static)")
-    gala_infof("  -target:<triple>     cross compile, passed to the C compiler")
-    gala_infof("  -abi:sysv|win64      calling convention ABI")
-    gala_infof("  -cc:<compiler>       C compiler to use (default: clang)")
+    gala_infof("  -target:<triple>     linux, windows, or a 64-bit Clang target triple")
+    gala_infof("  -abi:sysv|win64      validate target ABI (sysv or win64)")
+    gala_infof("  -cc:<compiler>       C compiler to use (default: auto-detect clang / gcc)")
     gala_infof("")
     gala_infof("linking:")
     gala_infof("  -l:<library>         link a library (a bare name becomes -l<name>; anything with a '.' or '/' is passed as is)")
@@ -188,11 +188,9 @@ CliOptions :: struct {
 
 cli_options :: proc() -> CliOptions {
     opts: CliOptions
-    debugln(os.args)
     // Odin style: `-o:name`, `-l:m -l:SDL2`, `-emit-llvm`. `-help` is
     // handled by core:flags itself (the name is reserved).
     flags.parse_or_exit(&opts, os.args[:])
-    debugln(opts)
     return opts
 }
 
@@ -232,7 +230,8 @@ target_os_of :: proc(triple: string) -> Target_OS {
     if strings.contains(triple, "apple") || strings.contains(triple, "darwin") || strings.contains(triple, "macos") {
         return .Darwin
     }
-    return .Linux
+    if strings.contains(triple, "linux") do return .Linux
+    gala_panic("Unsupported target OS:", triple)
 }
 
 pick_output_kind :: proc(o: CliOptions) -> Output_Kind {
@@ -323,7 +322,7 @@ append_common_flags :: proc(cmd: ^[dynamic]string, o: CliOptions) {
     if o.target != "" {
         append(cmd, "-target", o.target)
     }
-    append(cmd, opt_flag(o))
+    append(cmd, "-std=gnu11", opt_flag(o))
     if o.debug_info || !o.release {
         append(cmd, "-g")
     }
@@ -343,31 +342,65 @@ append_link_inputs :: proc(cmd: ^[dynamic]string, o: CliOptions) {
     for d in o.lib_dirs {
         append(cmd, strings.concatenate({"-L", d}))
     }
-    append(cmd, "-lm")
     for lib in o.libs {
         append(cmd, lib_arg(lib))
+    }
+    if target_os_of(o.target) != .Windows || strings.contains(o.target, "gnu") {
+        append(cmd, "-lm")
     }
     for a in o.linker_args {
         append(cmd, "-Xlinker", a)
     }
 }
 
-run_cmd :: proc(cmd: []string, verbose: bool) {
-    if verbose {
-        fmt.println(strings.join(cmd, " ", context.allocator))
-    }
+// ASTRA 6.2 FIX: distinguish missing tools from failed compilation/linking.
+try_cmd :: proc(cmd: []string, verbose: bool) -> bool {
+    if verbose do fmt.println(cmd)
     ps, stdout, stderr, err := os.process_exec({command = cmd}, context.allocator)
-    if ps.exit_code != 0 || err != nil {
-        fmt.println(cmd)
-        fmt.println(string(stdout))
-        fmt.println(string(stderr))
-        fmt.println(err)
-        gala_panic("Command failed:", cmd[0])
+    if err != nil {
+        fmt.println("Could not launch tool:", cmd[0], err)
+        return false
     }
-    if verbose && len(stderr) > 0 {
-        // warnings from the C compiler
-        fmt.println(string(stderr))
+    if ps.exit_code != 0 {
+        fmt.println("Tool failed:", cmd[0], "exit code:", ps.exit_code)
+        fmt.println("Command:", cmd)
+        if len(stdout) > 0 do fmt.println(string(stdout))
+        if len(stderr) > 0 do fmt.println(string(stderr))
+        return false
     }
+
+    // don't print stdout
+
+    // Do not hide compiler warnings in non-verbose builds.
+    if len(stderr) > 0 do fmt.println(string(stderr))
+    // if verbose && len(stdout) > 0 do fmt.println(string(stdout))
+    return true
+}
+
+// ASTRA 6.2 FIX: discover GNU-style drivers, not MSVC cl.exe/clang-cl.
+// Explicit triples require Clang's -target interface. Native builds may use GCC.
+find_tools :: proc(names: []string, verbose: bool) -> [dynamic]string {
+    found: [dynamic]string
+    for name in names {
+        ps, _, _, err := os.process_exec({command = {name, "--version"}}, context.allocator)
+        if err == nil && ps.exit_code == 0 {
+            append(&found, name)
+            if verbose do fmt.println("Found tool:", name)
+        } else if verbose {
+            fmt.println("Unavailable tool:", name, err)
+        }
+    }
+    return found
+}
+
+// ASTRA 6.2 FIX: try available drivers against the actual build, so a driver
+// without the required headers, linker or SDK is not mistaken for a working one.
+run_build :: proc(cmd: []string, tools: []string, verbose: bool, stage: string) {
+    for tool in tools {
+        cmd[0] = tool
+        if try_cmd(cmd, verbose) do return
+    }
+    gala_panic("Failed to", stage, "with available tools. See diagnostics above.")
 }
 
 // Object files don't link anything, so remember which libraries the final
@@ -379,7 +412,9 @@ write_links_file :: proc(out_path: string, o: CliOptions) {
         strings.write_string(&sb, "\n")
     }
     path := strings.concatenate({out_path, ".links"})
-    _ = os.write_entire_file(path, transmute([]byte)strings.to_string(sb))
+    if err := os.write_entire_file(path, transmute([]byte)strings.to_string(sb)); err != nil {
+        gala_panic("Failed to write library dependencies:", path, err)
+    }
 }
 
 BUILTIN_FILE :: "<builtin>"
@@ -427,10 +462,50 @@ main :: proc() {
     if opts.abi != "" && opts.abi != "sysv" && opts.abi != "win64" {
         gala_panic("Unknown ABI (expected sysv or win64):", opts.abi)
     }
-    // TODO: hand opts.abi to the backend (lowering / emit_c)
+    // ASTRA 6.2 FIX: convenient OS aliases; layout currently assumes 64-bit.
+    switch opts.target {
+    case "linux":
+        opts.target = "" if host_target_os() == .Linux else "x86_64-linux-gnu"
+    case "windows":
+        opts.target = "" if host_target_os() == .Windows else "x86_64-w64-windows-gnu"
+    }
+    if opts.target != "" && !strings.has_prefix(opts.target, "x86_64-") && !strings.has_prefix(opts.target, "aarch64-") {
+        gala_panic("Unsupported target architecture (expected x86_64 or aarch64):", opts.target)
+    }
 
     kind := pick_output_kind(opts)
     tos  := target_os_of(opts.target)
+    if opts.abi != "" && opts.abi != ("win64" if tos == .Windows else "sysv") {
+        gala_panic("ABI does not match target OS:", opts.abi)
+    }
+    if opts.abi != "" && strings.has_prefix(opts.target, "aarch64-") {
+        gala_panic("Explicit sysv/win64 ABI is only supported for x86_64 targets.")
+    }
+
+    // ASTRA 6.2 FIX: fail early if no suitable compiler/archiver is installed.
+    compilers, archivers: [dynamic]string
+    if kind != .C_Source {
+        if opts.cc != "" {
+            compilers = find_tools({opts.cc}, opts.verbose)
+        } else if opts.target != "" || opts.emit_llvm {
+            compilers = find_tools({"clang"}, opts.verbose)
+        } else {
+            compilers = find_tools({"clang", "gcc"}, opts.verbose)
+        }
+        if len(compilers) == 0 {
+            if opts.cc != "" do gala_panic("Requested C compiler unavailable:", opts.cc)
+            if opts.target != "" || opts.emit_llvm do gala_panic("Clang required. Install LLVM/Clang and add it to PATH.")
+            gala_panic("No C compiler found. Install Clang or GCC and add it to PATH.")
+        }
+        if kind == .Static {
+            if opts.target != "" || tos == .Windows {
+                archivers = find_tools({"llvm-ar"}, opts.verbose)
+            } else {
+                archivers = find_tools({"llvm-ar", "ar"}, opts.verbose)
+            }
+            if len(archivers) == 0 do gala_panic("No suitable archiver found. Install llvm-ar (LLVM).")
+        }
+    }
 
     // base name: the -o path without its extension, otherwise the input
     // file's name. The generated C file is `<base>.c`
@@ -451,9 +526,8 @@ main :: proc() {
     get_ctx().entry_file = resolve_import_path("", opts.file);
     if opts.debug do ctx.debug = true;
 
+    // ASTRA 6.2 FIX: initialise the base scope only once.
     ctx.base_mod = new_module_scope()
-
-        ctx.base_mod = new_module_scope()
     builtin_src = strings.builder_make(context.allocator)
 
     // integer types
@@ -522,11 +596,19 @@ main :: proc() {
     // -emit-c writes the C file straight to the output path, everything
     // else goes through an intermediate `<base>.c`
     cfile := out_path if kind == .C_Source else fmt.aprintf("%s.c", ctx.program_name)
+    // ASTRA 6.2 FIX: never use the final output as the intermediate C file.
+    if kind != .C_Source && cfile == out_path {
+        cfile = strings.concatenate({out_path, ".gala.c"})
+    }
+    if kind != .C_Source {
+        for n := 1; os.exists(cfile) || cfile == out_path; n += 1 {
+            cfile = fmt.aprintf("%s.gala.%d.c", ctx.program_name, n)
+        }
+    }
     emit_c(program_ir, cfile)
     // if get_ctx().debug do dump_program(program_ir)
 
-    cc := "clang"
-    if opts.cc != "" do cc = opts.cc
+    cc := "" // run_build supplies the selected driver
 
     switch kind {
     case .C_Source:
@@ -542,7 +624,7 @@ main :: proc() {
         }
         append(&cmd, "-o", out_path, cfile)
         append_link_inputs(&cmd, opts)
-        run_cmd(cmd[:], opts.verbose)
+        run_build(cmd[:], compilers[:], opts.verbose, "compile/link generated C")
 
     case .Object, .Assembly, .LLVM_IR, .LLVM_BC:
         cmd := make([dynamic]string)
@@ -561,25 +643,28 @@ main :: proc() {
         case .Executable, .C_Source, .Shared, .Static:
         }
         append(&cmd, "-o", out_path, cfile)
-        run_cmd(cmd[:], opts.verbose)
+        run_build(cmd[:], compilers[:], opts.verbose, "compile/link generated C")
 
         if kind == .Object do write_links_file(out_path, opts)
 
     case .Static:
         obj_file := strings.concatenate({ctx.program_name, ".obj" if tos == .Windows else ".o"})
 
+        for n := 1; obj_file == out_path || os.exists(obj_file); n += 1 {
+            obj_file = fmt.aprintf("%s.gala.%d%s", ctx.program_name, n, ".obj" if tos == .Windows else ".o")
+        }
         cmd := make([dynamic]string)
         append(&cmd, cc)
         append_common_flags(&cmd, opts)
         append(&cmd, "-c")
         if tos != .Windows do append(&cmd, "-fPIC")
         append(&cmd, "-o", obj_file, cfile)
-        run_cmd(cmd[:], opts.verbose)
+        run_build(cmd[:], compilers[:], opts.verbose, "compile/link generated C")
 
         ar := make([dynamic]string)
-        append(&ar, "llvm-ar" if tos == .Windows else "ar")
+        append(&ar, "")
         append(&ar, "rcs", out_path, obj_file)
-        run_cmd(ar[:], opts.verbose)
+        run_build(ar[:], archivers[:], opts.verbose, "create static library")
 
         _ = os.remove(obj_file)
         write_links_file(out_path, opts)
@@ -588,10 +673,14 @@ main :: proc() {
     // the C file is only an intermediate unless asked for. (If a command
     // above fails we panic before this point, so it stays around to debug.)
     if kind != .C_Source && !opts.keep_c {
-        // _ = os.remove(cfile)
+        // ASTRA 6.2 FIX: honour -keep-c after a successful build.
+        if err := os.remove(cfile); err != nil {
+            fmt.println("Warning: could not remove intermediate C file:", cfile, err)
+        }
     }
 
     if get_ctx().debug do print_loc()
     debugln("Finished compiling");
 }
+
 

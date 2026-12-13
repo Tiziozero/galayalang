@@ -775,7 +775,8 @@ lower_item :: proc(l: ^Lowerer, mod: ModId, id: ItemId) {
 // NOTE: assumes GlobalVarDec has a `value: ExprId` like VarDec. Adjust the field
 // name (and skip the call when a global has no initialiser) to match the AST.
 lower_global_init :: proc(l: ^Lowerer, mod: ModId, id: ItemId, gid: IRGlobalId, it: GlobalVarDec) {
-    oid := l.c.item_objects[id]
+    // ASTRA 6.2 FIX: Require an item object mapping.
+    oid := item_obj(id)
     vt, ok := get_obj(oid).type.(TypeId)
     if !ok do gala_panicf("global \"%s\" has no type after typechecking", it.name)
 
@@ -853,7 +854,8 @@ lower_stmt :: proc(fb: ^FnBuilder, id: StmtId) {
     l := fb.l
     switch s in get_stmt(id) {
     case VarDec:
-        oid := l.c.stmt_objects[id]
+        // ASTRA 6.2 FIX: Require a statement object mapping.
+        oid := stmt_obj(id)
         vt, ok := get_obj(oid).type.(TypeId)
         if !ok do gala_panicf("variable \"%s\" has no type after typechecking", s.name)
         init := lower_expr_to(fb, s.value, vt)

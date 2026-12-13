@@ -433,7 +433,8 @@ ty_fill_from_generics :: proc(g: TypeId, bindings: map[TypeId]TypeId) -> TypeId 
         if t.fn.is_variadic && is_generic(t.fn.variadic_ty) {
             t.fn.variadic_ty = ty_fill_from_generics(t.fn.variadic_ty, bindings)
         }
-        t.fn.effective_variadic_ty = slice_from(t.fn.variadic_ty)
+        // ASTRA 6.2 FIX: Do not construct a slice for non-variadic functions.
+        if t.fn.is_variadic do t.fn.effective_variadic_ty = slice_from(t.fn.variadic_ty)
         t.fn.is_generic = false
         t.fn.type_args = nil
         t.fn.generic = {}
@@ -503,8 +504,9 @@ ty_fill_from_generics :: proc(g: TypeId, bindings: map[TypeId]TypeId) -> TypeId 
 // walk down types and match. handles "^$T" and "[]i32" errors
 
 unify :: proc(template_type_id, arg_type_id: TypeId, bindings: ^map[TypeId]TypeId) -> (TypeId, bool, string) {
-    p := get_type(template_type_id)
-    aty := get_type(arg_type_id)
+    // ASTRA 6.2 FIX: Recursive unification may relocate the type array.
+    p := get_type(template_type_id)^
+    aty := get_type(arg_type_id)^
 
     #partial switch p.kind {
     case .Generic: {
@@ -544,7 +546,7 @@ unify :: proc(template_type_id, arg_type_id: TypeId, bindings: ^map[TypeId]TypeI
         debugln("unify type slice.")
 
         if is_generic(p.slice.type) {
-            np := p^
+            np := p
             ok: bool
             msg: string
             np.slice.type, ok, msg = unify(p.slice.type, aty.slice.type, bindings)
@@ -836,10 +838,13 @@ build_generic_instance_type :: proc(template: TypeId, bindings: map[TypeId]TypeI
     new_ty := get_type(template)^
     new_ty.fn.is_generic = false
     new_ty.fn.args = new_args;
+    // ASTRA 6.2 FIX: Each generic instance needs independent mutable default metadata.
+    new_ty.fn.default_args = slice.clone(fn.default_args)
     new_ty.fn.ret_ty = rt
     new_ty.fn.variadic_ty = vt
     // effective variadic type
-    new_ty.fn.effective_variadic_ty = slice_from(vt)
+    // ASTRA 6.2 FIX: Do not construct a slice from an unused type ID.
+    if fn.is_variadic do new_ty.fn.effective_variadic_ty = slice_from(vt)
     new_ty.fn.type_args = nil
     new_ty.fn.generic = {}
     return new_fn_type(new_ty)
@@ -1112,7 +1117,16 @@ struct_origin :: proc(id: TypeId) -> (template: TypeId, args: []TypeId, ok: bool
 // 100% claude from previous stuff
 // Box(i64) -> the TypeId of that instance, creating it the first time.
 // Only StructTemplate.instances remembers anything.
+struct_instantiation_depth: int
+
 instantiate_struct :: proc(template: TypeId, args: []TypeId, span: Span) -> TypeId {
+    // ASTRA 6.2 FIX: Bound expanding recursive generic instantiation.
+    struct_instantiation_depth += 1
+    defer struct_instantiation_depth -= 1
+    if struct_instantiation_depth > 128 {
+        highlight_lines(span)
+        gala_panic("Generic structure instantiation depth exceeded.")
+    }
     c := get_ctx()
     tmpl, has := &c.struct_templates[template]
     if !has {
@@ -1250,7 +1264,11 @@ tc_expr :: proc(id: ExprId) {
             // type_id(1) is i64, like `x := 1`. Lowering reads the type from
             // expr_types, same as for the type form.
             t, ok, msg := get_assignable_default_type(expr_ty(ex))
-            assert(ok);
+            // ASTRA 6.2 FIX: Report invalid default type inference as a source error.
+            if !ok {
+                highlight_lines(span)
+                gala_panicf("{}", msg)
+            }
             ctx.expr_types[id] = t                         // was ctx.tc_types[id]
         }
         // type_id(int) / type_id(Foo): the resolver already stored the type
@@ -1274,7 +1292,11 @@ tc_expr :: proc(id: ExprId) {
             // size_of(1) is i64, like `x := 1`. Codegen reads the type from
             // here, same as for the type form.
             t, ok, msg := get_assignable_default_type(expr_ty(ex))
-            assert(ok);
+            // ASTRA 6.2 FIX: Report invalid default type inference as a source error.
+            if !ok {
+                highlight_lines(span)
+                gala_panicf("{}", msg)
+            }
             ctx.expr_types[id] = t
         }
         get_ctx().tc_types[id] = intern_type(Type{kind=.UntypedInteger})
@@ -1289,7 +1311,8 @@ tc_expr :: proc(id: ExprId) {
             gala_panicf("`type_info` takes an i64 type id, got %s (%s).", tts(t), err)
         }
         propagate_type(r, i.expr)
-        get_ctx().tc_types[id] = intern_type({kind=.Pointer, ptr=ty_from_name("TypeInfo")})
+        // ASTRA 6.2 FIX: Reuse the type resolved in the expression scope.
+        get_ctx().tc_types[id] = expr_res_ty(id)
     }
     // A GenericInst that is NOT a call target (`g := f::<i32>`): there are no
     // value args to infer from, so every type param has to be given. As a call
@@ -1447,7 +1470,8 @@ tc_expr :: proc(id: ExprId) {
     // copied from old galayalang
     case FixedSizeArray: {
         // every initialiser element is checked against the element type
-        elem_ty := get_ctx().expr_types[id]
+        // ASTRA 6.2 FIX: Require a resolved element type.
+        elem_ty := expr_res_ty(id)
 
         for el in i.initialiser {
             tc_expr(el)
@@ -1952,7 +1976,8 @@ tc_items :: proc(items: []ItemId) {
     // tc default fn args first
     for id in items {
         if i, ok := get_item(id).(FnDec); ok {
-            oid := ctx.item_objects[id];
+            // ASTRA 6.2 FIX: Missing object mapping must not silently select object zero.
+            oid := item_obj(id);
             tyid := get_obj(oid).type.(TypeId); // must be known atp
             ty := get_type(tyid)
             assert(ty.kind == .Function)
@@ -1974,7 +1999,8 @@ tc_items :: proc(items: []ItemId) {
                         }
                         propagate_type(t, a.expr)
                         get_obj(a.obj).type = t // propagate to object
-                        ty.fn.default_args[index].ty = t
+                        // ASTRA 6.2 FIX: Type checking may relocate the type array.
+                        get_type(tyid).fn.default_args[index].ty = t
                     } else {
                         // get assignable type
                         t, ok, msg := assignable(a.ty, expr_ty(a.expr))
@@ -1986,7 +2012,7 @@ tc_items :: proc(items: []ItemId) {
                     }
                     index += 1
                 }
-                get_type(tyid)^ = ty^ // update type cus it's a copy?
+                // ASTRA 6.2 FIX: Do not overwrite the live type with a potentially stale record.
                 // body in next pass
             }
         }
@@ -1996,7 +2022,8 @@ tc_items :: proc(items: []ItemId) {
         #partial switch i in get_item(id) {
         case StructDec: {}
         case FnDec: {
-            oid := ctx.item_objects[id];
+            // ASTRA 6.2 FIX: Missing object mapping must not silently select object zero.
+            oid := item_obj(id);
             tyid := get_obj(oid).type.(TypeId); // must be known atp
             ty := get_type(tyid)
             assert(ty.kind == .Function)
@@ -2015,7 +2042,8 @@ tc_items :: proc(items: []ItemId) {
                 t := tctx.fn_ret_ty
 
                 tc_stmts(i.block.stmts)
-                tc_check_fn_returns(id, i.name, ty.fn.ret_ty, i.block.stmts)
+                // ASTRA 6.2 FIX: Reacquire the type after checking the body.
+                tc_check_fn_returns(id, i.name, get_type(tyid).fn.ret_ty, i.block.stmts)
 
                 tctx = ptcxt
             }

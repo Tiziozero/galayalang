@@ -1,4 +1,5 @@
 package main
+import "base:runtime"
 
 TypeKind :: enum {
     Invalid,
@@ -231,7 +232,20 @@ align_up :: proc(n, align: int) -> int {
 // scalars align to their size, ptr+len pairs (slice, string, any) align to 8,
 // arrays align like their element, structs like their most-aligned field.
 // Enums align like their base. Empty structs have alignment 1.
+type_align_active: map[TypeId]struct{}
+
 type_align :: proc(type_id: TypeId, loc := #caller_location) -> int {
+    // ASTRA 6.2 FIX: Reject recursive by-value layout instead of overflowing the stack.
+    if type_id in type_align_active {
+        gala_panic("Recursive by-value type layout.")
+    }
+    type_align_active[type_id] = {}
+    defer delete_key(&type_align_active, type_id)
+    // ASTRA 6.2 FIX: Keep deferred cleanup in a returning wrapper, not a diverging scope.
+    return type_align_impl(type_id, loc)
+}
+
+type_align_impl :: proc(type_id: TypeId, loc: runtime.Source_Code_Location) -> int {
     ty := get_type(type_id)
     #partial switch ty.kind {
     case .UInt64, .Int64, .Flt64, .Pointer, .Function:
@@ -273,7 +287,20 @@ type_align :: proc(type_id: TypeId, loc := #caller_location) -> int {
 // fields sit at their natural alignment, and the struct's total size is
 // rounded up to its own alignment (trailing padding), so arrays of
 // structs stay aligned. Enums are the size of their base.
+type_size_active: map[TypeId]struct{}
+
 type_size :: proc(type_id: TypeId, loc := #caller_location) -> int {
+    // ASTRA 6.2 FIX: Reject recursive by-value layout instead of overflowing the stack.
+    if type_id in type_size_active {
+        gala_panic("Recursive by-value type layout.")
+    }
+    type_size_active[type_id] = {}
+    defer delete_key(&type_size_active, type_id)
+    // ASTRA 6.2 FIX: Keep deferred cleanup in a returning wrapper, not a diverging scope.
+    return type_size_impl(type_id, loc)
+}
+
+type_size_impl :: proc(type_id: TypeId, loc: runtime.Source_Code_Location) -> int {
     ty := get_type(type_id)
     #partial switch ty.kind {
     case .UInt64, .Int64, .Flt64, .Pointer, .Function:
@@ -575,7 +602,15 @@ cast_fields :: proc(id: TypeId) -> ([]Field, bool) {
 // C layout, matching the C backend (void* is 8, anything but f32 is a double).
 // ok = false for types that can't be sized here, which rejects the cast
 // instead of guessing
+type_size_align_active: map[TypeId]struct{}
+
 type_size_align :: proc(id: TypeId) -> (size, align: int, ok: bool) {
+    // ASTRA 6.2 FIX: Reject recursive by-value layout instead of overflowing the stack.
+    if id in type_size_align_active {
+        gala_panic("Recursive by-value type layout.")
+    }
+    type_size_align_active[id] = {}
+    defer delete_key(&type_size_align_active, id)
     t := get_type(id)
     #partial switch t.kind {
     case .Bool, .Byte, .UInt_8, .Int_8:
@@ -619,7 +654,9 @@ type_size_align :: proc(id: TypeId) -> (size, align: int, ok: bool) {
         if !fok do return 0, 0, false
         return s * cast(int)t.fixed_size_array.size, a, true
 
-    // .Enum: add your enum's backing int size here once you want enums in casts
+    // ASTRA 6.2 FIX: Enums use the layout of their backing type.
+    case .Enum:
+        return type_size_align(t.enumeration.base)
     }
     return 0, 0, false
 }
@@ -909,8 +946,8 @@ deref_type :: proc(id: TypeId) -> (TypeId, bool) {
 // whether the *expression* is an lvalue is a separate check in the checker
 can_reference :: proc(id: TypeId) -> bool {
     #partial switch get_type(id).kind {
-    case .Void, .Invalid, .UntypedInteger, .UntypedFloat, .UntypedStruct:
-        return false
+    case .Void, .Invalid, .UntypedInteger, .UntypedFloat, .UntypedStruct, .UntypedSelector:
+        return false // ASTRA 6.2 FIX: unresolved selectors are not referenceable.
     }
     return true
 }
@@ -932,3 +969,4 @@ intern_type :: proc(t: Type) -> TypeId {
     append(&get_ctx().types, t)
     return TypeId(len(get_ctx().types)-1)
 }
+

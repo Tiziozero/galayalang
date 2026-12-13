@@ -988,7 +988,8 @@ resolve_and_typecheck_generics :: proc() {
                 clone := clone_fn_item(c, itemid)
                 item := get_item(clone).(FnDec)
                 assert(!is_generic(inst.ty_id))
-                ty := get_type(inst.ty_id)
+                // ASTRA 6.2 FIX: Keep a value snapshot across operations that can grow the type array.
+                ty := get_type(inst.ty_id)^
 
                 // resolve
                 {
@@ -1014,7 +1015,9 @@ resolve_and_typecheck_generics :: proc() {
                             {kind=.Argument, type=d.ty, name=d.name, read_only=.Argument},
                             item.params[len(fn.args) + j].span)
 
+                        // ASTRA 6.2 FIX: Bind the cloned default expression and instance-local object.
                         ty.fn.default_args[j].obj = oid
+                        ty.fn.default_args[j].expr = item.params[len(fn.args) + j].default.(ExprId)
                     }
 
                     if fn.is_variadic {
@@ -1029,7 +1032,7 @@ resolve_and_typecheck_generics :: proc() {
 
                     // Resolve default argument expressions in the instantiated scope.
                     for d in ty.fn.default_args {
-                        resolve_expr(&fn_scope, d.expr)
+                        resolve_expr(s, d.expr) // ASTRA 6.2 FIX: defaults resolve in declaration scope.
                     }
 
                     for stmt in item.block.stmts {
@@ -1071,7 +1074,7 @@ resolve_and_typecheck_generics :: proc() {
                         propagate_type(t, d.expr)
 
                         // Update the instantiated function's default argument.
-                        ty.fn.default_args[j].ty = t
+                        get_type(inst.ty_id).fn.default_args[j].ty = t // ASTRA 6.2 FIX: update live instance type.
                         get_obj(d.obj).type = t
                     }
 

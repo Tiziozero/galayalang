@@ -97,11 +97,13 @@ clone_type_spec :: proc(c: ^Context, ts: TypeSpecifier) -> TypeSpecifier {
         return nil
     case EnumSpecifier:
         n := t
-        n.backing = new(TypeSpecifier)
-        n.backing^ = t.backing^
+        // ASTRA 6.2 FIX: Optional enum backing may be nil; recursively clone it.
+        n.backing = clone_type_spec_ptr(c, t.backing)
         n.members = make([]EnumMember, len(t.members))
         for m, i in t.members {
             n.members[i] = m
+            // ASTRA 6.2 FIX: Do not share enum member expression IDs.
+            n.members[i].value = clone_maybe_expr(c, m.value)
         }
         return n
     case BaseType, AnySpecifier:

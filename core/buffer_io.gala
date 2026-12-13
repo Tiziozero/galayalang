@@ -56,7 +56,7 @@ fn buffer_as_string(v: []byte): string {
 // Create / destroy
 // ============================================================
 
-fn buffer_make(capacity: i64 = 64, allocator: Allocator = base_allocator): Buffer {
+fn buffer_make(capacity: i64, allocator: Allocator): Buffer {
     b := Buffer{
         data = NULL,
         length = 0,
@@ -72,13 +72,13 @@ fn buffer_make(capacity: i64 = 64, allocator: Allocator = base_allocator): Buffe
 }
 
 // Copy of `s` as the buffer's content, read cursor at the start.
-fn buffer_from_string(s: string, allocator: Allocator = base_allocator): Buffer {
+fn buffer_from_string(s: string, allocator: Allocator): Buffer {
     b := buffer_make(len(s), allocator);
     buffer_write_string(&b, s);
     return b;
 }
 
-fn buffer_from_bytes(data: []byte, allocator: Allocator = base_allocator): Buffer {
+fn buffer_from_bytes(data: []byte, allocator: Allocator): Buffer {
     b := buffer_make(len(data), allocator);
     buffer_write_bytes(&b, data);
     return b;
@@ -221,13 +221,13 @@ fn buffer_unread_string(b: ^Buffer): string {
 }
 
 // Copy of everything written so far.
-fn buffer_to_string(b: ^Buffer, allocator: Allocator = base_allocator): string {
+fn buffer_to_string(b: ^Buffer, allocator: Allocator): string {
     return clone_string(buffer_string(b), allocator);
 }
 
 // Copy of everything written so far plus a trailing 0, for C.
 // Free with dealloc(p, buffer_length + 1, allocator).
-fn buffer_to_cstring(b: ^Buffer, allocator: Allocator = base_allocator): cstring {
+fn buffer_to_cstring(b: ^Buffer, allocator: Allocator): cstring {
     return clone_cstring(buffer_string(b), allocator);
 }
 

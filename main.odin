@@ -588,7 +588,7 @@ main :: proc() {
     // the C file is only an intermediate unless asked for. (If a command
     // above fails we panic before this point, so it stays around to debug.)
     if kind != .C_Source && !opts.keep_c {
-        _ = os.remove(cfile)
+        // _ = os.remove(cfile)
     }
 
     if get_ctx().debug do print_loc()

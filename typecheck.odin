@@ -53,6 +53,9 @@ untyped_struct_fits :: proc(dst, src: ^Type) -> bool {
 
     #partial switch dst.kind {
     case .Struct:
+        if is_tagged_union(dst) {
+            return untyped_struct_fits(get_type(dst.structure.fields[1].type), src)
+        }
         want := dst.structure.fields
         if len(given) != len(want) do return false
         if positional {
@@ -133,6 +136,10 @@ propagate_aggregate :: proc(lit: AggregateLit, t: TypeId) {
     ty := get_type(t)
     #partial switch ty.kind {
     case .Struct:
+        if is_tagged_union(ty) {
+            propagate_aggregate(lit, ty.structure.fields[1].type)
+            return
+        }
         fields := ty.structure.fields
         for n, f in lit.fields {
             idx, _ := find_field(fields, n)
@@ -1090,7 +1097,12 @@ tc_aggregate_lit :: proc(id: ExprId) {
     }
 
     #partial switch get_type(t).kind {
-    case .Struct: tc_struct_lit(lit, t, span)
+    case .Struct:
+        if is_tagged_union(get_type(t)) {
+            tc_union_lit(lit, get_type(t).structure.fields[1].type, span)
+        } else {
+            tc_struct_lit(lit, t, span)
+        }
     case .Union:  tc_union_lit(lit, t, span)
     case:
         highlight_lines(span)
@@ -1210,6 +1222,25 @@ tc_expr :: proc(id: ExprId) {
     case Binop: {
         tc_expr(i.left);
         tc_expr(i.right);
+        // Settle only the selector. The union operand keeps its real type.
+        for side in 0..<2 {
+            value := i.left if side == 0 else i.right
+            sel := i.right if side == 0 else i.left
+            union_ty := get_type(expr_ty(value))
+            if !is_tagged_union(union_ty) || get_type(expr_ty(sel)).kind != .UntypedSelector do continue
+            if i.kind != .Equal && i.kind != .NotEqual {
+                highlight_lines(span)
+                gala_panic("A variant test requires == or !=.")
+            }
+            tag_ty := union_ty.structure.fields[0].type
+            if !can_coerce_to(tag_ty, expr_ty(sel)) {
+                highlight_lines(get_span(sel))
+                gala_panicf("Unknown variant {} for {}.", get_type(expr_ty(sel)).name, union_ty.name)
+            }
+            propagate_type(tag_ty, sel)
+            ctx.tc_types[id] = bool_ty()
+            return
+        }
         ty, ok, msg := binop(i.kind, i.left, i.right)
         if !ok {
             highlight_lines(span)
@@ -1348,6 +1379,31 @@ tc_expr :: proc(id: ExprId) {
         }
         tc_expr(i.target)
         tid := expr_ty(i.target)
+        if i.unpack_count != 0 {
+            record := get_type(tid)
+            if !is_result_record(record) {
+                highlight_lines(span)
+                gala_panic("Expected a multiple-result value to unpack.")
+            }
+            if len(record.structure.fields) != i.unpack_count {
+                highlight_lines(span)
+                gala_panicf("Unpack target count does not match the {} returned values.", len(record.structure.fields))
+            }
+        }
+        if is_tagged_union(get_type(tid)) {
+            representation := get_type(tid).structure.fields
+            variants := get_type(representation[1].type).union_fields
+            index, exists := find_field(variants, i.field)
+            if !exists {
+                highlight_lines(span)
+                gala_panicf("Tagged union {} has no variant {}.", tts(tid), i.field)
+            }
+            result := make([]Field, 2)
+            result[0] = Field{"ok", bool_ty()}
+            result[1] = Field{"value", variants[index].type}
+            ctx.tc_types[id] = intern_type({kind=.Struct, structure={is_anonymous=true, fields=result}})
+            return
+        }
         fields, ok := struct_fields(tid)
         if !ok {
             highlight_lines(span)
@@ -1628,7 +1684,11 @@ expr_has_address :: proc(id: ExprId) -> (bool, string) {
     }
     // tecnically yeah, fixes a whole bunch of stuff
     case Index: return true, "" // return expr_has_address(e.target)
-    case FieldAccess: return expr_has_address(e.target)
+    case FieldAccess:
+        if is_tagged_union(get_type(expr_ty(e.target))) {
+            return false, "tagged union projections are read-only; assign the whole union"
+        }
+        return expr_has_address(e.target)
     case Deref: return true, "" // yeah, it comes from an address
     case: return false, fmt.aprintf("can't reference a {}", e)
     }
@@ -1718,6 +1778,13 @@ tc_stmt :: proc(id: StmtId) {
     span := get_span(id)
     #partial switch i in get_stmt(id) {
     case VarDec: {
+        if dest, has_dest := i.destination.(ExprId); has_dest {
+            tc_expr(dest)
+            ptr_ty := expr_ty(dest)
+            target, valid := deref_type(ptr_ty)
+            assert(valid)
+            get_obj(stmt_obj(id)).type = target
+        }
         o := get(stmt_obj(id))
         tc_expr(i.value)
         t := expr_ty(i.value)
@@ -1727,7 +1794,7 @@ tc_stmt :: proc(id: StmtId) {
             t, ok, msg = assignable(vt, t);
         } else {
             t, ok, msg = get_assignable_default_type(t)
-            t, ok, msg = assignable(t, t) // why not
+            if ok do t, ok, msg = assignable(t, t)
             get(stmt_obj(id)).type = t // update
         }
         if !ok {
@@ -1833,23 +1900,36 @@ tc_stmt :: proc(id: StmtId) {
             gala_panic("Can only return in a function.");
         }
         if e, ok := i.expr.(ExprId); ok {
-            tc_expr(e);
             rt: TypeId;
             if rt, ok = tctx.fn_ret_ty.(TypeId); !ok {
                 highlight_lines(span)
                 gala_panic("Function does not expect a return value.");
             }
-            if is_void(rt) {
-                panic("what")
+            if i.multiple {
+                parts := get_expr(e).(AggregateLit).positional
+                record := get_type(rt)
+                if !is_result_record(record) || len(record.structure.fields) != len(parts) {
+                    highlight_lines(span)
+                    gala_panicf("Got {} return values, expected {}.", len(parts), tts(rt))
+                }
+                fields := record.structure.fields
+                for part, index in parts {
+                    tc_lit_value(part.expr, fields[index].type, part.span, "Return")
+                }
+                set_expr_ty(e, rt)
+                return
             }
+            tc_expr(e)
             t, ok, msg := assignable(rt, expr_ty(e))
             if !ok {
                 highlight_lines(get_span(e));
                 gala_panicf("Can't assign type {} to function return type {}.", tts(expr_ty(e)), tts(rt))
             }
             propagate_type(t, e)
+        } else if rt, required := tctx.fn_ret_ty.(TypeId); required && !is_void(rt) {
+            highlight_lines(span)
+            gala_panic("Expected a return value.")
         }
-
     }
     case ExprId: tc_expr(i)
     case: debugln(i); panic("impl")

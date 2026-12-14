@@ -1,0 +1,8 @@
+// ASTRSA<GPT-6>: Create .gala_build for intermediate files and default C, object, assembly and LLVM outputs. Preserve explicit -o paths.
+// ASTRSA<GPT-6>: Add galac clean to empty .gala_build while keeping the directory.
+// ASTRSA<GPT-6>: Add named tagged unions with checked payload reads (ok, value). Preserve anonymous raw unions.
+// ASTRSA<GPT-6>: Replace implicit .tag access with variant tests such as v == .number and v != .text.
+// ASTRSA<GPT-6>: Add multiple return types, ordered return expressions and forwarding through the existing C struct ABI.
+// ASTRSA<GPT-6>: Support parallel declarations, unpacking and swaps. Capture destinations and evaluate values before storing.
+// ASTRSA<GPT-6>: Accept _ as a discard target while preserving side effects and rejecting reads of _.
+// ASTRSA<GPT-6>: Add regression tests and document the proposed compile-time @if design in COMPTIME.md. Implementation is pending.

@@ -1231,6 +1231,18 @@ lower_symbol :: proc(fb: ^FnBuilder, id: ExprId, ty: IRTypeId) -> IRExpr {
 lower_binop :: proc(fb: ^FnBuilder, b: Binop, ty: IRTypeId) -> IRExpr {
     l := fb.l
     operand_ty := ir_expr_ty(l, b.left)
+    if b.kind == .Equal || b.kind == .NotEqual {
+        left_union := is_tagged_union(get_type(operand_ty))
+        right_union := is_tagged_union(get_type(ir_expr_ty(l, b.right)))
+        if left_union != right_union {
+            value := b.left if left_union else b.right
+            selector := b.right if left_union else b.left
+            tag_gt := get_type(ir_expr_ty(l, value)).structure.fields[0].type
+            base := lower_expr(fb, value)
+            tag := IRExpr{lower_type(l, tag_gt), IRField{new_expr_from(base), 0}}
+            return make_binop(fb, b.kind, tag, lower_expr(fb, selector), tag_gt)
+        }
+    }
     lhs := lower_expr(fb, b.left)
 
     #partial switch b.kind {
@@ -1305,6 +1317,9 @@ lower_field_access :: proc(fb: ^FnBuilder, e: FieldAccess, ty: IRTypeId) -> IREx
         base_gt = pointee
     }
     
+    if is_tagged_union(get_type(base_gt)) {
+        return lower_tagged_projection(fb, base, base_gt, e.field, ty)
+    }
     if get_type(base_gt).kind == .Union {
         found := false
         for f in get_type(base_gt).union_fields {
@@ -1495,7 +1510,39 @@ lower_union_lit :: proc(fb: ^FnBuilder, e: AggregateLit, gt: TypeId, ty: IRTypeI
 lower_aggregate :: proc(fb: ^FnBuilder, id: ExprId, e: AggregateLit, gt: TypeId, ty: IRTypeId) -> IRExpr {
     l := fb.l
     st := get_type(gt)
+    if is_result_record(st) {
+        // Sequence explicitly. C aggregate initializers need not run left to right.
+        fields := st.structure.fields
+        elems := make([]IRExpr, len(fields))
+        for field, i in fields {
+            value: ExprId
+            if len(e.positional) > 0 {
+                value = e.positional[i].expr
+            } else {
+                value = e.fields[field.name].expr
+            }
+            init := lower_expr_to(fb, value, field.type)
+            tmp := new_local(fb, "$result", init.type)
+            emit(fb, IRLet{local=tmp, init=init})
+            elems[i] = IRExpr{init.type, IRLocalRef{tmp}}
+        }
+        return IRExpr{ty, IRAggregate{elems}}
+    }
     if st.kind == .Union do return lower_union_lit(fb, e, gt, ty)
+    if is_tagged_union(st) {
+        fields := st.structure.fields
+        storage := fields[1].type
+        variants := get_type(storage).union_fields
+        for variant, index in variants {
+            if variant.name in e.fields {
+                pair := make([]IRExpr, 2)
+                pair[0] = enum_const(lower_type(l, fields[0].type), i64(index))
+                pair[1] = lower_union_lit(fb, e, storage, lower_type(l, storage))
+                return IRExpr{ty, IRAggregate{pair}}
+            }
+        }
+        gala_panic("Missing checked tagged union variant")
+    }
     if st.kind != .Struct do gala_panic("aggregate literal of a non-struct type")
 
     elems := make([]IRExpr, len(st.structure.fields))
@@ -1682,4 +1729,34 @@ lower_c_vararg :: proc(fb: ^FnBuilder, id: ExprId) -> IRExpr {
         return IRExpr{l.t_i32, IRConvert{.ZExt, new_expr_from(e)}}
     }
     return e
+}
+
+// Snapshot exactly once, even for calls. The load must stay inside the branch.
+// IRSeq keeps the entire operation inside short-circuit and loop expressions.
+lower_tagged_projection :: proc(fb: ^FnBuilder, base: IRExpr, gt: TypeId, name: string, result_ty: IRTypeId) -> IRExpr {
+    l := fb.l
+    fields := get_type(gt).structure.fields
+    variants := get_type(fields[1].type).union_fields
+    index, found := find_field(variants, name)
+    if !found do gala_panic("Missing checked tagged union field", name)
+
+    src := new_local(fb, "$tagged", base.type)
+    dst := new_local(fb, "$projection", result_ty)
+    snapshot := IRExpr{base.type, IRLocalRef{src}}
+    result := IRExpr{result_ty, IRLocalRef{dst}}
+    tag_ty := lower_type(l, fields[0].type)
+    tag := IRExpr{tag_ty, IRField{new_expr_from(snapshot), 0}}
+    expected := enum_const(tag_ty, i64(index))
+    matches := IRExpr{l.t_bool, IRBinary{.Eq, new_expr_from(tag), new_expr_from(expected)}}
+    storage := IRExpr{lower_type(l, fields[1].type), IRField{new_expr_from(snapshot), 1}}
+    pair := make([]IRExpr, 2)
+    pair[0] = IRExpr{l.t_bool, IRBoolLit{true}}
+    pair[1] = union_field_ref(fb, storage, lower_type(l, variants[index].type))
+    hit := make([]IRStmt, 1)
+    hit[0] = IRAssign{target=new_expr_from(result), value=IRExpr{result_ty, IRAggregate{pair}}}
+    steps := make([]IRStmt, 3)
+    steps[0] = IRLet{local=src, init=base}
+    steps[1] = IRLet{local=dst, init=IRExpr{result_ty, IRZero{}}}
+    steps[2] = IRIf{cond=matches, then_body=hit}
+    return IRExpr{result_ty, IRSeq{steps, new_expr_from(result)}}
 }

@@ -227,8 +227,8 @@ lex_file :: proc(buf: []byte) -> [dynamic]Token {
             after_at := len(tokens) > 0 && is_symbol(tokens[len(tokens)-1], "@")
 
             if ident == "_" {
-                highlight_lines(current_file, span)
-                gala_panic("invalid ident \"_\".")
+                // Only the assignment parser accepts a bare discard.
+                append(&tokens, Token{span=span, kind=.Symbol, text=ident})
             } else if ident == "link" && after_at {
                 // `link` is only special as `@link(...)`
                 append(&tokens, Token{span=span, kind=.Link, kw=.Invalid})

@@ -1,6 +1,7 @@
 import "core/core.gala"
 import "core/fmt.gala"
 fn main(): cint {
+    _ := 123
     println("Hello, world!")
     return 0
 }

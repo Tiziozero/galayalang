@@ -100,6 +100,15 @@ tts :: proc(t: TypeId) -> string {
 
     case .Struct:
         sb := strings.builder_make()
+        if is_result_record(ty) {
+            strings.write_string(&sb, "(")
+            for field, i in ty.structure.fields {
+                if i > 0 do strings.write_string(&sb, ", ")
+                strings.write_string(&sb, tts(field.type))
+            }
+            strings.write_string(&sb, ")")
+            return strings.to_string(sb)
+        }
         strings.write_string(&sb, "struct { ")
 
         for field, i in ty.structure.fields {

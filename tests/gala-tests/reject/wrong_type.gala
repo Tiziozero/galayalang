@@ -1,0 +1,5 @@
+// ASTRSA<GPT-6>: Reject a boolean assigned to a declared integer.
+fn main(): i32 {
+    amount: i64 = true;
+    return 0;
+}

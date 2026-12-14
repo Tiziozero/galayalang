@@ -313,6 +313,7 @@ clone_stmt :: proc(c: ^Context, id: StmtId) -> StmtId {
     case VarDec:
         n := s
         n.type = clone_maybe_type(c, s.type)
+        n.destination = clone_maybe_expr(c, s.destination)
         n.value = clone_expr(c, s.value)
         return put_stmt(c, n, id)
 

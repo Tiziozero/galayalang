@@ -3,6 +3,7 @@ package main
 import "core:path/filepath"
 
 import "core:strings"
+import "core:fmt"
 
 Parser :: struct {
     file:   string,
@@ -841,7 +842,8 @@ parse_type :: proc(p: ^Parser) -> TypeSpecifier {
     case is_kw(tok, .Fn):
         consume_token(p)
         sig := new(FnDecSignature, context.allocator)
-        sig^ = parse_params_dec(p)
+        // ASTRSA<GPT-6>: A comma after a callback type belongs to the enclosing list.
+        sig^ = parse_params_dec(p, false)
         return FnSpecifier{span=tok.span, signature=sig}
 
     case is_symbol(tok, "["):
@@ -978,14 +980,15 @@ parse_block :: proc(p: ^Parser) -> Block {
     stmts := new_list(StmtId)
     for !is_symbol(current_token(p), "}") && current_token(p).kind != .EOF {
         if accept_symbol(p, ";") do continue // stray `;`
-        append(&stmts, parse_stmt(p))
+        last := parse_stmt(p, &stmts)
+        append(&stmts, last)
     }
     expect_symbol(p, "}")
     p.ignore_struct_lit = prev
     return Block{stmts=stmts[:]}
 }
 
-parse_stmt :: proc(p: ^Parser) -> StmtId {
+parse_stmt :: proc(p: ^Parser, prefix: ^[dynamic]StmtId) -> StmtId {
     tok := current_token(p)
     next := next_token(p)
 
@@ -1001,7 +1004,7 @@ parse_stmt :: proc(p: ^Parser) -> StmtId {
     case is_kw(tok, .Break), is_kw(tok, .Continue):
         return parse_loop_jump(p)
     }
-    return parse_expr_stmt(p)
+    return parse_expr_stmt(p, prefix)
 }
 
 // `name := expr` or `name: type = expr`
@@ -1024,7 +1027,14 @@ parse_return :: proc(p: ^Parser) -> StmtId {
         return add_stmt(Return{expr=nil}, span_between(kw.span, end_stmt(p)))
     }
     e := parse_expr(p)
-    return add_stmt(Return{expr=e}, span_between(kw.span, end_stmt(p)))
+    multiple := is_symbol(current_token(p), ",")
+    if multiple {
+        values := parse_value_tail(p, e)
+        parts := make([]FieldInit, len(values))
+        for value, i in values do parts[i] = FieldInit{value, span_of(value)}
+        e = add_expr(AggregateLit{positional=parts}, span_between(span_of(e), prev_token_span(p)))
+    }
+    return add_stmt(Return{expr=e, multiple=multiple}, span_between(kw.span, end_stmt(p)))
 }
 
 parse_if :: proc(p: ^Parser) -> StmtId {
@@ -1089,10 +1099,32 @@ parse_loop_jump :: proc(p: ^Parser) -> StmtId {
     return add_stmt(ContinueStmt{}, span)
 }
 
+// Recognise a discard only in target position. Ordinary expressions,
+// parameters and field names still cannot use a bare underscore.
+parse_assignment_target :: proc(p: ^Parser) -> ExprId {
+    if is_symbol(current_token(p), "_") {
+        blank := consume_token(p)
+        return add_expr(Symbol{"_"}, blank.span)
+    }
+    return parse_expr(p)
+}
+
 // Expression statement, `a = b` or `a += b`
-parse_expr_stmt :: proc(p: ^Parser) -> StmtId {
-    expr := parse_expr(p)
+parse_expr_stmt :: proc(p: ^Parser, prefix: ^[dynamic]StmtId) -> StmtId {
+    discard := is_symbol(current_token(p), "_")
+    expr := parse_assignment_target(p)
     start := span_of(expr)
+    if is_symbol(current_token(p), ",") {
+        return parse_parallel(p, prefix, expr)
+    }
+    if discard {
+        if !accept_symbol(p, "=") && !accept_symbol(p, ":=") {
+            fail_at(start, "A discard is only valid as an assignment target.")
+        }
+        value := parse_expr(p)
+        return add_stmt(VarDec{name=fmt.aprintf("$discard%d", start.start), value=value},
+                        span_between(start, end_stmt(p)))
+    }
 
     if accept_symbol(p, "=") {
         value := parse_expr(p)
@@ -1132,7 +1164,8 @@ parse_expr_stmt :: proc(p: ^Parser) -> StmtId {
 // The default is stored as the expression as written; filling in omitted
 // arguments at call sites is left to whoever handles calls. For `name := default`,
 // `inferred` is set and `t` is only a placeholder: the type comes from `default`.
-parse_params_dec :: proc(p: ^Parser) -> FnDecSignature {
+// ASTRSA<GPT-6>: Only declarations and function literals own bare result lists.
+parse_params_dec :: proc(p: ^Parser, allow_bare_results := true) -> FnDecSignature {
     f := FnDecSignature{}
     params := new_list(FnDecParam)
     seen_default := false
@@ -1205,7 +1238,8 @@ parse_params_dec :: proc(p: ^Parser) -> FnDecSignature {
     end := expect_symbol(p, ")")
     f.params = params[:]
     if accept_symbol(p, ":") {
-        f.ret_ty = parse_type(p)
+        // ASTRSA<GPT-6>: Pass the signature context to the result parser.
+        f.ret_ty = parse_result_type(p, allow_bare_results)
     }
     return f
 }
@@ -1280,6 +1314,7 @@ parse_module_kw :: proc(p: ^Parser) -> ItemId {
     #partial switch current_token(p).kw {
     case .Alias:  return parse_type_alias(p)
     case .Struct: return parse_struct_dec(p)
+    case .Union:  return parse_tagged_union_dec(p)
     case .Enum:   return parse_enum_dec(p)
     case .Fn:     return parse_fn_item(p, false)
     case .Export:
@@ -1562,3 +1597,126 @@ parse_tokens :: proc(file_name: string, tokens: []Token) -> AST {
     parse_item_list(&p, &items, false)
     return AST{items=items}
 }
+
+// A named union is nominal. Anonymous 'union {...}' remains raw storage.
+// Reuse StructDec so forward declarations, imports and layout keep working.
+parse_tagged_union_dec :: proc(p: ^Parser) -> ItemId {
+    kw := consume_token(p)
+    name := expect_ident(p)
+    if turbofish_ahead(p) != 0 {
+        fail_at(name.span, "Generic tagged unions are not supported yet.")
+    }
+    variants, close := parse_struct_body(p)
+    span := span_between(kw.span, close.span)
+    if len(variants) == 0 do fail_at(span, "A tagged union needs at least one variant.")
+    members := make([]EnumMember, len(variants))
+    for v, i in variants {
+        if ts_is_generic(v.t) do fail_at(v.span, "Expected a concrete variant type.")
+        members[i] = EnumMember{name=v.name, span=v.span}
+    }
+    fields := make([]StructField, 2)
+    fields[0] = StructField{name="$discriminant", t=EnumSpecifier{members=members, span=span}, span=span}
+    fields[1] = StructField{name=TAGGED_STORAGE, t=UnionSpecifier{fields=variants, span=span}, span=span}
+    return add_item(StructDec{name=name.text, fields=fields}, name.span)
+}
+
+// Arity is part of the private field name. A two-place unpack cannot
+// accidentally consume the first two elements of a three-result call.
+result_slot :: proc(count, index: int) -> string {
+    return fmt.aprintf("$result%d_%d", count, index)
+}
+
+// ASTRSA<GPT-6>: Parse fn f(): T, U while retaining grouped results for
+// compatibility and nested function types. parse_type consumes internal commas.
+parse_result_type :: proc(p: ^Parser, allow_bare_results: bool) -> TypeSpecifier {
+    start := current_token(p).span
+    grouped := accept_symbol(p, "(")
+    first := parse_type(p)
+    if !grouped && (!allow_bare_results || !is_symbol(current_token(p), ",")) {
+        return first
+    }
+
+    fields := new_list(StructField)
+    append(&fields, StructField{t=first, span=type_specifier_span(first)})
+    for accept_symbol(p, ",") {
+        t := parse_type(p)
+        append(&fields, StructField{t=t, span=type_specifier_span(t)})
+    }
+    if grouped do expect_symbol(p, ")")
+    if len(fields) < 2 do fail_at(start, "Expected at least two result types.")
+    for &field, i in fields do field.name = result_slot(len(fields), i)
+    return StructSpecifier{fields=fields[:], span=span_between(start, prev_token_span(p))}
+}
+
+parse_value_tail :: proc(p: ^Parser, first: ExprId) -> []ExprId {
+    values := new_list(ExprId)
+    append(&values, first)
+    for accept_symbol(p, ",") do append(&values, parse_expr(p))
+    return values[:]
+}
+
+// Expand before resolution so generic cloning and scope checking see ordinary
+// statements. All destinations and RHS expressions are evaluated exactly once.
+parse_parallel :: proc(p: ^Parser, prefix: ^[dynamic]StmtId, first: ExprId) -> StmtId {
+    lhs := new_list(ExprId)
+    append(&lhs, first)
+    for accept_symbol(p, ",") do append(&lhs, parse_assignment_target(p))
+    declare := accept_symbol(p, ":=")
+    if !declare do expect_symbol(p, "=")
+    initial := parse_expr(p)
+    rhs := parse_value_tail(p, initial)
+    span := span_between(span_of(first), end_stmt(p))
+    if len(rhs) != 1 && len(rhs) != len(lhs) {
+        fail_at(span, "Different numbers of targets and values.")
+    }
+
+    targets := make([]ExprId, len(lhs))
+    names := make([]string, len(lhs))
+    for dst, i in lhs {
+        at := span_of(dst)
+        sym, ident := get_expr(dst).(Symbol)
+        if ident && sym.name == "_" do continue
+        if declare {
+            if !ident do fail_at(at, "A declaration needs names on the left.")
+            names[i] = sym.name
+        } else {
+            name := fmt.aprintf("$dest%d_%d", span.start, i)
+            address := add_expr(Reference{dst}, at)
+            append(prefix, add_stmt(VarDec{name=name, value=address}, at))
+            targets[i] = add_expr(Deref{add_expr(Symbol{name}, at)}, at)
+            names[i] = name
+        }
+    }
+
+    temps := make([]string, len(rhs))
+    for value, i in rhs {
+        name := fmt.aprintf("$saved%d_%d", span.start, i)
+        temp := VarDec{name=name, value=value}
+        if len(rhs) > 1 && !declare && names[i] != "" {
+            temp.destination = add_expr(Symbol{names[i]}, span_of(lhs[i]))
+        }
+        temps[i] = name
+        append(prefix, add_stmt(temp, span_of(value)))
+    }
+    last: StmtId
+    for dst, i in lhs {
+        at := span_of(dst)
+        source := temps[0]
+        if len(rhs) > 1 do source = temps[i]
+        value := add_expr(Symbol{source}, at)
+        if len(rhs) == 1 {
+            value = add_expr(FieldAccess{target=value, field=result_slot(len(lhs), i), unpack_count=len(lhs)}, at)
+        }
+        if names[i] == "" {
+            // Still check the result count, even for an all-discard unpack.
+            last = add_stmt(VarDec{name=fmt.aprintf("$discard%d_%d", span.start, i), value=value}, at)
+        } else if declare {
+            last = add_stmt(VarDec{name=names[i], value=value}, at)
+        } else {
+            last = add_stmt(Assignment{target=targets[i], value=value}, at)
+        }
+        if i+1 < len(lhs) do append(prefix, last)
+    }
+    return last
+}
+

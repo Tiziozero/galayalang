@@ -1,0 +1,8 @@
+// ASTRSA<GPT-6>: Reject a nested declaration of an outer local.
+fn main(): i32 {
+    count := 1;
+    if count > 0 {
+        count := 2;
+    }
+    return 0;
+}

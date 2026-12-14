@@ -105,6 +105,7 @@ TakeSlice :: struct {
 FieldAccess :: struct {
     target: ExprId,
     field:  string,
+    unpack_count: int, // nonzero only on compiler-generated result accesses
 }
 // `.RED`: an enum member whose enum type comes from the context
 // (`c: Color = .RED`, `c == .RED`, `f(.RED)`). The type checker resolves it
@@ -252,13 +253,16 @@ VarDec :: struct {
     name:  string,
     type:  Maybe(TypeSpecifier),
     value: ExprId,
+    // For parallel assignment temporaries, the captured destination pointer
+    // provides the expected type before any stores take place.
+    destination: Maybe(ExprId),
 }
 Assignment :: struct {
     kind:         BinopKind,
     compound:     bool,
     target, value: ExprId,
 }
-Return :: struct { expr: Maybe(ExprId) }
+Return :: struct { expr: Maybe(ExprId), multiple: bool }
 BreakStmt :: struct { label: string }
 ContinueStmt :: struct { label: string }
 

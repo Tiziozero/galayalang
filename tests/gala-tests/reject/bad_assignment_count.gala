@@ -1,0 +1,5 @@
+// ASTRSA<GPT-6>: Reject mismatched parallel expression counts.
+fn main(): i32 {
+    a, b := 1, 2, 3;
+    return 0;
+}

@@ -693,6 +693,14 @@ resolve_type_specifier :: proc(s: ^Scope, t: TypeSpecifier, allow_generic_dec :=
             gala_panic("Anonymous structs can't be generic.")
         }
         fields := resolve_anon_fields(s, k.fields, "struct", k.span)
+        if len(fields) >= 2 && fields[0].name == result_slot(len(fields), 0) {
+            for field, index in fields {
+                if is_void(field.type) {
+                    highlight_lines(k.fields[index].span)
+                    gala_panic("A result slot cannot have type void.")
+                }
+            }
+        }
         return intern_type({kind = .Struct, structure = {
             fields       = fields,
             is_generic   = false,
@@ -1387,6 +1395,7 @@ resolve_stmt :: proc(s: ^Scope, id: StmtId) {
     #partial switch i in get_stmt(id) {
     case VarDec: {
         o := Object { kind=.Variable, name=i.name, read_only=.No };
+        if dest, ok := i.destination.(ExprId); ok do resolve_expr(s, dest)
         if ts, ok := i.type.(TypeSpecifier); ok {
             o.type = resolve_type_specifier(s, ts, allow_generic_dec=false);
         }
@@ -1595,6 +1604,10 @@ resolve_items :: proc(s: ^ModuleScope, items: []ItemId) {
             // resolve args, first, resolve return type, resolve body
             oid, ok := ctx.item_objects[id]; assert(ok);
             tyid, fn_scope, is_generic := resolve_function_item_signature(s, i.signature, id)
+            if i.name == "main" && is_result_record(get_type(get_type(tyid).fn.ret_ty)) {
+                highlight_lines(get_span(id))
+                gala_panic("The entry point cannot return multiple values.")
+            }
             get_obj(oid).type = tyid
             if is_generic { 
                 // next one
@@ -1721,6 +1734,20 @@ resolve_module_ast :: proc(ast: ^AST, path: string) -> ModId {
 
     // 2. resolve items
     resolve_items(decs, ast.items[:])
+
+    // A later declaration may complete a by-value cycle. Validate only once
+    // all forward types in this module have their final fields.
+    for id in ast.items {
+        if _, named := get_item(id).(StructDec); !named do continue
+        st := get_type(get_ctx().item_types[id])
+        if !is_tagged_union(st) do continue
+        for variant in get_type(st.structure.fields[1].type).union_fields {
+            if _, _, sized := type_size_align(variant.type); !sized {
+                highlight_lines(get_span(id))
+                gala_panicf("Variant {} needs a sized payload. Use a pointer for recursion.", variant.name)
+            }
+        }
+    }
 
     // get_ctx().mods[mid] = Module{decs, ast, path}
     delete_key(&resolving_scopes, mid)

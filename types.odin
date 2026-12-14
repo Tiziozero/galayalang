@@ -587,6 +587,7 @@ cast_fields :: proc(id: TypeId) -> ([]Field, bool) {
     t := get_type(id)
     #partial switch t.kind {
     case .Struct:
+        if is_tagged_union(t) do return nil, false
         return t.structure.fields, true
     case .Slice, .String:
         f := make([]Field, 2)
@@ -970,3 +971,18 @@ intern_type :: proc(t: Type) -> TypeId {
     return TypeId(len(get_ctx().types)-1)
 }
 
+
+// '$' cannot occur inside a Gala identifier. Only the parser creates this field.
+TAGGED_STORAGE :: "$payload"
+
+is_tagged_union :: proc(t: ^Type) -> bool {
+    return t.kind == .Struct && !t.structure.is_anonymous &&
+           len(t.structure.fields) == 2 && t.structure.fields[1].name == TAGGED_STORAGE
+}
+
+// Only compiler-generated anonymous records have private result slots.
+is_result_record :: proc(t: ^Type) -> bool {
+    fields := t.structure.fields
+    return t.kind == .Struct && t.structure.is_anonymous && len(fields) >= 2 &&
+           fields[0].name == result_slot(len(fields), 0)
+}

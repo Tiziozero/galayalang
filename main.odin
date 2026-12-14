@@ -113,6 +113,8 @@ handle_file :: proc(from, file_name: string) -> string {
 print_usage :: proc() {
     gala_infof("Gala Version {}", VERSION)
     gala_infof("usage: galac <file.gala> [options]")
+    gala_infof("       galac clean     empty .gala_build in the current directory")
+    gala_infof("C, object, assembly and LLVM outputs default to .gala_build unless -o is set.")
     gala_infof("")
     gala_infof("output kind (pick at most one):")
     gala_infof("  (default)            compile and link an executable")
@@ -326,6 +328,8 @@ append_common_flags :: proc(cmd: ^[dynamic]string, o: CliOptions) {
         append(cmd, "-target", o.target)
     }
     append(cmd, "-std=gnu11", opt_flag(o))
+    // Generated C now lives one directory below project headers.
+    append(cmd, "-iquote", ".")
     if o.debug_info || !o.release {
         append(cmd, "-g")
     }
@@ -480,6 +484,32 @@ builtin_span :: proc(name: string) -> Span {
 new_builtin_type :: proc(ctx: ^Context, t: Type) {
     new_type(&ctx.base_mod, t, builtin_span(t.name))
 }
+GALA_BUILD_DIR :: ".gala_build"
+
+ensure_build_dir :: proc() {
+    if !os.exists(GALA_BUILD_DIR) {
+        if err := os.make_directory(GALA_BUILD_DIR); err != nil && !os.exists(GALA_BUILD_DIR) {
+            gala_panic("Cannot create .gala_build:", err)
+        }
+    }
+    info, err := os.lstat(GALA_BUILD_DIR, context.allocator)
+    if err != nil do gala_panic("Cannot inspect .gala_build:", err)
+    if info.type != .Directory do gala_panic(".gala_build must be a directory, not a file or symlink")
+}
+
+clean_build_dir :: proc() {
+    ensure_build_dir()
+    entries, err := os.read_directory_by_path(GALA_BUILD_DIR, -1, context.allocator)
+    if err != nil do gala_panic("Cannot read .gala_build:", err)
+    for entry in entries {
+        if entry.name == "." || entry.name == ".." do continue
+        path, _ := filepath.join({GALA_BUILD_DIR, entry.name})
+        if remove_err := os.remove_all(path); remove_err != nil {
+            gala_panic("Cannot remove build entry:", path, remove_err)
+        }
+    }
+}
+
 main :: proc() {
     general_arena := mem.Dynamic_Arena{};
     mem.dynamic_arena_init(&general_arena, );
@@ -489,6 +519,10 @@ main :: proc() {
      context.user_ptr = &ctx;
     ctx.debug = false;
     ctx.backend = .C
+    if len(os.args) == 2 && os.args[1] == "clean" {
+        clean_build_dir()
+        return
+    }
     opts := cli_options()
 
     if opts.version {
@@ -549,7 +583,7 @@ main :: proc() {
     }
 
     // base name: the -o path without its extension, otherwise the input
-    // file's name. The generated C file is `<base>.c`
+    // file's name. Keep output directories out of intermediate filenames.
     if opts.output != "" {
         ctx.program_name = strip_ext(opts.output)
     } else {
@@ -559,9 +593,12 @@ main :: proc() {
         ctx.program_name = "main"
     }
 
+    ensure_build_dir()
+    build_base, _ := filepath.join({GALA_BUILD_DIR, filepath.base(ctx.program_name)})
     out_path := opts.output
     if out_path == "" {
-        out_path = default_output_path(ctx.program_name, kind, tos)
+        base := ctx.program_name if kind == .Executable || kind == .Shared || kind == .Static else build_base
+        out_path = default_output_path(base, kind, tos)
     }
 
     get_ctx().entry_file = resolve_import_path("", opts.file);
@@ -639,14 +676,14 @@ main :: proc() {
 
     // -emit-c writes the C file straight to the output path, everything
     // else goes through an intermediate `<base>.c`
-    cfile := out_path if kind == .C_Source else fmt.aprintf("%s.c", ctx.program_name)
+    cfile := out_path if kind == .C_Source else fmt.aprintf("%s.c", build_base)
     // ASTRA 6.2 FIX: never use the final output as the intermediate C file.
     if kind != .C_Source && cfile == out_path {
         cfile = strings.concatenate({out_path, ".gala.c"})
     }
     if kind != .C_Source {
         for n := 1; os.exists(cfile) || cfile == out_path; n += 1 {
-            cfile = fmt.aprintf("%s.gala.%d.c", ctx.program_name, n)
+            cfile = fmt.aprintf("%s.gala.%d.c", build_base, n)
         }
     }
     emit_c(program_ir, cfile)
@@ -691,10 +728,10 @@ main :: proc() {
         if kind == .Object do write_links_file(out_path, opts)
 
     case .Static:
-        obj_file := strings.concatenate({ctx.program_name, ".obj" if tos == .Windows else ".o"})
+        obj_file := strings.concatenate({build_base, ".obj" if tos == .Windows else ".o"})
 
         for n := 1; obj_file == out_path || os.exists(obj_file); n += 1 {
-            obj_file = fmt.aprintf("%s.gala.%d%s", ctx.program_name, n, ".obj" if tos == .Windows else ".o")
+            obj_file = fmt.aprintf("%s.gala.%d%s", build_base, n, ".obj" if tos == .Windows else ".o")
         }
         cmd := make([dynamic]string)
         append(&cmd, cc)
@@ -725,4 +762,3 @@ main :: proc() {
     if get_ctx().debug do print_loc()
     debugln("Finished compiling");
 }
-

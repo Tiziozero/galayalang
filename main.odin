@@ -362,13 +362,20 @@ lib_arg :: proc(lib: string, msvc: bool = false) -> string {
     if lib == "m" || lib == "-lm" {
         return "" if msvc else "-lm"
     }
-    if strings.has_prefix(lib, "-l") && len(lib) > 2 && !strings.has_prefix(lib, "-l:") {
-        if msvc do return strings.concatenate({lib[2:], ".lib"})
+
+    if strings.has_prefix(lib, "-") || strings.contains_any(lib, "/\\") {
         return lib
     }
-    if strings.has_prefix(lib, "-") do return lib
-    if strings.contains_any(lib, "/\\.") do return lib
-    return strings.concatenate({lib, ".lib"}) if msvc else strings.concatenate({"-l", lib})
+
+    if msvc && strings.has_suffix(lib, ".lib") {
+        return strings.concatenate({"-l", lib[:len(lib) - len(".lib")]})
+    }
+
+    if strings.contains_any(lib, ".") {
+        return lib
+    }
+
+    return strings.concatenate({"-l", lib})
 }
 
 append_link_inputs :: proc(cmd: ^[dynamic]string, o: CliOptions, msvc: bool) {

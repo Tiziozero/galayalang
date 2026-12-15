@@ -1,5 +1,5 @@
-import "core/core.gala"
-import "core/mem.gala"
+import "./core.gala"
+import "./mem.gala"
 extern fn gala_argc(): i32
 extern fn gala_argv(i: i32): ^byte
 

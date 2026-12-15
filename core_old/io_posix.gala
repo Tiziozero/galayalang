@@ -1,0 +1,114 @@
+// io_posix.gala
+//
+// POSIX half of io: the os_file_* and os_dir_* leaf functions (contract in
+// io.gala). Everything platform independent lives in io.gala.
+//
+// Needs these libc bindings from cfunctions_posix.gala: fopen, fseek, ftell,
+// fread, fwrite, fclose, SEEK_SET, SEEK_END, opendir, readdir, closedir.
+// If cfunctions declares FILE / DIR as something other than rawptr, adjust
+// the handle types here.
+
+import "./cfunctions_posix.gala";
+import "./core.gala"
+
+
+// ============================================================
+// FILES
+// ============================================================
+
+fn os_file_open(cpath: cstring): rawptr {
+    return fopen(cpath, &("rb")[0]);
+}
+
+// Opens for writing, creating the file or truncating it. 0 on failure.
+fn os_file_create(cpath: cstring): rawptr {
+    return fopen(cpath, &("wb")[0]);
+}
+
+fn os_file_size(f: rawptr): i64 {
+    fseek(f, 0, SEEK_END);
+    size := ftell(f);
+    fseek(f, 0, SEEK_SET);
+    return size;
+}
+
+fn os_file_read(f: rawptr, buf: ^byte, n: i64): i64 {
+    got := fread(buf, 1, cast(u64)n, f);
+    return cast(i64)got;
+}
+
+// Bytes written, may be short.
+fn os_file_write(f: rawptr, buf: ^byte, n: i64): i64 {
+    wrote := fwrite(buf, 1, cast(u64)n, f);
+    return cast(i64)wrote;
+}
+
+fn os_file_close(f: rawptr) {
+    fclose(f);
+}
+
+
+// ============================================================
+// DIRECTORIES
+// ============================================================
+
+// Linux (glibc) `struct dirent` layout: d_type is a byte at offset 18 and the
+// NUL-terminated d_name starts at offset 19. macOS / BSD use another layout,
+// so this file is Linux only for now.
+DIRENT_TYPE_OFFSET: u64 = 18;
+DIRENT_NAME_OFFSET: u64 = 19;
+
+struct OsDir {
+    handle: rawptr,
+    name: cstring,    // current entry's name, valid until the next os_dir_next
+    kind: i64,      // 0 unknown, 1 file, 2 dir, 3 symlink, 4 other
+}
+
+fn os_dir_make(): OsDir {
+    return OsDir{ handle = 0, name = transmute(^byte)0, kind = 0 };
+}
+
+fn dirent_byte(ent: rawptr, offset: u64): byte {
+    p := transmute(^byte)(transmute(u64)ent + offset);
+    return p^;
+}
+
+fn dirent_is_dot(ent: rawptr): bool {
+    c0 := dirent_byte(ent, DIRENT_NAME_OFFSET);
+    c1 := dirent_byte(ent, DIRENT_NAME_OFFSET + 1);
+    c2 := dirent_byte(ent, DIRENT_NAME_OFFSET + 2);
+    return c0 == 46 && (c1 == 0 || (c1 == 46 && c2 == 0));
+}
+
+fn dirent_kind_code(ent: rawptr): i64 {
+    t := dirent_byte(ent, DIRENT_TYPE_OFFSET);
+    if t == 8 { return 1; }     // DT_REG
+    if t == 4 { return 2; }     // DT_DIR
+    if t == 10 { return 3; }    // DT_LNK
+    if t == 0 { return 0; }     // DT_UNKNOWN
+    return 4;
+}
+
+fn os_dir_open(cpath: cstring, d: ^OsDir): bool {
+    h := opendir(cpath);
+    if h == 0 { return false; }
+    d^.handle = h;
+    return true;
+}
+
+// Moves to the next entry, skipping "." and "..". False at the end.
+fn os_dir_next(d: ^OsDir): bool {
+    ent := readdir(d^.handle);
+    while ent != 0 && dirent_is_dot(ent) {
+        ent = readdir(d^.handle);
+    }
+    if ent == 0 { return false; }
+    d^.name = transmute(^byte)(transmute(u64)ent + DIRENT_NAME_OFFSET);
+    d^.kind = dirent_kind_code(ent);
+    return true;
+}
+
+fn os_dir_close(d: ^OsDir) {
+    closedir(d^.handle);
+    d^.handle = 0;
+}

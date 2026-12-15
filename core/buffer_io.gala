@@ -2,7 +2,7 @@
 //
 // A growable byte buffer with a write side (append) and a read cursor.
 //
-//   b := buffer_make();
+//   b := buffer_make(64, heap_allocator());
 //   buffer_write_string(&b, "GET /index.html HTTP/1.1\r\n");
 //   buffer_write_i64(&b, 42);
 //   buffer_printfmt(&b, "{} + {} = {}", 1, 2, 3);
@@ -57,6 +57,10 @@ fn buffer_as_string(v: []byte): string {
 // ============================================================
 
 fn buffer_make(capacity: i64, allocator: Allocator): Buffer {
+    return buffer_make_with_allocator(capacity, allocator);
+}
+
+fn buffer_make_with_allocator(capacity: i64, allocator: Allocator): Buffer {
     b := Buffer{
         data = NULL,
         length = 0,
@@ -73,13 +77,21 @@ fn buffer_make(capacity: i64, allocator: Allocator): Buffer {
 
 // Copy of `s` as the buffer's content, read cursor at the start.
 fn buffer_from_string(s: string, allocator: Allocator): Buffer {
-    b := buffer_make(len(s), allocator);
+    return buffer_from_string_with_allocator(s, allocator);
+}
+
+fn buffer_from_string_with_allocator(s: string, allocator: Allocator): Buffer {
+    b := buffer_make_with_allocator(len(s), allocator);
     buffer_write_string(&b, s);
     return b;
 }
 
 fn buffer_from_bytes(data: []byte, allocator: Allocator): Buffer {
-    b := buffer_make(len(data), allocator);
+    return buffer_from_bytes_with_allocator(data, allocator);
+}
+
+fn buffer_from_bytes_with_allocator(data: []byte, allocator: Allocator): Buffer {
+    b := buffer_make_with_allocator(len(data), allocator);
     buffer_write_bytes(&b, data);
     return b;
 }
@@ -222,6 +234,10 @@ fn buffer_unread_string(b: ^Buffer): string {
 
 // Copy of everything written so far.
 fn buffer_to_string(b: ^Buffer, allocator: Allocator): string {
+    return buffer_to_string_with_allocator(b, allocator);
+}
+
+fn buffer_to_string_with_allocator(b: ^Buffer, allocator: Allocator): string {
     return clone_string(buffer_string(b), allocator);
 }
 

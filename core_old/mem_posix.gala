@@ -1,0 +1,59 @@
+// mem_posix.gala
+//
+// POSIX half of mem: the os_* contract and raw memory ops on top of libc.
+// Everything platform independent (allocators, arenas, pools...) lives in
+// mem.gala. This file only needs the libc bindings in cfunctions_posix.gala
+// (calloc, realloc, free, memmove, memset, memcmp).
+
+forward import "./cfunctions_posix.gala";
+
+
+// ============================================================
+// Raw memory ops
+// ============================================================
+
+fn mem_copy(dst: rawptr, src: rawptr, n: u64) {
+    memmove(dst, src, n);
+}
+
+fn mem_zero(p: rawptr, n: u64) {
+    memset(p, 0, n);
+}
+
+fn mem_set(p: rawptr, value: i32, n: u64) {
+    memset(p, value, n);
+}
+
+fn mem_equal(a: rawptr, b: rawptr, n: u64): bool {
+    return memcmp(a, b, n) == 0;
+}
+
+
+// ============================================================
+// OS heap (libc)
+// ============================================================
+
+// Zeroed memory, 16-aligned, or 0.
+fn os_alloc(size: u64): rawptr {
+    return calloc(1, size);
+}
+
+// Grows or shrinks `old` (which may be 0), zeroing the new bytes. On failure
+// returns 0 and `old` is still valid.
+fn os_realloc(old: rawptr, old_size: u64, size: u64): rawptr {
+    if old == 0 {
+        return calloc(1, size);
+    }
+    p := realloc(old, size);
+    if p != 0 && size > old_size {
+        mem_zero(transmute(rawptr)(transmute(u64)p + old_size), size - old_size);
+    }
+    return p;
+}
+
+// `size` is unused by libc's free; Windows doesn't need it either.
+fn os_free(p: rawptr, size: u64) {
+    if p != 0 {
+        free(p);
+    }
+}

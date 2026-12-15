@@ -1,0 +1,55 @@
+// core_posix.gala
+//
+// POSIX half of core. Everything platform independent lives in core.gala.
+
+forward import "./cfunctions_posix.gala";
+
+// Pointer to the first element, or 0 if the slice is empty.
+fn _raw_data(v: []$T): ^T {
+    if len(v) == 0 { return cast(^T)0; }
+    return &v[0];
+}
+
+
+// ============================================================
+// FD OUTPUT
+// ============================================================
+
+// Writes all of `data` to `fd`, retrying on short writes.
+// Returns the byte count written, or -1 on error.
+fn write_fd(fd: i32, data: []byte): i64 {
+    total: i64 = 0;
+    size := len(data);
+    while total < size {
+        rest := data[total:];
+        written := write(fd, _raw_data(rest), len(rest));
+        if written <= 0 {
+            return -1;
+        }
+        total += written;
+    }
+    return total;
+}
+
+
+// ============================================================
+// TIME
+// ============================================================
+
+struct Timespec {
+    tv_sec: i64,
+    tv_nsec: i64,
+}
+
+extern fn nanosleep(req: ^Timespec, rem: ^Timespec): i32;
+
+fn sleep_ms(ms: i64) {
+    if ms <= 0 {
+        return;
+    }
+    ts := Timespec{ tv_sec = ms / 1000, tv_nsec = (ms % 1000) * 1000000 };
+    // req and rem may alias, so after an early wakeup ts holds the time
+    // left. The only possible error is EINTR, so -1 means "go again".
+    while nanosleep(&ts, &ts) == -1 {
+    }
+}

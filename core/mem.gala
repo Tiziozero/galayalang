@@ -1,18 +1,7 @@
 // mem.gala
 //
 // Memory helpers and allocators, modelled on Odin's allocator interface.
-// Platform independent: the OS specific parts live in mem_posix.gala /
-// mem_windows.gala, which provide exactly these:
-//
-//   fn os_alloc(size: u64): rawptr                      // zeroed, or 0
-//   fn os_realloc(old: rawptr, old_size: u64,
-//                 new_size: u64): rawptr                // new bytes zeroed; 0 on
-//                                                       // failure, `old` stays valid
-//   fn os_free(p: rawptr, size: u64)                    // freeing 0 is a no-op
-//   fn mem_copy(dst: rawptr, src: rawptr, n: u64)       // overlap safe
-//   fn mem_zero(p: rawptr, n: u64)
-//   fn mem_set(p: rawptr, value: i32, n: u64)
-//   fn mem_equal(a: rawptr, b: rawptr, n: u64): bool
+// Heap and raw memory operations use the shared C runtime.
 //
 // An Allocator is a callback plus a data pointer. Every operation goes
 // through the callback with a mode:
@@ -42,14 +31,68 @@
 //
 //   All allocation calls require an explicit allocator.
 
-@if (WINDOWS) {
-    forward import "./mem_windows.gala";
-} else {
-    forward import "./mem_posix.gala";
-}
-
+forward import "./libc.gala";
 import "./core.gala";
 import "./fmt.gala";
+
+
+// ============================================================
+// Raw memory ops
+// ============================================================
+
+fn mem_copy(dst: rawptr, src: rawptr, n: u64) {
+    if n == 0 { return; }
+    memmove(dst, src, n);
+}
+
+fn mem_zero(p: rawptr, n: u64) {
+    if n == 0 { return; }
+    memset(p, 0, n);
+}
+
+fn mem_set(p: rawptr, value: i32, n: u64) {
+    if n == 0 { return; }
+    memset(p, value, n);
+}
+
+fn mem_equal(a: rawptr, b: rawptr, n: u64): bool {
+    if n == 0 { return true; }
+    return memcmp(a, b, n) == 0;
+}
+
+
+// ============================================================
+// OS heap (libc)
+// ============================================================
+
+// Zeroed memory, 16-aligned, or 0.
+fn os_alloc(size: u64): rawptr {
+    return calloc(1, size);
+}
+
+// Grows or shrinks `old` (which may be 0), zeroing the new bytes. On failure
+// returns 0 and `old` is still valid. A size of 0 frees `old`.
+fn os_realloc(old: rawptr, old_size: u64, size: u64): rawptr {
+    if size == 0 {
+        os_free(old, old_size);
+        return 0;
+    }
+    if old == 0 {
+        return os_alloc(size);
+    }
+    p := realloc(old, size);
+    if p != 0 && size > old_size {
+        mem_zero(ptr_add(p, old_size), size - old_size);
+    }
+    return p;
+}
+
+// The CRT does not use the original allocation size.
+fn os_free(p: rawptr, size: u64) {
+    if p != 0 {
+        free(p);
+    }
+}
 
 
 // ============================================================

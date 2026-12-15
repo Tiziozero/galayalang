@@ -1,40 +1,6 @@
-// core.gala
-//
-// The bottom layer: aliases, constants, type-info kinds, `any` / slice /
-// pointer helpers and string primitives. Nothing here prints or allocates.
-//
-// Layout of core/ (lowest layer first; a file only imports files above it):
-//
-//   core.gala                 this file
-//     core_posix.gala         platform part of core
-//     core_windows.gala
-//   fmt.gala                  Builder, number/value formatting, print family,
-//                             panic / assert
-//   mem.gala                  allocators (heap, arena, temp, pool, tracking)
-//     mem_posix.gala          platform part of mem
-//     mem_windows.gala
-//   strings.gala              string views, search, trim, split, parse,
-//                             StringBuilder, and the allocating helpers
-//                             (clone_*, join, replace, tprint...)
-//   buffer_io.gala            growable byte Buffer with a read cursor
-//   io.gala                   files and directories
-//     io_posix.gala           platform part of io
-//     io_windows.gala
-//
-// Rule: the shared file holds everything that is the same on every platform.
-// The platform files only provide a small contract of leaf functions and
-// don't import their parent (so there are no import cycles).
-//
-// The platform files of core provide exactly these:
-//   fn write_fd(fd: i32, data: []byte): i64   // write everything, -1 on error
-//   fn sleep_ms(ms: i64)
-//   extern fn exit(code: i32)
-
-@if (WINDOWS) {
-    forward import "./core_windows.gala";
-} else {
-    forward import "./core_posix.gala";
-}
+// Primitive types and helpers. Nothing here allocates.
+// Forward the C runtime to retain existing imports such as exit and strlen.
+forward import "./libc.gala";
 
 alias int = i64;
 alias cint = i32;
@@ -123,6 +89,25 @@ fn max_i64(a: i64, b: i64): i64 {
 // ============================================================
 // RAW OUTPUT
 // ============================================================
+
+// Writes all bytes, retrying on short writes. Returns -1 on failure.
+fn write_fd(fd: i32, data: []byte): i64 {
+    total: i64 = 0;
+    while total < len(data) {
+        written := libc_write_once(fd, &data[total], len(data) - total);
+        if written <= 0 {
+            return -1;
+        }
+        total += written;
+    }
+    return total;
+}
+
+fn sleep_ms(ms: i64) {
+    if ms > 0 {
+        libc_sleep_ms(ms);
+    }
+}
 
 fn write_stdout(data: []byte): i64 {
     return write_fd(FD_STDOUT, data);

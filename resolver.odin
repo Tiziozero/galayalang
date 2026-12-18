@@ -35,6 +35,8 @@ Object :: struct {
 
 // defined here because scopes need it
 Scope :: struct {
+    // ASTRA-6.2 FIX: Identify the module boundary for noncapturing literals,
+    is_module: bool,
     objects:        map[string]ObjId,
     types:          map[string]TypeId,
     obj_forward:   map[string]ObjId,
@@ -267,7 +269,9 @@ new_scope :: proc(parent:^Scope=nil) -> Scope {
 
 new_module_scope :: proc(parent:^Scope=nil) -> ModuleScope {
     s := ModuleScope{}
+    // ASTRA-6.2 FIX: Module values remain visible across function boundaries,
     s.scope = new_scope(parent)
+    s.is_module = true
     s.parent = parent
     s.obj_forward  = make(map[string]ObjId)
     s.ty_forward   = make(map[string]TypeId)
@@ -503,7 +507,8 @@ resolve_type_specifier_old :: proc(s: ^Scope, t: TypeSpecifier, allow_generic_de
         if k.is_variadic {
             ty.fn.is_variadic = true
             ty.fn.variadic_ty = resolve_type_specifier(s, k.variadic_ty, allow_generic_dec)
-            ty.fn.effective_variadic_ty = 0
+            // ASTRA-6.2 FIX: Indirect Gala calls pack their variadic arguments into a slice,
+            ty.fn.effective_variadic_ty = slice_from(ty.fn.variadic_ty)
         }
         if rt, ok := k.ret_ty.(TypeSpecifier); ok {
             ty.fn.ret_ty = resolve_type_specifier(s, rt, false) // no generic type in return at all
@@ -658,7 +663,8 @@ resolve_type_specifier :: proc(s: ^Scope, t: TypeSpecifier, allow_generic_dec :=
         if k.is_variadic {
             ty.fn.is_variadic = true
             ty.fn.variadic_ty = resolve_type_specifier(s, k.variadic_ty, allow_generic_dec)
-            ty.fn.effective_variadic_ty = 0
+            // ASTRA-6.2 FIX: Preserve the variadic slice ABI in function types,
+            ty.fn.effective_variadic_ty = slice_from(ty.fn.variadic_ty)
         }
         if rt, ok := k.ret_ty.(TypeSpecifier); ok {
             ty.fn.ret_ty = resolve_type_specifier(s, rt, false) // no generic type in return at all
@@ -851,11 +857,32 @@ signature_is_generic :: proc(sig: FnDecSignature) -> bool {
     return false
 }
 // 10% claude
+// ASTRA-6.2 FIX: Retain lexical type bindings without importing enclosing stack variables,
+literal_decl_scope :: proc(s: ^Scope) -> Scope {
+    visible := new_scope()
+    for outer := s; outer != nil; outer = outer.parent {
+        if outer.is_module {
+            visible.parent = outer
+            break
+        }
+        for name, tid in outer.types {
+            if name not_in visible.types do visible.types[name] = tid
+        }
+    }
+    return visible
+}
+
 resolve_function_signature :: proc(s: ^Scope, sig: FnDecSignature, is_extern := false) -> (TypeId, Scope, bool) {
     ty := Type{kind=.Function};
     fn_scope := new_scope(s);
 
+    // ASTRA-6.2 FIX: Remember the ABI when an extern function becomes a value,
+    ty.fn.is_extern = is_extern
     fixed, defaults := split_params(sig.params)
+    if is_extern && sig.is_variadic && len(fixed) == 0 {
+        highlight_lines(sig.variadic_param_span)
+        gala_panic("A C variadic function needs a fixed parameter.")
+    }
     if is_extern && len(defaults) > 0 {
         highlight_lines(defaults[0].span)
         gala_panicf("Extern functions can't have default parameters.")
@@ -905,7 +932,8 @@ resolve_function_item_signature :: proc(s: ^Scope, sig: FnDecSignature, id: Item
         }
         return resolve_generic_function_signature(s, sig, id)
     }
-    return resolve_function_signature(s, sig)
+    // ASTRA-6.2 FIX: Apply extern rules to defaults and variadics,
+    return resolve_function_signature(s, sig, is_extern)
 }
 
 
@@ -958,7 +986,12 @@ resolve_generic_function_signature :: proc(s: ^Scope, sig: FnDecSignature, id: I
     ty.fn.is_generic = true // hehe. yea
     tid := new_fn_type(ty)
 
-    get_ctx().fn_templates[tid] = { id, current_module_id, make([dynamic]FnInstance) }
+    // ASTRA-6.2 FIX: Preserve every type variable that must be solved before cloning,
+    params := make([dynamic]TypeId)
+    for _, gid in fn_scope.types {
+        if get_type(gid).kind == .Generic do append(&params, gid)
+    }
+    get_ctx().fn_templates[tid] = {all_params=params[:], item=id, mid=current_module_id}
 
     return tid, fn_scope, true
 }
@@ -968,147 +1001,126 @@ resolve_generic_function_signature :: proc(s: ^Scope, sig: FnDecSignature, id: I
 resolve_and_typecheck_generics :: proc() {
     c := get_ctx()
 
-    change := true
-    iterations := 0
-    for change && iterations < 20 {
-        change = false
+    // ASTRA-6.2 FIX: Drain newly discovered specializations using stable template and instance IDs,
+    previous_module := current_module_id
+    defer current_module_id = previous_module
+    defer c.generic_depth = 0
+    for cursor := 0; cursor < len(c.pending_functions); cursor += 1 {
+        job := c.pending_functions[cursor]
+        tid, inst_index := job.template, job.index
+        temp := c.fn_templates[tid]
+        inst := temp.instances[inst_index]
+        itemid := temp.item
+        mod := c.mods[temp.mid]
+        s := &mod.declarations
+        current_module_id = temp.mid
+        c.generic_depth = job.depth
+        clone := clone_fn_item(c, itemid)
+        item := get_item(clone).(FnDec)
+        assert(!is_generic(inst.ty_id))
+        // ASTRA 6.2 FIX: Keep a value snapshot across operations that can grow the type array.
+        ty := get_type(inst.ty_id)^
 
-        // snapshot of the templates; the live map may grow while we work
-        templates := clone_map(c.fn_templates)
-        defer delete(templates)
+        // resolve
+        {
+            // ASTRA-6.2 FIX: Make instance types visible to defaults without exposing parameters,
+            type_scope := new_scope(s)
 
-        for tid, temp in templates {
-            itemid := temp.item
-            mod := c.mods[temp.mid]
-
-            // set global module id too.
-            prev := current_module_id
-            current_module_id = temp.mid
-            s := &mod.declarations
-
-            // snapshot of the instances; new ones are picked up next pass
-            instances := slice.clone(temp.instances[:])
-            defer delete(instances)
-
-            for inst, inst_index in instances {
-                if inst.resolved do continue
-
-                clone := clone_fn_item(c, itemid)
-                item := get_item(clone).(FnDec)
-                assert(!is_generic(inst.ty_id))
-                // ASTRA 6.2 FIX: Keep a value snapshot across operations that can grow the type array.
-                ty := get_type(inst.ty_id)^
-
-                // resolve
-                {
-                    fn_scope := new_scope(s)
-
-                    // define generic type names with their resolved id
-                    for gid, concrete in inst.bindings {
-                        fn_scope.types[get_type(gid).name] = concrete
-                    }
-
-                    fn := ty.fn
-
-                    for a, i in fn.args {
-                        new_object(&fn_scope,
-                            {kind=.Argument, type=a.ty, name=a.name, read_only=.Argument},
-                            item.params[i].span)
-                    }
-
-                    // chatgpt
-                    // defaults are declared right after the required params
-                    for d, j in fn.default_args {
-                        oid := new_object(&fn_scope,
-                            {kind=.Argument, type=d.ty, name=d.name, read_only=.Argument},
-                            item.params[len(fn.args) + j].span)
-
-                        // ASTRA 6.2 FIX: Bind the cloned default expression and instance-local object.
-                        ty.fn.default_args[j].obj = oid
-                        ty.fn.default_args[j].expr = item.params[len(fn.args) + j].default.(ExprId)
-                    }
-
-                    if fn.is_variadic {
-                        o := Object{
-                            kind=.Argument,
-                            read_only=.Argument,
-                            name=fn.variadic_name,
-                            type=fn.effective_variadic_ty,
-                        }
-                        new_object(&fn_scope, o, item.variadic_param_span)
-                    }
-
-                    // Resolve default argument expressions in the instantiated scope.
-                    for d in ty.fn.default_args {
-                        resolve_expr(s, d.expr) // ASTRA 6.2 FIX: defaults resolve in declaration scope.
-                    }
-
-                    for stmt in item.block.stmts {
-                        resolve_stmt(&fn_scope, stmt)
-                    }
-                }
-
-                // typecheck
-                {
-                    ptcxt := tctx
-                    tctx.in_function = true
-
-                    if is_void(ty.fn.ret_ty) {
-                        tctx.fn_ret_ty = nil
-                    } else {
-                        tctx.fn_ret_ty = ty.fn.ret_ty
-                    }
-
-                    // chatgpt
-                    // Typecheck default arguments before the body.
-                    for d, j in ty.fn.default_args {
-                        tc_expr(d.expr)
-
-                        t: TypeId
-                        ok: bool
-                        msg: string
-
-                        if d.inferred {
-                            t, ok, msg = get_assignable_default_type(expr_ty(d.expr))
-                        } else {
-                            t, ok, msg = assignable(d.ty, expr_ty(d.expr))
-                        }
-
-                        if !ok {
-                            highlight_lines(get_span(d.obj))
-                            gala_panicf("Default argument error: \"{}\": {}.", d.name, msg)
-                        }
-
-                        propagate_type(t, d.expr)
-
-                        // Update the instantiated function's default argument.
-                        get_type(inst.ty_id).fn.default_args[j].ty = t // ASTRA 6.2 FIX: update live instance type.
-                        get_obj(d.obj).type = t
-                    }
-
-                    tc_stmts(item.block.stmts)
-                    tc_check_fn_returns(clone, item.name, ty.fn.ret_ty, item.block.stmts)
-
-                    tctx = ptcxt
-                }
-
-                change = true
-
-                // write to the LIVE template, looked up fresh each time
-                c.fn_templates[tid].instances[inst_index].resolved = true
-                c.fn_templates[tid].instances[inst_index].resolved_item = clone
-                append(&mod.ast.items, clone)
+            // define generic type names with their resolved id
+            for gid, concrete in inst.bindings {
+                type_scope.types[get_type(gid).name] = concrete
             }
 
-            current_module_id = prev // then reset
+            fn_scope := new_scope(&type_scope)
+            fn := ty.fn
+
+            for a, i in fn.args {
+                new_object(&fn_scope,
+                    {kind=.Argument, type=a.ty, name=a.name, read_only=.Argument},
+                    item.params[i].span)
+            }
+
+            // chatgpt
+            // defaults are declared right after the required params
+            for d, j in fn.default_args {
+                oid := new_object(&fn_scope,
+                    {kind=.Argument, type=d.ty, name=d.name, read_only=.Argument},
+                    item.params[len(fn.args) + j].span)
+
+                // ASTRA 6.2 FIX: Bind the cloned default expression and instance-local object.
+                ty.fn.default_args[j].obj = oid
+                ty.fn.default_args[j].expr = item.params[len(fn.args) + j].default.(ExprId)
+            }
+
+            if fn.is_variadic {
+                o := Object{
+                    kind=.Argument,
+                    read_only=.Argument,
+                    name=fn.variadic_name,
+                    type=fn.effective_variadic_ty,
+                }
+                new_object(&fn_scope, o, item.variadic_param_span)
+            }
+
+            // Resolve default argument expressions in the instantiated scope.
+            for d in ty.fn.default_args {
+                resolve_expr(&type_scope, d.expr)
+            }
+
+            for stmt in item.block.stmts {
+                resolve_stmt(&fn_scope, stmt)
+            }
         }
 
-        iterations += 1
-    }
+        // typecheck
+        {
+            ptcxt := tctx
+            tctx.in_function = true
 
-    if change {
-        panic("too many iterations")
+            if is_void(ty.fn.ret_ty) {
+                tctx.fn_ret_ty = nil
+            } else {
+                tctx.fn_ret_ty = ty.fn.ret_ty
+            }
+
+            // chatgpt
+            // Typecheck default arguments before the body.
+            for d, j in ty.fn.default_args {
+                tc_expr(d.expr)
+
+                t: TypeId
+                ok: bool
+                msg: string
+
+                if d.inferred {
+                    t, ok, msg = get_assignable_default_type(expr_ty(d.expr))
+                } else {
+                    t, ok, msg = assignable(d.ty, expr_ty(d.expr))
+                }
+
+                if !ok {
+                    highlight_lines(get_span(d.obj))
+                    gala_panicf("Default argument error: \"{}\": {}.", d.name, msg)
+                }
+
+                propagate_type(t, d.expr)
+
+                // Update the instantiated function's default argument.
+                get_type(inst.ty_id).fn.default_args[j].ty = t // ASTRA 6.2 FIX: update live instance type.
+                get_obj(d.obj).type = t
+            }
+
+            tc_stmts(item.block.stmts)
+            tc_check_fn_returns(clone, item.name, ty.fn.ret_ty, item.block.stmts)
+
+            tctx = ptcxt
+        }
+
+        c.fn_templates[tid].instances[inst_index].resolved = true
+        c.fn_templates[tid].instances[inst_index].resolved_item = clone
+        append(&mod.ast.items, clone)
     }
+    clear(&c.pending_functions)
 }
 
 // always allocates a new TypeId, never dedupes: function types are nominal,
@@ -1337,7 +1349,13 @@ resolve_expr :: proc(s: ^Scope, id: ExprId) {
         if !i.empty_end do   resolve_expr(s, i.end)
     }
     case FnLit: {
-        t, fs, is_generic := resolve_function_signature(s, i.signature, false)
+        // ASTRA-6.2 FIX: Resolve literal defaults, parameters and body across the same boundary,
+        if signature_is_generic(i.signature) {
+            highlight_lines(get_span(id))
+            gala_panic("Function literals cannot declare type parameters.")
+        }
+        visible := literal_decl_scope(s)
+        t, fs, is_generic := resolve_function_signature(&visible, i.signature, false)
         assert(!is_generic)
         for stmt in i.block.stmts {
             resolve_stmt(&fs, stmt)
@@ -1647,13 +1665,21 @@ resolve_items :: proc(s: ^ModuleScope, items: []ItemId) {
             assert(len(i.fields) > 0);
             declared := make(map[string]struct{span:Span});
             fields := make([]Field, len(i.fields));
-            is_generic := false
+            // ASTRA-6.2 FIX: Explicit type parameters count even when absent from the fields,
+            is_generic := len(i.generics) != 0
             ns := new_scope(s); // generics and what not
             // yeah
             params := make([]TypeId, len(i.generics))
 
             for a, index in i.generics {
                 params[index] = new_generic_param(&ns, a)
+            }
+            // ASTRA-6.2 FIX: Resolve self-references against the template before walking its fields,
+            get_ctx().struct_templates[tid] = StructTemplate {
+                item = id,
+                mid = current_module_id,
+                params = params,
+                instances = make([dynamic]StructInstance),
             }
             for a, i in i.fields {
                 if loc, ok := declared[a.name]; ok {
@@ -1673,12 +1699,6 @@ resolve_items :: proc(s: ^ModuleScope, items: []ItemId) {
             st.structure.fields = fields
             st.structure.is_anonymous = false
             get_type(tid)^ = st
-            get_ctx().struct_templates[tid] = StructTemplate {
-                item = id,
-                mid = current_module_id,
-                params = params,
-                instances = make([dynamic]StructInstance),
-            }
             delete_key(&s.ty_forward, i.name)
             s.types[i.name] = tid
         }
@@ -1739,6 +1759,8 @@ resolve_module_ast :: proc(ast: ^AST, path: string) -> ModId {
     // all forward types in this module have their final fields.
     for id in ast.items {
         if _, named := get_item(id).(StructDec); !named do continue
+        // ASTRA-6.2 FIX: Check all completed named layouts, including generic templates,
+        check_aggregate_cycle(get_ctx().item_types[id], get_span(id))
         st := get_type(get_ctx().item_types[id])
         if !is_tagged_union(st) do continue
         for variant in get_type(st.structure.fields[1].type).union_fields {

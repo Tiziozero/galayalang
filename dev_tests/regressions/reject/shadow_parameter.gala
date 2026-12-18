@@ -1,0 +1,10 @@
+// ASTRSA<GPT-6>: Reject a local that reuses a function argument.
+fn twice(input: i64): i64 {
+    input := 2;
+    return input;
+}
+
+fn main(): i32 {
+    answer := twice(2);
+    return 0;
+}

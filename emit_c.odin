@@ -251,6 +251,16 @@ cc_expr :: proc(g: ^CCGen, e: IRExpr) {
         case .FLt:  cc_bin(g, "bool", "", "<",  "", l, r)
         case .FLe:  cc_bin(g, "bool", "", "<=", "", l, r)
         case .FGt:  cc_bin(g, "bool", "", ">",  "", l, r)
+        // ASTRA-6.2 FIX: Evaluate strings once and compare their full lengths, including embedded zeros,
+        case .StrEq, .StrNe:
+            if k.op == .StrNe do cc_ws(g, "(!")
+            cc_ws(g, "({ ")
+            cc_wf(g, "%s __gala_lhs = ", ot)
+            cc_expr(g, l^)
+            cc_wf(g, "; %s __gala_rhs = ", ot)
+            cc_expr(g, r^)
+            cc_ws(g, "; __gala_lhs.f1 == __gala_rhs.f1 && (!__gala_lhs.f1 || __builtin_memcmp(__gala_lhs.f0, __gala_rhs.f0, __gala_lhs.f1) == 0); })")
+            if k.op == .StrNe do cc_ws(g, ")")
         case .FGe:  cc_bin(g, "bool", "", ">=", "", l, r)
         }
 
@@ -332,10 +342,16 @@ cc_expr :: proc(g: ^CCGen, e: IRExpr) {
             // cast the callee to a function pointer type built from the call site
             cc_wf(g, "((%s(*)(", ty)
             if len(k.args) == 0 do cc_ws(g, "void")
-            for a, i in k.args {
+            // ASTRA-6.2 FIX: Emit the declared variadic prototype for indirect extern calls,
+            count := len(k.args)
+            fixed, c_varargs := k.c_variadic_fixed.?
+            if c_varargs do count = fixed
+            for a, i in k.args[:count] {
                 if i > 0 do cc_ws(g, ", ")
                 cc_ws(g, cc_type(g, a.type))
             }
+            // ASTRA-6.2 FIX: Mark the indirect C call as variadic for the target ABI,
+            if c_varargs do cc_ws(g, ", ...")
             cc_ws(g, "))(")
             cc_expr(g, k.indirect^)
             cc_ws(g, "))")
@@ -611,6 +627,20 @@ emit_c :: proc(prog: IRProgram, path := "out.c") {
     }
     cc_ws(&g, "\n")
 
+    // ASTRA-6.2 FIX: Initialize library globals on load when there is no Gala entry point,
+    has_main := false
+    for fn in p.fns {
+        if fn.symbol == "main" && fn.body != nil do has_main = true
+    }
+    if !has_main {
+        for fn in p.fns {
+            if fn.name == "$init_globals" {
+                cc_ws(&g, "__attribute__((constructor)) static void gala_library_startup(void) { ")
+                cc_ws(&g, fn.symbol)
+                cc_ws(&g, "(); }\n")
+            }
+        }
+    }
     // bodies
     for _, i in p.fns do cc_fn_def(&g, IRFnId(i))
 

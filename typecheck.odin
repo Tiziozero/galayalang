@@ -370,7 +370,14 @@ instantiate_generic_fn :: proc(template: TypeId, ty_args, args: []TypeId, explic
     // can know what "T" is
     temp := &c.fn_templates[template] // after the build: it may have appended to ctx tables
     append(&temp.instances, FnInstance{ty_args, args, inst_ty, bindings, 0, false})
-    return len(temp.instances) - 1
+    // ASTRA-6.2 FIX: Queue each new instance once and diagnose unbounded specialization,
+    key := len(temp.instances) - 1
+    if c.generic_depth >= 128 {
+        highlight_lines(span)
+        gala_panic("Generic function instantiation depth exceeds 128.")
+    }
+    append(&c.pending_functions, {template, key, c.generic_depth + 1})
+    return key
 }
 
 // mix
@@ -542,6 +549,14 @@ unify :: proc(template_type_id, arg_type_id: TypeId, bindings: ^map[TypeId]TypeI
             return bindings^[template_type_id], true, ""
         }
     }
+
+    // ASTRA-6.2 FIX: Infer fixed-array elements only when both extents agree,
+    case .FixedSizeArray:
+        if aty.kind != .FixedSizeArray || p.fixed_size_array.size != aty.fixed_size_array.size {
+            return 0, false, "Fixed-array size or kind mismatch"
+        }
+        _, ok, msg := unify(p.fixed_size_array.type, aty.fixed_size_array.type, bindings)
+        return arg_type_id, ok, msg
 
     case .Slice: {
         if aty.kind != .Slice {
@@ -731,6 +746,18 @@ unify :: proc(template_type_id, arg_type_id: TypeId, bindings: ^map[TypeId]TypeI
                 len(pfn.args), len(afn.args),
             )
         }
+        // ASTRA-6.2 FIX: Include defaulted runtime slots in generic callback matching,
+        if len(pfn.default_args) != len(afn.default_args) {
+            return 0, false, "Function type mismatch: defaulted parameter count differs"
+        }
+        for d, i in pfn.default_args {
+            _, ok, msg := unify(d.ty, afn.default_args[i].ty, bindings)
+            if !ok do return 0, false, msg
+        }
+        // ASTRA-6.2 FIX: C varargs and Gala slice packs are distinct callback ABIs,
+        if pfn.is_variadic && pfn.is_extern != afn.is_extern {
+            return 0, false, "Function type mismatch: variadic calling convention differs"
+        }
         if pfn.is_variadic != afn.is_variadic {
             return 0, false, "Function type mismatch: variadic-ness differs"
         }
@@ -743,6 +770,11 @@ unify :: proc(template_type_id, arg_type_id: TypeId, bindings: ^map[TypeId]TypeI
                     i, tts(pa.ty), tts(afn.args[i].ty), msg,
                 )
             }
+        }
+        // ASTRA-6.2 FIX: Infer and validate the variadic element of a callback,
+        if pfn.is_variadic {
+            _, ok, msg := unify(pfn.variadic_ty, afn.variadic_ty, bindings)
+            if !ok do return 0, false, msg
         }
         _, ok, msg := unify(pfn.ret_ty, afn.ret_ty, bindings)
         if !ok {
@@ -804,11 +836,12 @@ solve_generic_bindings :: proc(template: TypeId, ty_args, args: []TypeId, explic
         }
     }
     // every declared type parameter must be bound by now
-    for ta in fn.type_args {
-        if ta.ty not_in bindings^ {
+    // ASTRA-6.2 FIX: Diagnose missing implicit bindings before type substitution,
+    for gid in get_ctx().fn_templates[template].all_params {
+        if gid not_in bindings^ {
             return false, fmt.aprintf(
-                "Can't infer type argument \"{}\"; specify it with ::<...>",
-                get_type(ta.ty).name)
+                "Can't infer type argument \"{}\"; supply a matching argument or declare it as an explicit type parameter",
+                get_type(gid).name)
         }
     }
     // untyped valeues
@@ -1159,6 +1192,11 @@ instantiate_struct :: proc(template: TypeId, args: []TypeId, span: Span) -> Type
 
     // Box(T) written inside Box's own definition is just the template
     if slice.equal(args, tmpl.params) do return template
+    // ASTRA-6.2 FIX: Never specialize incomplete fields under different recursive arguments,
+    if len(get_type(template).structure.fields) == 0 {
+        highlight_lines(span)
+        gala_panic("Recursive generic field must use the declaring type parameters.")
+    }
 
     // args are interned/nominal TypeIds, so id equality is enough
     for ins in tmpl.instances {
@@ -1202,6 +1240,8 @@ instantiate_struct :: proc(template: TypeId, args: []TypeId, span: Span) -> Type
         fields[i] = {f.name, t}
     }
     get_type(id).structure.fields = fields
+    // ASTRA-6.2 FIX: Validate the completed specialization after nested fields are filled,
+    if struct_instantiation_depth == 1 do check_aggregate_cycle(id, span)
     return id
 }
 can_use_object :: proc(id: ObjId) -> (bool, string) {
@@ -1845,36 +1885,27 @@ tc_stmt :: proc(id: StmtId) {
     case ForLoop: {
         tc_expr(i.expr);
         t := expr_ty(i.expr)
-        if !((get(t).kind == .Slice || get(t).kind == .FixedSizeArray) || can_be_indexed(t)) {
+        // ASTRA-6.2 FIX: Count from zero in the bound's type, or bind element and optional index,
+        if get_type(t).kind == .UntypedInteger {
+            t = ty_from_name("i64")
+            propagate_type(t, i.expr)
+        }
+        if is_integer(t) {
+            if len(i.names) != 1 {
+                highlight_lines(span)
+                gala_panic("An integer loop takes one counter.")
+            }
+            get_obj(i.names[0].oid).type = t
+        } else if can_be_indexed(t) {
+            if len(i.names) > 2 {
+                highlight_lines(span)
+                gala_panic("A collection loop takes an element and an optional index.")
+            }
+            get_obj(i.names[0].oid).type = get_indexable_type(t)
+            if len(i.names) == 2 do get_obj(i.names[1].oid).type = ty_from_name("i64")
+        } else {
             highlight_lines(get_span(i.expr))
             gala_panicf("Can't iterate over type {}.", tts(t))
-        }
-        ty := get_type(t)
-        names := i.names;
-        #partial switch ty.kind {
-        case .Slice, .FixedSizeArray, .String: {
-            // can't really be less than one
-            if len(names) > 2 {
-                highlight_lines(span)
-                gala_panicf("Can't have more than 2 names when iterating an array or slice.")
-            }
-            if len(names) >= 1 { // only name
-                // first item will be the type
-                oid := names[0].oid
-                object := get_obj(oid) // ptr to obj
-                otyid := get_indexable_type(t);
-                assert(object.type == nil)
-                object.type = otyid
-            }
-            if len(names) >= 2 { // index
-                oid := names[1].oid
-                object := get_obj(oid) // ptr to obj
-                otyid := ty_from_name("i64")
-                assert(object.type == nil)
-                object.type = otyid
-            }
-        }
-        case: debugln(tts(t)); panic("impl")
         }
         tc_loop_body(id, i.block.stmts) // NEW (was: save tctx, set in_loop, tc_stmts, restore)
     }
@@ -2062,39 +2093,35 @@ tc_items :: proc(items: []ItemId) {
             ty := get_type(tyid)
             assert(ty.kind == .Function)
             // tc_fn_defaults(ty.fn)
-            if ty.fn.is_generic {
-                continue
-            } else {
-                // resolve any eventual infered default parameters
-                index := 0
-                for a in ty.fn.default_args {
-                    // types aren't interned, each function has it's own type
-                    tc_expr(a.expr)
-                    if a.inferred { // tc and set in type
-                        //the type has to be known before anything calls this fn
-                        t, ok, msg:=get_assignable_default_type(expr_ty(a.expr))
-                        if !ok {
-                            highlight_lines(get_span(a.obj))
-                            gala_panicf("Can't infer the type of parameter \"{}\": {}.", a.name, msg)
-                        }
-                        propagate_type(t, a.expr)
-                        get_obj(a.obj).type = t // propagate to object
-                        // ASTRA 6.2 FIX: Type checking may relocate the type array.
-                        get_type(tyid).fn.default_args[index].ty = t
-                    } else {
-                        // get assignable type
-                        t, ok, msg := assignable(a.ty, expr_ty(a.expr))
-                        if !ok {
-                            highlight_lines(get_span(a.obj))
-                            gala_panicf("Fn default param error: \"{}\": {}.", a.name, msg)
-                        }
-                        propagate_type(t, a.expr)
+            // ASTRA-6.2 FIX: Generic calls also need inferred default types before argument checking,
+            // resolve any eventual infered default parameters
+            index := 0
+            for a in ty.fn.default_args {
+                // types aren't interned, each function has it's own type
+                tc_expr(a.expr)
+                if a.inferred { // tc and set in type
+                    //the type has to be known before anything calls this fn
+                    t, ok, msg:=get_assignable_default_type(expr_ty(a.expr))
+                    if !ok {
+                        highlight_lines(get_span(a.obj))
+                        gala_panicf("Can't infer the type of parameter \"{}\": {}.", a.name, msg)
                     }
-                    index += 1
+                    propagate_type(t, a.expr)
+                    get_obj(a.obj).type = t // propagate to object
+                    // ASTRA 6.2 FIX: Type checking may relocate the type array.
+                    get_type(tyid).fn.default_args[index].ty = t
+                } else {
+                    // get assignable type
+                    t, ok, msg := assignable(a.ty, expr_ty(a.expr))
+                    if !ok {
+                        highlight_lines(get_span(a.obj))
+                        gala_panicf("Fn default param error: \"{}\": {}.", a.name, msg)
+                    }
+                    propagate_type(t, a.expr)
                 }
-                // ASTRA 6.2 FIX: Do not overwrite the live type with a potentially stale record.
-                // body in next pass
+                index += 1
             }
+            // ASTRA 6.2 FIX: Do not overwrite the live type with a potentially stale record.
         }
     }
     for id in items {

@@ -1,0 +1,27 @@
+// ASTRA-6.2 FIX: Count once at the bound's width and preserve collection iteration,
+calls := 0
+fn count(): u8 { calls += 1; return 255 }
+fn main(): i32 {
+    seen := 0
+    for i in count() {
+        if i == 253 { continue }
+        seen += 1
+    }
+    if seen != 254 || calls != 1 { return 1 }
+    for i in 0 { return 2 }
+    for i in -1 { return 3 }
+    total := 0
+    for i in 3 {
+        for j in 4 {
+            if j == 1 { break }
+            total += i
+        }
+    }
+    if total != 3 { return 4 }
+    arr := [3]i64{3,4,5}
+    for v, idx in arr[1:] { total += v + idx }
+    if total != 13 { return 5 }
+    for ch, idx in "AB" { total += cast(i64)ch + idx }
+    if total != 145 { return 6 }
+    return 0
+}

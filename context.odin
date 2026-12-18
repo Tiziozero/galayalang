@@ -55,6 +55,9 @@ Context :: struct {
     jump_targets: map[StmtId]StmtId,
 
     //                      template
+    // ASTRA-6.2 FIX: Track specialization dependencies independently of module traversal,
+    pending_functions: [dynamic]struct {template: TypeId, index, depth: int},
+    generic_depth: int,
     fn_templates:       map[TypeId]FnTemplate,
     // generics instances
     call_instances:     map[ExprId]struct{ template, instance_ty: TypeId, instance_key: int},
@@ -82,6 +85,8 @@ Context :: struct {
     files:                                  map[string]string,
 }
 FnTemplate :: struct {
+    // ASTRA-6.2 FIX: Track implicit parameters as well as explicit turbofish slots,
+    all_params: []TypeId,
     item: ItemId,
     mid: ModId,
     instances: [dynamic]FnInstance,

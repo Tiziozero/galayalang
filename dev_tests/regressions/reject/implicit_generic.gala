@@ -1,0 +1,3 @@
+// ASTRA-6.2 FIX: A standalone function value must bind every implicit type parameter,
+fn both::<$T>(left: T, right: $U): T { return left }
+fn main() { f := both::<i64> }

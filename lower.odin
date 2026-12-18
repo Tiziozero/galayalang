@@ -95,6 +95,8 @@ IRBinOp :: enum {
     And, Or, Xor, Shl, AShr, LShr,
     Eq, Ne, SLt, SLe, SGt, SGe, ULt, ULe, UGt, UGe,
     FEq, FNe, FLt, FLe, FGt, FGe,
+    // ASTRA-6.2 FIX: Keep string comparisons distinct from scalar equality,
+    StrEq, StrNe,
 }
 IRBinary :: struct { op: IRBinOp, lhs, rhs: ^IRExpr }
 
@@ -110,6 +112,8 @@ IRConvert :: struct { kind: IRConvKind, operand: ^IRExpr }
 
 IRAggregate :: struct { elems: []IRExpr }
 IRCall :: struct {
+    // ASTRA-6.2 FIX: Retain the fixed prefix for indirect C varargs prototypes,
+    c_variadic_fixed: Maybe(int),
     direct:   Maybe(IRFnId),
     indirect: ^IRExpr,
     args:     []IRExpr,
@@ -216,7 +220,8 @@ get_init_fn :: proc(l: ^Lowerer) -> IRFnId {
     fty := add_ir_type(l, IRFnType{ret = l.t_void})
     append(&l.prog.fns, IRFunction{
         name = "$init_globals", symbol = unique_symbol(l, "gala_init_globals"),
-        type = fty, call_conv = .Gala, linkage = .External,
+        // ASTRA-6.2 FIX: Keep startup routines private to each compiled unit,
+        type = fty, call_conv = .Gala, linkage = .Internal,
     })
     id := IRFnId(len(l.prog.fns) - 1)
     l.init_fn = id
@@ -452,7 +457,8 @@ lower_call :: proc(fb: ^FnBuilder, id: ExprId, call: FnCall, ty: IRTypeId) -> IR
 
     // the callee's convention decides how variadics are passed. function
     // pointers are always Gala
-    cc := CallConv.Gala
+    // ASTRA-6.2 FIX: An indirect extern call still uses the C variadic ABI,
+    cc := CallConv.C if get_type(callee_fty).fn.is_extern else CallConv.Gala
     if fid, is_direct := out.direct.(IRFnId); is_direct do cc = l.prog.fns[fid].call_conv
 
     ft := get_type(callee_fty).fn
@@ -476,6 +482,8 @@ lower_call :: proc(fb: ^FnBuilder, id: ExprId, call: FnCall, ty: IRTypeId) -> IR
         if cc == .Gala {
             append(&args, lower_variadic_pack(fb, ft.effective_variadic_ty, extra))
         } else {
+            // ASTRA-6.2 FIX: C indirect calls need an ellipsis after their fixed parameters,
+            out.c_variadic_fixed = len(ft.args)
             for ex in extra do append(&args, lower_c_vararg(fb, ex))
         }
     }
@@ -689,7 +697,8 @@ declare_item :: proc(l: ^Lowerer, mod: ModId, id: ItemId) {
             targs := make([]TypeId, len(get_type(fty).fn.args))
             for a, i in get_type(fty).fn.args do targs[i] = a.ty
             sym     = mangle(l, mod, it.name, targs)
-            linkage = .LinkOnceOdr
+            // ASTRA-6.2 FIX: Private instances cannot collide across independently compiled Gala units,
+            linkage = .Internal
             _ = info
         } else if it.name == "main" {
             sym = unique_symbol(l, "main")
@@ -787,13 +796,14 @@ lower_global_init :: proc(l: ^Lowerer, mod: ModId, id: ItemId, gid: IRGlobalId, 
     init := lower_expr_to(&fb, it.value, vt)
 
     // no side statements and no temps: a plain static initialiser
-    if len(scratch) == 0 && len(l.prog.fns[init_fn].locals) == locals_before {
-        #partial switch _ in init.kind {
-        case IRIntLit, IRFloatLit, IRBoolLit:
+    // ASTRA-6.2 FIX: Emit only literal constants directly at C file scope,
+    #partial switch _ in init.kind {
+    case IRIntLit, IRFloatLit, IRBoolLit, IRStrLit, IRNullPtr, IRZero, IRFnRef:
+        if len(scratch) == 0 && len(l.prog.fns[init_fn].locals) == locals_before {
             init.type = l.prog.globals[gid].type
+            l.prog.globals[gid].init = init
+            return
         }
-        l.prog.globals[gid].init = init
-        return
     }
 
     // otherwise run it at startup
@@ -867,6 +877,16 @@ lower_stmt :: proc(fb: ^FnBuilder, id: StmtId) {
         // compound ops are already `a = a op b` in the AST: don't apply them again
         target_gt := ir_expr_ty(l, s.target)
         target := new_expr_from(lower_expr(fb, s.target))
+        // ASTRA-6.2 FIX: Evaluate a compound assignment destination exactly once,
+        if s.compound {
+            address := new_local(fb, "$destination", l.t_ptr)
+            emit(fb, IRLet{local = address, init = IRExpr{l.t_ptr, IRAddrOf{target}}})
+            place := IRExpr{target.type, IRDeref{new_expr_from(IRExpr{l.t_ptr, IRLocalRef{address}})}}
+            rhs := get_expr(s.value).(Binop).right
+            value := lower_binary_rhs(fb, s.kind, place, rhs, target_gt)
+            emit(fb, IRAssign{target = new_expr_from(place), value = value})
+            return
+        }
         value := lower_expr_to(fb, s.value, target_gt)
         emit(fb, IRAssign{target = target, value = value})
 
@@ -935,46 +955,27 @@ lower_for :: proc(fb: ^FnBuilder, s: ForLoop, id: StmtId) {
     iter_val := lower_expr(fb, s.expr)
     tmp := new_local(fb, "$iter", iter_val.type)
     emit(fb, IRLet{local = tmp, init = iter_val})
-    idx := new_local(fb, "$i", l.t_i64)
-    emit(fb, IRLet{local = idx, init = int_lit(l.t_i64, 0)})
-
+    // ASTRA-6.2 FIX: Use the bound's width and signedness for counted loops,
+    counted := is_integer(it_gt)
+    counter_ty := iter_val.type if counted else l.t_i64
+    idx := new_local(fb, "$i", counter_ty)
+    emit(fb, IRLet{local = idx, init = int_lit(counter_ty, 0)})
     tmp_e := IRExpr{iter_val.type, IRLocalRef{tmp}}
-    i_e   := IRExpr{l.t_i64, IRLocalRef{idx}}
+    i_e := IRExpr{counter_ty, IRLocalRef{idx}}
 
-    count_e: IRExpr
+    count_e := tmp_e
     #partial switch kind {
     case .FixedSizeArray:
         count_e = int_lit(l.t_i64, u64(get_type(it_gt).fixed_size_array.size))
     case .Slice, .String:
         count_e = IRExpr{l.t_i64, IRField{new_expr_from(tmp_e), 1}}
-    case:
-        gala_panic("for: cannot iterate", kind)
     }
-
-    elem_gt: TypeId
-    if kind == .String {
-        elem_gt = ty_from_name("byte")
-    } else {
-        elem_gt, _ = index_elem_type(it_gt)
-    }
-    elem_ty := lower_type(l, elem_gt)
-
-    elem_e: IRExpr
-    if kind == .FixedSizeArray {
-        elem_e = IRExpr{elem_ty, IRIndex{new_expr_from(tmp_e), new_expr_from(i_e)}}
-    } else {
-        data := IRExpr{l.t_ptr, IRField{new_expr_from(tmp_e), 0}}
-        addr := IRExpr{l.t_ptr, IRPtrOffset{
-            ptr = new_expr_from(data), index = new_expr_from(i_e), elem = elem_ty,
-        }}
-        elem_e = IRExpr{elem_ty, IRDeref{new_expr_from(addr)}}
-    }
-
-    cond := IRExpr{l.t_bool, IRBinary{.SLt, new_expr_from(i_e), new_expr_from(count_e)}}
+    cmp: IRBinOp = .ULt if counted && is_integer_unsigned(it_gt) else .SLt
+    cond := IRExpr{l.t_bool, IRBinary{cmp, new_expr_from(i_e), new_expr_from(count_e)}}
     step := make([]IRStmt, 1)
     step[0] = IRAssign{
         target = new_expr_from(i_e),
-        value  = IRExpr{l.t_i64, IRBinary{.Add, new_expr_from(i_e), new_expr_from(int_lit(l.t_i64, 1))}},
+        value  = IRExpr{counter_ty, IRBinary{.Add, new_expr_from(i_e), new_expr_from(int_lit(counter_ty, 1))}},
     }
 
     lid := push_loop(fb)
@@ -982,12 +983,35 @@ lower_for :: proc(fb: ^FnBuilder, s: ForLoop, id: StmtId) {
     body: [dynamic]IRStmt
     fb.out = &body
 
-    elem_loc := new_local(fb, s.names[0].name, elem_ty)
-    fb.local_of[s.names[0].oid] = elem_loc
-    // the index is just the loop counter. loop vars are immutable, so no copy
-    if len(s.names) == 2 do fb.local_of[s.names[1].oid] = idx
-    emit(fb, IRLet{local = elem_loc, init = elem_e})
+    // ASTRA-6.2 FIX: A counted loop exposes its counter directly,
+    if counted {
+        fb.local_of[s.names[0].oid] = idx
+    } else {
+        elem_gt: TypeId
+        if kind == .String {
+            elem_gt = ty_from_name("byte")
+        } else {
+            elem_gt, _ = index_elem_type(it_gt)
+        }
+        elem_ty := lower_type(l, elem_gt)
 
+        elem_e: IRExpr
+        if kind == .FixedSizeArray {
+            elem_e = IRExpr{elem_ty, IRIndex{new_expr_from(tmp_e), new_expr_from(i_e)}}
+        } else {
+            data := IRExpr{l.t_ptr, IRField{new_expr_from(tmp_e), 0}}
+            addr := IRExpr{l.t_ptr, IRPtrOffset{
+                ptr = new_expr_from(data), index = new_expr_from(i_e), elem = elem_ty,
+            }}
+            elem_e = IRExpr{elem_ty, IRDeref{new_expr_from(addr)}}
+        }
+
+        elem_loc := new_local(fb, s.names[0].name, elem_ty)
+        fb.local_of[s.names[0].oid] = elem_loc
+        // the index is just the loop counter. loop vars are immutable, so no copy
+        if len(s.names) == 2 do fb.local_of[s.names[1].oid] = idx
+        emit(fb, IRLet{local = elem_loc, init = elem_e})
+    }
     lower_block(fb, s.block)
     fb.out = saved
     pop_loop(fb)
@@ -1057,15 +1081,32 @@ lower_expr_to :: proc(fb: ^FnBuilder, id: ExprId, to_gt: TypeId) -> IRExpr {
     return box_any(fb, e, from_gt)
 }
 
+// ASTRA-6.2 FIX: Allocate permanent storage for values borrowed by global initializers,
+global_backing :: proc(fb: ^FnBuilder, ty: IRTypeId) -> IRExpr {
+    l := fb.l
+    gid := IRGlobalId(len(l.prog.globals))
+    append(&l.prog.globals, IRGlobal{
+        name = "$backing", symbol = unique_symbol(l, fmt.aprintf("_Gbacking%d", gid)),
+        mod = fb.mod, type = ty, linkage = .Internal,
+    })
+    return IRExpr{ty, IRGlobalRef{gid}}
+}
+
 // any = { ptr to a stack copy of the value, type id }. The copy is a local of
 // the current fn, so the any is only valid while that fn is running.
 box_any :: proc(fb: ^FnBuilder, v: IRExpr, gt: TypeId) -> IRExpr {
     l := fb.l
-    tmp := new_local(fb, "$box", v.type)
+    // ASTRA-6.2 FIX: A global any must outlive the initializer's stack frame,
     stmts := make([]IRStmt, 1)
-    stmts[0] = IRLet{local = tmp, init = v}
-
-    place := IRExpr{v.type, IRLocalRef{tmp}}
+    place: IRExpr
+    if fb.is_global {
+        place = global_backing(fb, v.type)
+        stmts[0] = IRAssign{target = new_expr_from(place), value = v}
+    } else {
+        tmp := new_local(fb, "$box", v.type)
+        stmts[0] = IRLet{local = tmp, init = v}
+        place = IRExpr{v.type, IRLocalRef{tmp}}
+    }
     elems := make([]IRExpr, 2)
     elems[0] = IRExpr{l.t_ptr, IRAddrOf{new_expr_from(place)}}
     // runtime type id = index into the type table (registers gt and, via
@@ -1243,24 +1284,30 @@ lower_binop :: proc(fb: ^FnBuilder, b: Binop, ty: IRTypeId) -> IRExpr {
             return make_binop(fb, b.kind, tag, lower_expr(fb, selector), tag_gt)
         }
     }
-    lhs := lower_expr(fb, b.left)
+    // ASTRA-6.2 FIX: Reuse operand lowering for ordinary and compound operations,
+    return lower_binary_rhs(fb, b.kind, lower_expr(fb, b.left), b.right, operand_ty)
+}
 
-    #partial switch b.kind {
+lower_binary_rhs :: proc(fb: ^FnBuilder, kind: BinopKind, lhs: IRExpr, right: ExprId, operand_ty: TypeId) -> IRExpr {
+    l := fb.l
+    ty := lhs.type
+
+    #partial switch kind {
     case .LogicalAnd, .LogicalOr:
-        rhs := lower_expr_scoped(fb, b.right)
+        rhs := lower_expr_scoped(fb, right)
         return IRExpr{ty, IRLogical{
-            is_and = b.kind == .LogicalAnd, lhs = new_expr_from(lhs), rhs = new_expr_from(rhs),
+            is_and = kind == .LogicalAnd, lhs = new_expr_from(lhs), rhs = new_expr_from(rhs),
         }}
     case .Addition, .Subtraction:
         if is_pointer(operand_ty) {
             pointee, _ := deref_type(operand_ty)
             return IRExpr{ty, IRPtrOffset{
-                ptr = new_expr_from(lhs), index = new_expr_from(lower_expr(fb, b.right)),
-                elem = lower_type(l, pointee), subtract = b.kind == .Subtraction,
+                ptr = new_expr_from(lhs), index = new_expr_from(lower_expr(fb, right)),
+                elem = lower_type(l, pointee), subtract = kind == .Subtraction,
             }}
         }
     }
-    return make_binop(fb, b.kind, lhs, lower_expr(fb, b.right), operand_ty)
+    return make_binop(fb, kind, lhs, lower_expr(fb, right), operand_ty)
 }
 
 // picks the exact IR op from the *operand* type
@@ -1290,6 +1337,11 @@ make_binop :: proc(fb: ^FnBuilder, k: BinopKind, lhs, rhs: IRExpr, operand: Type
     case .Greater:      op = .FGt if f else (.SGt if sgn else .UGt); cmp = true
     case .GreaterEqual: op = .FGe if f else (.SGe if sgn else .UGe); cmp = true
     case .LogicalAnd, .LogicalOr: gala_panic("logical ops go through IRLogical")
+    }
+    // ASTRA-6.2 FIX: Compare the bytes of strings instead of their C struct wrappers,
+    if get_type(operand).kind == .String {
+        if k == .Equal do op = .StrEq
+        if k == .NotEqual do op = .StrNe
     }
     res_ty := l.t_bool if cmp else lhs.type
     return IRExpr{res_ty, IRBinary{op, new_expr_from(lhs), new_expr_from(rhs)}}
@@ -1398,52 +1450,22 @@ lower_take_slice :: proc(fb: ^FnBuilder, e: TakeSlice, ty: IRTypeId) -> IRExpr {
     if kind == .String { elem_gt = ty_from_name("byte") } else { elem_gt, _ = index_elem_type(base_gt) }
     elem := lower_type(l, elem_gt)
 
-    if fb.is_global {
-        if kind != .FixedSizeArray {
-            gala_panic("a global initialiser can only slice an array")
-        }
-        size := u64(get_type(base_gt).fixed_size_array.size)
-        base := lower_expr(fb, e.target)
-
-        place := base
-        if !ir_is_place(place) {
-            // array literal: give it its own static storage
-            append(&l.prog.globals, IRGlobal{
-                name    = "$backing",
-                symbol  = unique_symbol(l, fmt.aprintf("_Gbacking%d", len(l.prog.globals))),
-                mod     = fb.mod,
-                type    = base.type,
-                linkage = .Internal,
-                init    = base,
-            })
-            place = IRExpr{base.type, IRGlobalRef{IRGlobalId(len(l.prog.globals) - 1)}}
-        }
-
-        ptr := IRExpr{l.t_ptr, IRAddrOf{new_expr_from(place)}}
-        length := int_lit(l.t_i64, size)
-        if !e.empty_end do length = lower_expr(fb, e.end)
-        if !e.empty_start {
-            start := lower_expr(fb, e.start)
-            ptr = IRExpr{l.t_ptr, IRPtrOffset{
-                ptr = new_expr_from(ptr), index = new_expr_from(start), elem = elem,
-            }}
-            length = IRExpr{l.t_i64, IRBinary{.Sub, new_expr_from(length), new_expr_from(start)}}
-        }
-        elems := make([]IRExpr, 2)
-        elems[0], elems[1] = ptr, length
-        return IRExpr{ty, IRAggregate{elems}}
-    }
-
+    // ASTRA-6.2 FIX: Share bound evaluation for global and local slices,
     base := lower_expr(fb, e.target)
     data, length: IRExpr
 
     if kind == .FixedSizeArray {
         place := base
         if !ir_is_place(place) {
-            // rvalue array (literal, call result): spill so it has an address
-            tmp := new_local(fb, "$arr", base.type)
-            emit(fb, IRLet{local = tmp, init = base})
-            place = IRExpr{base.type, IRLocalRef{tmp}}
+            // ASTRA-6.2 FIX: Global slices of array temporaries need permanent backing storage,
+            if fb.is_global {
+                place = global_backing(fb, base.type)
+                emit(fb, IRAssign{target = new_expr_from(place), value = base})
+            } else {
+                tmp := new_local(fb, "$arr", base.type)
+                emit(fb, IRLet{local = tmp, init = base})
+                place = IRExpr{base.type, IRLocalRef{tmp}}
+            }
         }
         data   = IRExpr{l.t_ptr, IRAddrOf{new_expr_from(place)}}
         length = int_lit(l.t_i64, u64(get_type(base_gt).fixed_size_array.size))

@@ -1,0 +1,6 @@
+// ASTRA-6.2 FIX: Accept a literal parameter that independently reuses a local name,
+fn main(): i32 {
+    x := 123
+    y := fn(x: i64): i64 => x + 1;
+    return cast(i32)(y(x) - 124);
+}

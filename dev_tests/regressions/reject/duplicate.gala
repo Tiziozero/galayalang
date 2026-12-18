@@ -1,0 +1,2 @@
+// ASTRA-6.2 FIX: Parameters still conflict inside one literal,
+fn main() { f := fn(x: i32, x: i32) {} }

@@ -1,0 +1,2 @@
+// ASTRA-6.2 FIX: Ordinary nested blocks still follow Gala's no-shadowing rule,
+fn main() { x := 1; if true { x := 2 } }

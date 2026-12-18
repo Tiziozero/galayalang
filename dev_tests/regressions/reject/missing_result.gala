@@ -1,0 +1,9 @@
+// ASTRSA<GPT-6>: Reject a missing type after the result separator.
+fn broken(): i64, {
+    return 1, true;
+}
+
+fn main(): i32 {
+    answer := 1;
+    return 0;
+}

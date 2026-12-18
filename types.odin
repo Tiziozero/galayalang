@@ -418,13 +418,19 @@ type_equal :: proc(l, r: Type) -> bool {
 
     case .Function:
         if l.fn.is_generic != r.fn.is_generic do return false
-        if l.fn.is_extern != r.fn.is_extern do return false
+        // ASTRA-6.2 FIX: Only variadic functions have a distinct C argument ABI,
+        if l.fn.is_variadic && l.fn.is_extern != r.fn.is_extern do return false
         if l.fn.is_variadic != r.fn.is_variadic do return false
 
         if l.fn.is_generic do return false
 
         if len(l.fn.args) != len(r.fn.args) do return false
 
+        // ASTRA-6.2 FIX: Defaulted parameters occupy real ABI slots,
+        if len(l.fn.default_args) != len(r.fn.default_args) do return false
+        for d, i in l.fn.default_args {
+            if !types_equal(d.ty, r.fn.default_args[i].ty) do return false
+        }
         if !types_equal(l.fn.ret_ty, r.fn.ret_ty) do return false
 
         for i in 0..<len(l.fn.args) {
@@ -604,6 +610,32 @@ cast_fields :: proc(id: TypeId) -> ([]Field, bool) {
 // ok = false for types that can't be sized here, which rejects the cast
 // instead of guessing
 type_size_align_active: map[TypeId]struct{}
+
+// ASTRA-6.2 FIX: Reject recursive by-value fields before emitting an incomplete C struct,
+check_aggregate_cycle :: proc(root: TypeId, span: Span) {
+    seen, active: map[TypeId]bool
+    defer delete(seen)
+    defer delete(active)
+    visit :: proc(id: TypeId, seen, active: ^map[TypeId]bool) -> bool {
+        if active^[id] do return true
+        if seen^[id] do return false
+        seen^[id], active^[id] = true, true
+        defer delete_key(active, id)
+        t := get_type(id)
+        #partial switch t.kind {
+        case .FixedSizeArray: return visit(t.fixed_size_array.type, seen, active)
+        case .Struct:
+            for f in t.structure.fields { if visit(f.type, seen, active) do return true }
+        case .Union:
+            for f in t.union_fields { if visit(f.type, seen, active) do return true }
+        }
+        return false
+    }
+    if visit(root, &seen, &active) {
+        highlight_lines(span)
+        gala_panic("Recursive by-value field. Use a pointer to break the cycle.")
+    }
+}
 
 type_size_align :: proc(id: TypeId) -> (size, align: int, ok: bool) {
     // ASTRA 6.2 FIX: Reject recursive by-value layout instead of overflowing the stack.
@@ -837,12 +869,19 @@ is_generic_visit :: proc(id: TypeId, visited: ^map[TypeId]struct{}) -> bool {
     #partial switch t.kind {
     case .Generic: return true
     case .Function:
+        // ASTRA-6.2 FIX: A function template can have unused explicit type parameters,
+        if t.fn.is_generic do return true
         for a in t.fn.args { if is_generic_visit(a.ty, visited) do return true }
         if is_generic_visit(t.fn.ret_ty, visited) do return true
         if t.fn.is_variadic do if is_generic_visit(t.fn.variadic_ty, visited) do return true
     case .Slice:          return is_generic_visit(t.slice.type, visited)
     case .FixedSizeArray: return is_generic_visit(t.fixed_size_array.type, visited)
     case .Struct:
+        // ASTRA-6.2 FIX: Track template and phantom arguments independently of the field layout,
+        if t.structure.is_generic do return true
+        for arg in t.structure.args {
+            if is_generic_visit(arg, visited) do return true
+        }
         for a in t.structure.fields {
             if is_generic_visit(a.type, visited) do return true
         }

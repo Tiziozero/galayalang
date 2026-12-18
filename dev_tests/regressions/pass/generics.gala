@@ -1,0 +1,24 @@
+// ASTRA-6.2 FIX: Check fixed-array inference, phantom types and specialized defaults,
+// ASTRA-6.2 FIX: A self-pointer refers to the same concrete node specialization,
+struct Node::<$T> { value: T, next: ^Node::<T> }
+struct Tag::<$T> { code: i32 }
+fn tagged::<$T>(v: Tag::<T>): i32 { return v.code }
+fn first::<$T>(values: [2]T): T { return values[0] }
+fn adjusted::<$T>(value: T, delta := 2): i64 { return cast(i64)value + delta }
+fn sum(items: ..i32): i32 {
+    total: i32 = 0
+    for v in items { total += v }
+    return total
+}
+fn apply::<$T>(callback: fn(items: ..T): i32, a: T): i32 { return callback(a, a) }
+fn main(): i32 {
+    tail := Node::<i32>{value = 8, next = cast(^Node::<i32>)0}
+    head := Node::<i32>{value = 1, next = &tail}
+    if head.next^.value != 8 { return 6 }
+    if tagged(Tag::<i64>{4}) != 4 { return 1 }
+    if first([2]i32{7,8}) != 7 { return 2 }
+    if adjusted(cast(i32)3, 256) != 259 { return 3 }
+    if adjusted(cast(i64)7) != 9 { return 4 }
+    if apply(sum, cast(i32)6) != 12 { return 5 }
+    return 0
+}

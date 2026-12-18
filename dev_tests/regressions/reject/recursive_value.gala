@@ -1,0 +1,3 @@
+// ASTRA-6.2 FIX: A recursive generic record needs indirection,
+struct Node::<$T> { value: T, next: Node::<T> }
+fn main() {}

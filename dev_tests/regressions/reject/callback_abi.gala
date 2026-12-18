@@ -1,0 +1,4 @@
+// ASTRA-6.2 FIX: A defaulted parameter still occupies a callback argument slot,
+fn take(cb: fn(v: i32): i32): i32 { return cb(4) }
+fn two(a: i32, b: i32 = 1): i32 { return a + b }
+fn main() { x := take(two) }

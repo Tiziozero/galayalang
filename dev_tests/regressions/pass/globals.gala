@@ -1,0 +1,9 @@
+// ASTRA-6.2 FIX: Keep slice backing alive and evaluate legal aggregate reads during startup,
+bytes := ([4]i64{10,20,30,40})[1:3]
+single := ([2]i64{3,7})[1]
+boxed: any = cast(i64)31
+fn main(): i32 {
+    if (cast(^i64)boxed.data)^ != 31 { return 2 }
+    if bytes[0] != 20 || len(bytes) != 2 || single != 7 { return 1 }
+    return 0
+}

@@ -1,0 +1,15 @@
+// ASTRSA<GPT-6>: Exercise both raw and tagged unions with direct variant comparisons.
+alias Bits = union { integer: i64, decimal: f64 };
+union Value { number: i64, text: string }
+
+fn main(): i32 {
+    raw := Bits{integer=42};
+    item := Value{number=raw.integer};
+    if item != .number { return 1; }
+    if !item.number.ok || item.number.value != 42 { return 2; }
+    if item.text.ok { return 3; }
+    item = Value{text="Gala"};
+    if item == .number { return 4; }
+    if len(item.text.value) != 4 { return 5; }
+    return 0;
+}

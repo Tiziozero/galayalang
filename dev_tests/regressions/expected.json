@@ -1,0 +1,22 @@
+{
+  "array_size.gala": "Fixed-array size",
+  "bad_assignment_count.gala": "Different numbers of targets and values",
+  "bad_variant.gala": "Unknown variant",
+  "callback_abi.gala": "Failed to tc fn call",
+  "capture.gala": "Symbol \"x\"",
+  "capture_default.gala": "Symbol \"x\"",
+  "count_names.gala": "integer loop takes one",
+  "duplicate.gala": "already declared",
+  "generic_literal.gala": "Function literals cannot declare",
+  "implicit_generic.gala": "Can't infer type argument",
+  "missing_result.gala": "Invalid token in type specifier",
+  "recursive_value.gala": "Recursive by-value",
+  "same_function.gala": "shadowing",
+  "shadow_block.gala": "shadowing isn't allowed",
+  "shadow_loop.gala": "shadowing isn't allowed",
+  "shadow_parameter.gala": "shadowing isn't allowed",
+  "shadow_unpack.gala": "shadowing isn't allowed",
+  "unpack_count.gala": "Unpack target count",
+  "wrong_result.gala": "Return error",
+  "wrong_type.gala": "Failed vardec"
+}

@@ -1,0 +1,9 @@
+// ASTRSA<GPT-6>: Reject a loop binding that hides an outer variable.
+fn main(): i32 {
+    index := 0;
+    items := [2]i64{5, 6};
+    for value, index in items {
+        value_copy := value;
+    }
+    return 0;
+}

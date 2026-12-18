@@ -1,0 +1,2 @@
+// ASTRA-6.2 FIX: Reject unspecializable literals at their declaration,
+fn main() { f := fn(x: $T): T => x }

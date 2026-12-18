@@ -1,3 +1,4 @@
+// CLAUDE OPUS 5.5: new file.
 // Shared checks for the run tests. A test calls check(...) as often as it
 // likes and returns finish() from main:
 //

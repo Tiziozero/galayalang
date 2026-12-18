@@ -1,13 +1,16 @@
+// CLAUDE OPUS 5.5: removed the semicolons that end statements, to match tour.gala.
 // json.gala
 //
 // JSON values are a string, a number (f64) or an object (string -> value).
 // No arrays, bool or null yet: parsing them is an error.
 //
-//   v := JsonValue{0, "", 0.0, 0}
-//   if !json_parse(text, &v, a) { println(json_error, json_error_pos) }
-//   name := JsonValue{0, "", 0.0, 0}
-//   if json_get(v, "name", &name) { println(name.str) }
-//   out := json_dump(v, a)
+//   v := JsonValue{0, "", 0.0, 0};
+//   if !json_parse(text, &v) { println(json_error, json_error_pos); }
+//   name := JsonValue{0, "", 0.0, 0};
+//   if json_get(v, "name", &name) { println(name.str); }
+//   out := json_dump(v)
+//   CLAUDE OPUS 5.5: json_parse and json_dump also take the allocator:
+//   json_parse(text, &v, a) and json_dump(v, a);
 //
 // Everything is allocated from `a`. With an arena just destroy it; with the
 // heap call json_free(v, a) on parsed values and free_string(out, a) on dumps.
@@ -82,6 +85,9 @@ fn json_hex4(s: string, i: i64): i64 {
     return v
 }
 
+// CLAUDE OPUS 5.5: renamed the `_write` parameter to `store` here and in
+// json_decode: on Windows it clashed with the C function _write, so this
+// file didn't compile there.
 fn json_emit(dst: []byte, store: bool, pos: i64, b: byte) {
     if store { dst[pos] = b }
 }
@@ -113,7 +119,8 @@ fn json_free(v: JsonValue, a: Allocator) {
 
 // Decodes the string body that starts at src[start] (just after the opening
 // quote). Returns the decoded length and sets *end to the closing quote.
-// Writes into dst only if `store`, so it can run once to measure, once to fill.
+// Writes into dst only if `_write`, so it can run once to measure, once to fill.
+// CLAUDE OPUS 5.5: `_write` is now called `store` (see json_emit).
 // -1 on error. \uXXXX becomes UTF-8 (surrogate pairs are not combined).
 fn json_decode(p: ^JsonParser, start: i64, dst: []byte, store: bool, end: ^i64): i64 {
     src := p^.src

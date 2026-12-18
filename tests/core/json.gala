@@ -1,3 +1,4 @@
+// CLAUDE OPUS 5.5: new test.
 // core/json.gala: parse, read, build and dump JSON objects.
 import "tests/support/check.gala"
 import "core/core.gala"

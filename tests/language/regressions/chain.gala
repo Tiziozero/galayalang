@@ -1,4 +1,5 @@
-// Dependency chains longer than the old 20-pass resolver limit.
+// CLAUDE OPUS 5.5: moved from dev_tests/regressions/pass/chain.gala; semicolons removed.
+// ASTRA-6.2 FIX: Resolve a dependency chain longer than the old 20-pass limit,
 fn stage0::<$T>(v: T): T { return v }
 fn stage1::<$T>(v: T): T { return stage0(v) }
 fn stage2::<$T>(v: T): T { return stage1(v) }

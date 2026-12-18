@@ -1,5 +1,6 @@
-// io_posix.gala: compatibility import for older code.
-// New code imports io.gala, which works on every platform.
+// CLAUDE OPUS 5.5: removed the semicolons that end statements, to match tour.gala.
+// Compatibility import. New callers can import io.gala.
+// CLAUDE OPUS 5.5: io_windows.gala is the Windows twin of this file.
 forward import { os_file_open, os_file_create, os_file_size, os_file_read,
                  os_file_write, os_file_close, OsDir, os_dir_make,
                  os_dir_open, os_dir_next, os_dir_close } from "./io.gala"

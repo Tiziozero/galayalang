@@ -1,4 +1,6 @@
-// Fixed-array inference, phantom types, specialised defaults, self-pointers.
+// CLAUDE OPUS 5.5: moved from dev_tests/regressions/pass/generics.gala; semicolons removed.
+// ASTRA-6.2 FIX: Check fixed-array inference, phantom types and specialized defaults,
+// ASTRA-6.2 FIX: A self-pointer refers to the same concrete node specialization,
 struct Node::<$T> { value: T, next: ^Node::<T> }
 struct Tag::<$T> { code: i32 }
 fn tagged::<$T>(v: Tag::<T>): i32 { return v.code }

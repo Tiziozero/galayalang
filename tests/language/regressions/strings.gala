@@ -1,4 +1,5 @@
-// Byte-wise string comparison and single evaluation.
+// CLAUDE OPUS 5.5: moved from dev_tests/regressions/pass/strings.gala; semicolons removed.
+// ASTRA-6.2 FIX: Check byte-wise string comparison and single evaluation,
 calls := 0
 fn sample(): string { calls += 1; return "Gala" }
 fn main(): i32 {

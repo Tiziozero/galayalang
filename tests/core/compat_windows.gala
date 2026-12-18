@@ -1,3 +1,4 @@
+// CLAUDE OPUS 5.5: new test.
 // The older *_windows import paths still work, on every target.
 import "tests/support/check.gala"
 import "core/core_windows.gala"

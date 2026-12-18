@@ -1,3 +1,4 @@
+// CLAUDE OPUS 5.5: new test.
 // core/mem.gala: raw memory helpers and the heap, arena, pool and tracking
 // allocators.
 import "tests/support/check.gala"

@@ -1,4 +1,5 @@
-// A counted loop reads its bound once, at the bound's width.
+// CLAUDE OPUS 5.5: moved from dev_tests/regressions/pass/loops.gala; semicolons removed.
+// ASTRA-6.2 FIX: Count once at the bound's width and preserve collection iteration,
 calls := 0
 fn count(): u8 { calls += 1; return 255 }
 fn main(): i32 {

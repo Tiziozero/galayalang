@@ -1,9 +1,10 @@
-// core.gala: primitive aliases, constants and small helpers. Nothing here
-// allocates. It forwards the C runtime (libc.gala), so importing core also
-// gives you exit, strlen, malloc and the rest.
+// CLAUDE OPUS 5.5: removed the semicolons that end statements, to match tour.gala.
+// Primitive types and helpers. Nothing here allocates.
+// Forward the C runtime to retain existing imports such as exit and strlen.
 //
-// The core library, lowest layer first. Every module works on Linux and
-// Windows; the ones marked * pick a backend with @if(WINDOWS):
+// CLAUDE OPUS 5.5: a map of the core library, lowest layer first. Every module
+// works on Linux and Windows; the ones marked * pick a backend with
+// @if(WINDOWS):
 //
 //   core.gala       this file                      libc.gala*   C runtime
 //   mem.gala        allocators, raw memory         fmt.gala     print, format
@@ -15,12 +16,9 @@
 //
 // Backends: libc_posix / libc_windows, io_dir_posix / io_dir_windows,
 // net_posix / net_windows, threads_posix / threads_windows. Import the
-// module above rather than a backend.
-//
-// The other *_posix.gala / *_windows.gala files (core_, mem_, io_, map_,
-// dynarray_, json_, buffer_io_, cfunctions_, rl_) only forward the module
-// they are named after, so older imports keep working on both platforms.
-
+// module above rather than a backend. The other *_posix.gala /
+// *_windows.gala files only forward the module they are named after, so
+// older imports keep working on both platforms.
 forward import "./libc.gala"
 
 alias int = i64

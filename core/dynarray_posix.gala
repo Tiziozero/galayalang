@@ -1,3 +1,4 @@
-// dynarray_posix.gala: compatibility import for older code.
-// New code imports dynarray.gala, which works on every platform.
+// CLAUDE OPUS 5.5: removed the semicolons that end statements, to match tour.gala.
+// Compatibility import. New callers can import dynarray.gala.
+// CLAUDE OPUS 5.5: dynarray_windows.gala is the Windows twin of this file.
 forward import "./dynarray.gala"

@@ -1,3 +1,4 @@
-// cfunctions_posix.gala: compatibility import for older code.
-// New code imports libc.gala, which works on every platform.
+// CLAUDE OPUS 5.5: removed the semicolons that end statements, to match tour.gala.
+// Compatibility import for the original POSIX C bindings.
+// CLAUDE OPUS 5.5: cfunctions_windows.gala is the Windows twin of this file.
 forward import "./libc.gala"

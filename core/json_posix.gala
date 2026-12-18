@@ -1,3 +1,4 @@
-// json_posix.gala: compatibility import for older code.
-// New code imports json.gala, which works on every platform.
+// CLAUDE OPUS 5.5: removed the semicolons that end statements, to match tour.gala.
+// Compatibility import. New callers can import json.gala.
+// CLAUDE OPUS 5.5: json_windows.gala is the Windows twin of this file.
 forward import "./json.gala"

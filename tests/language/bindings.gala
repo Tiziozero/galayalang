@@ -1,3 +1,4 @@
+// CLAUDE OPUS 5.5: new test.
 // Declarations, constants, aliases, literals and conversions.
 import "tests/support/check.gala"
 

@@ -1,13 +1,7 @@
-// net.gala: TCP sockets (IPv4).
-//
-//   r := tcp_connect("example.com", 80)
-//   if !net_ok(r.err) { println(net_error_message(r.err.kind)); return }
-//   tcp_send_all(r.sock, transmute([]byte)"GET / HTTP/1.0\r\n\r\n")
-//
-// The same functions exist on every platform: BSD sockets on POSIX
-// (net_posix.gala), Winsock on Windows (net_windows.gala). The shared types
-// and helpers come from net_common.gala.
-
+// CLAUDE OPUS 5.5: net.gala selects the TCP socket backend: net_posix.gala (BSD
+// sockets) or net_windows.gala (Winsock, which was missing). Both forward
+// the shared types and helpers in net_common.gala.
+// CLAUDE OPUS 5.5: removed the semicolons that end statements, to match tour.gala.
 @if(WINDOWS) {
     forward import "./net_windows.gala"
 } else {

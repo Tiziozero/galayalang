@@ -1,7 +1,7 @@
-// buffer_io_windows.gala: compatibility import for older code.
-// New code imports buffer_io.gala, which works on every platform. Unlike
-// buffer_io.gala, buffer_make, buffer_from_string, buffer_from_bytes and
-// buffer_to_string here default to the heap allocator.
+// CLAUDE OPUS 5.5: new file. The Windows twin of buffer_io_posix.gala, with the same
+// contents, so both import paths work on both platforms.
+// Legacy buffer entry point. Both modules use the same Buffer and storage
+// operations. The old implicit allocator defaults to the CRT heap.
 import { heap_allocator, Allocator } from "./mem.gala"
 import { buffer_make_with_allocator, buffer_from_string_with_allocator,
          buffer_from_bytes_with_allocator, buffer_to_string_with_allocator } from "./buffer_io.gala"

@@ -1,3 +1,4 @@
+// CLAUDE OPUS 5.5: new test.
 // Every platform-independent core module in one program (rl.gala, which
 // needs raylib to link, has its own test). The runner builds it for this
 // machine and also for the other target, so a name clash or a type error in

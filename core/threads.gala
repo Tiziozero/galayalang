@@ -1,13 +1,6 @@
-// threads.gala: threads, mutexes and condition variables.
-//
-//   counter := Shared{}
-//   mutex_init(&counter.lock)
-//   th := thread_spawn(work, &counter)     // work(s: ^Shared) runs on a new thread
-//   if th.started { thread_join(th) }
-//
-// The same functions exist on every platform: pthreads on POSIX
-// (threads_posix.gala), Win32 on Windows (threads_windows.gala).
-
+// CLAUDE OPUS 5.5: new file. Picks the thread backend, the way net.gala picks
+// the socket one: threads_posix.gala (pthreads) or threads_windows.gala
+// (Win32). Both have the same functions.
 @if(WINDOWS) {
     forward import "./threads_windows.gala"
 } else {

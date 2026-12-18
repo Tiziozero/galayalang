@@ -1,3 +1,4 @@
+// CLAUDE OPUS 5.5: new test.
 // Structs, enums, tagged unions and raw (anonymous) unions.
 import "tests/support/check.gala"
 

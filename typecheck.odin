@@ -2082,9 +2082,46 @@ match_call_args :: proc(id: ExprId, f: FnCall, fn: FunctionType) -> CallMatch {
     return m
 }
 
+// CLAUDE OPUS 5.5: moved here from the GlobalVarDec case in tc_items, unchanged.
+// Types a global variable. An inferred global (`x := 5`) only gets its type
+// here, so this runs before default values and function bodies read it.
+tc_global_var :: proc(id: ItemId, i: GlobalVarDec) {
+    span := get_span(id)
+    o := get(item_obj(id))
+    tc_expr(i.value)
+    if !is_known_at_comptime(i.value) {
+        highlight_lines(get_span(i.value))
+        gala_panic("Expression can not be known at compile time")
+    }
+    t := expr_ty(i.value)
+    ok: bool
+    msg: string
+    if vt, tok := o.type.(TypeId); tok {
+        t, ok, msg = assignable(vt, t);
+    } else {
+        t, ok, msg = get_assignable_default_type(t)
+        get(item_obj(id)).type = t // update
+    }
+    if !ok {
+        highlight_lines(span)
+        gala_panic("Failed vardec:", msg);
+    }
+    propagate_type(t, i.value)
+}
+
 tc_items :: proc(items: []ItemId) {
     ctx := get_ctx()
+    // CLAUDE OPUS 5.5: globals first: their initialisers are compile-time values, so
+    // they never depend on a function body, while bodies and defaults use
+    // them. Checking them in file order crashed galac ("panic: yeah.") when a
+    // `:=` global was used above its declaration or in a default value.
+    for id in items {
+        if i, ok := get_item(id).(GlobalVarDec); ok {
+            tc_global_var(id, i)
+        }
+    }
     // tc default fn args first
+    // CLAUDE OPUS 5.5: now second, after the globals above.
     for id in items {
         if i, ok := get_item(id).(FnDec); ok {
             // ASTRA 6.2 FIX: Missing object mapping must not silently select object zero.
@@ -2156,28 +2193,7 @@ tc_items :: proc(items: []ItemId) {
             }
         }
         case ExternFnDec: {}
-        case GlobalVarDec: {
-            o := get(item_obj(id))
-            tc_expr(i.value)
-            if !is_known_at_comptime(i.value) {
-                highlight_lines(get_span(i.value))
-                gala_panic("Expression can not be known at compile time")
-            }
-            t := expr_ty(i.value)
-            ok: bool
-            msg: string
-            if vt, tok := o.type.(TypeId); tok {
-                t, ok, msg = assignable(vt, t);
-            } else {
-                t, ok, msg = get_assignable_default_type(t)
-                get(item_obj(id)).type = t // update
-            }
-            if !ok {
-                highlight_lines(span)
-                gala_panic("Failed vardec:", msg);
-            }
-            propagate_type(t, i.value)
-        }
+        case GlobalVarDec: {} // CLAUDE OPUS 5.5: checked first, see tc_global_var
         case TypeAlias, Import, Forward: {}
         case ConstDec: {} // ignore, will be replaced
         case EnumDec: {}

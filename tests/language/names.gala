@@ -1,3 +1,4 @@
+// CLAUDE OPUS 5.5: new test.
 // What the no-shadowing rule allows. Each name below is declared once in
 // any scope that can see it; tests/reject/shadowing.gala has the opposite.
 import "tests/support/check.gala"

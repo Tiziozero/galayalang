@@ -1,4 +1,4 @@
-// todo: galac crashes (typecheck.odin, "panic: yeah.") when a default value reads an inferred global
+// CLAUDE OPUS 5.5: new test.
 // A default value can read a global variable; it is read at each call.
 GLOBAL_N := 40
 

@@ -1,20 +1,27 @@
-// threads_windows.gala: threads, mutexes and condition variables on Win32.
-// Imported through threads.gala; threads_posix.gala has the same API.
+// CLAUDE OPUS 5.5: restored from core_old/threads_windows.gala; changes are marked below.
+// core/threads_windows.gala: Win32 thread bindings plus a thin wrapper API.
+// Same public API as threads_posix.gala. Win64 only (one calling convention,
+// so Gala fns can be passed straight to the OS as callbacks).
 //
-// Mutex is an SRWLOCK (not recursive, like the pthread default) and Cond is
-// a CONDITION_VARIABLE; neither owns OS resources, so their destroy calls do
-// nothing. Initialise them in place and never copy them afterwards.
-// Win64 has one calling convention, so Gala functions can be handed to
-// CreateThread directly.
+// Mutex = SRWLOCK (8 bytes, no destroy needed, NOT recursive, like the
+// pthread default). Cond = CONDITION_VARIABLE (8 bytes). Both are zero
+// initialised by the OS init calls below. Init in place, never copy after.
+//
+// This file declares its own externs and the Mutex / Cond structs so it is
+// self-contained. If your cfunctions_windows.gala already declares any of
+// these (or Mutex / Cond), drop the duplicates here (no-shadowing rule).
+// Locals avoid module-level names.
 
+// CLAUDE OPUS 5.5: were ./mem_windows.gala and ./core_windows.gala.
 import "./mem.gala"
 import "./core.gala"
 
 
 // --- Win32 bindings -------------------------------------------------------
 
-WIN_INFINITE: u32 = 4294967295     // 0xFFFFFFFF
-WIN_WAIT_OBJECT_0: u32 = 0
+// INFINITE (0xFFFFFFFF) and WAIT_OBJECT_0
+WIN_INFINITE :: 4294967295
+WIN_WAIT_OBJECT_0 :: 0
 
 struct Mutex {
     data: [1]i64,
@@ -24,13 +31,23 @@ struct Cond {
     data: [1]i64,
 }
 
+
 // HANDLE = rawptr, DWORD = u32, BOOL = i32, BOOLEAN = u8, SIZE_T = u64
-extern fn CreateThread(attr: rawptr, stack_size: u64, start: fn(arg: rawptr): u32,
-                       arg: rawptr, flags: u32, thread_id: ^u32): rawptr
+extern fn CreateThread(
+    attr: rawptr,
+    stack_size: u64,
+    start: fn(arg: rawptr): u32,
+    arg: rawptr,
+
+    flags: u32,
+    thread_id: ^u32,
+): rawptr
+
 extern fn WaitForSingleObject(handle: rawptr, ms: u32): u32
 extern fn CloseHandle(handle: rawptr): i32
 extern fn GetLastError(): u32
 extern fn GetCurrentThreadId(): u32
+
 extern fn SwitchToThread(): i32
 
 extern fn InitializeSRWLock(lock: ^Mutex)
@@ -40,19 +57,21 @@ extern fn ReleaseSRWLockExclusive(lock: ^Mutex)
 
 extern fn InitializeConditionVariable(cv: ^Cond)
 extern fn SleepConditionVariableSRW(cv: ^Cond, lock: ^Mutex, ms: u32, flags: u32): i32
+
 extern fn WakeConditionVariable(cv: ^Cond)
 extern fn WakeAllConditionVariable(cv: ^Cond)
 
 
 // --- types ----------------------------------------------------------------
 
-// `handle` is the thread's HANDLE (0 for thread_self results); `id` is
-// what thread_equal compares.
+// `handle` is the Win32 HANDLE (NULL for thread_self results), `id` is the
+// thread id used for comparisons.
 struct Thread {
     handle: rawptr,
     id: u32,
     started: bool,
 }
+
 
 // Box carrying the user's fn and argument into the new thread.
 struct ThreadStart {
@@ -62,11 +81,13 @@ struct ThreadStart {
 
 // --- threads --------------------------------------------------------------
 
+
 // The box is allocated on one thread and freed on another, so it always
-// uses the heap allocator (arenas aren't thread-safe).
+// uses the heap allocator, never base_allocator (arenas aren't thread safe).
 fn thread_trampoline(box: rawptr): u32 {
     st := transmute(^ThreadStart)box
     func := st^.func
+
     user_arg := st^.arg
     dealloc(box, size_of(ThreadStart), heap_allocator())
     func(user_arg)
@@ -76,18 +97,19 @@ fn thread_trampoline(box: rawptr): u32 {
 // Runs func(user) on a new thread. Check `.started` on the result.
 // `user` must outlive the thread (heap or global, not a stack local you leave).
 fn thread_spawn(func: fn(arg: ^$T), user: ^T): Thread {
-    th := Thread{handle = NULL, id = 0, started = false}
-    h := heap_allocator()
-    raw := alloc(size_of(ThreadStart), 16, h)
+    th := Thread{ handle=NULL, id=0, started=false }
+    heap := heap_allocator()
+    raw := alloc(size_of(ThreadStart), 16, heap)
     if raw == NULL {
         return th
     }
+
     st := transmute(^ThreadStart)raw
-    st^ = ThreadStart{func = transmute(fn(arg: rawptr))func, arg = cast(rawptr)user}
+    st^ = ThreadStart{ func=transmute(fn(arg:rawptr))func, arg=cast(rawptr)user }
 
     os_handle := CreateThread(NULL, 0, thread_trampoline, raw, 0, &th.id)
     if os_handle == NULL {
-        dealloc(raw, size_of(ThreadStart), h)
+        dealloc(raw, size_of(ThreadStart), heap)
         return th
     }
     th.handle = os_handle
@@ -95,9 +117,9 @@ fn thread_spawn(func: fn(arg: ^$T), user: ^T): Thread {
     return th
 }
 
-// Waits for the thread to finish and releases its handle. Returns 0 on
-// success (a Win32 error code otherwise). Not valid for thread_self()
-// results or after thread_detach.
+// Waits for the thread to finish and releases its handle.
+// Returns 0 on success (a Win32 error code otherwise). Not valid for
+// thread_self() results (no handle) or after thread_detach.
 fn thread_join(th: Thread): i32 {
     if th.handle == NULL {
         return -1
@@ -120,14 +142,15 @@ fn thread_detach(th: Thread): i32 {
     return 0
 }
 
-// Identifies the calling thread for thread_equal. It has no HANDLE, so it
-// can't be joined or detached.
+
+// Identifies the calling thread (compare with thread_equal). It carries no
+// HANDLE, so it can't be joined or detached.
 fn thread_self(): Thread {
-    return Thread{handle = NULL, id = GetCurrentThreadId(), started = true}
+    return Thread{ handle=NULL, id=GetCurrentThreadId(), started=true }
 }
 
-fn thread_equal(first: Thread, second: Thread): bool {
-    return first.id == second.id
+fn thread_equal(a_th: Thread, b_th: Thread): bool {
+    return a_th.id == b_th.id
 }
 
 fn thread_yield() {
@@ -137,8 +160,9 @@ fn thread_yield() {
 
 // --- mutex ----------------------------------------------------------------
 
-// Zeroed storage for globals and struct literals (MUTEX_ZERO works in a
-// global's initialiser, mutex_make() in code). Call mutex_init before use.
+// CLAUDE OPUS 5.5: zeroed storage that works on both platforms (the Mutex size
+// differs). MUTEX_ZERO is a constant, so it can initialise a global;
+// mutex_make() is the same in code. Call mutex_init before use.
 MUTEX_ZERO :: Mutex{data = [1]i64{}}
 
 fn mutex_make(): Mutex {
@@ -165,13 +189,14 @@ fn mutex_unlock(mu: ^Mutex): i32 {
     return 0
 }
 
+// SRW locks own no resources, so there is nothing to free.
 fn mutex_destroy(mu: ^Mutex): i32 {
     return 0
 }
 
 // --- condition variable ---------------------------------------------------
 
-// Zeroed storage, like MUTEX_ZERO and mutex_make. Call cond_init before use.
+// CLAUDE OPUS 5.5: the condition-variable twin of MUTEX_ZERO and mutex_make.
 COND_ZERO :: Cond{data = [1]i64{}}
 
 fn cond_make(): Cond {
@@ -179,6 +204,7 @@ fn cond_make(): Cond {
 }
 
 fn cond_init(cv: ^Cond): i32 {
+
     InitializeConditionVariable(cv)
     return 0
 }
@@ -186,6 +212,7 @@ fn cond_init(cv: ^Cond): i32 {
 // The mutex must be locked; wait in a loop (spurious wakeups happen).
 fn cond_wait(cv: ^Cond, mu: ^Mutex): i32 {
     if SleepConditionVariableSRW(cv, mu, WIN_INFINITE, 0) == 0 {
+
         return cast(i32)GetLastError()
     }
     return 0
@@ -196,11 +223,13 @@ fn cond_signal(cv: ^Cond): i32 {
     return 0
 }
 
+
 fn cond_broadcast(cv: ^Cond): i32 {
     WakeAllConditionVariable(cv)
     return 0
 }
 
+// Nothing to free, same as the mutex.
 fn cond_destroy(cv: ^Cond): i32 {
     return 0
 }

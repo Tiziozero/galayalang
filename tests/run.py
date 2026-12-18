@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# CLAUDE OPUS 5.5: new file.
 """Gala test runner.
 
     python tests/run.py                 run every test

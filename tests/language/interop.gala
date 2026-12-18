@@ -1,3 +1,4 @@
+// CLAUDE OPUS 5.5: new test.
 // extern functions from the C library, including C varargs.
 import "tests/support/check.gala"
 

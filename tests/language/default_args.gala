@@ -1,15 +1,28 @@
-// Default parameters and named arguments, no generics. Every check prints
-// "ok" or "FAIL" and main returns the number of failures.
+// CLAUDE OPUS 5.5: moved from dev_tests/default_args_test.gala; semicolons removed; changes marked below.
+// default_args_test.gala
+// Default parameters, no generics. Every check prints "ok" or "FAIL" and main
+// returns the number of failures.
 //
-// Names share one namespace and can't shadow, so a parameter or local named
-// like any global (including the C functions core imports) is an error.
+// [RISKY] marks things I'm not sure the compiler supports yet. If the compiler
+// dies on one, comment out that function and its call in main and carry on.
+//
+// Names share one namespace and can't shadow, so a param or local named like
+// any global (including the libc externs in cfunctions_posix) is an error.
+// Params here use fairly unusual names for that reason.
+//
+// Named call args are written `name = value`. That's a guess from struct
+// literals; if the parser wants `name: value`, swap them.
 
+// CLAUDE OPUS 5.5: was import "core/core_posix.gala", which doesn't provide println or int.
+import "core/core.gala"
 import "core/fmt.gala"
 
 struct Point {
     x: i64,
     y: i64,
 }
+
+GLOBAL_N := 40
 
 // ---------------------------------------------------------------- helpers
 
@@ -189,13 +202,13 @@ fn t_types(): i64 {
     }
     f += check("pointer given", got, 1)
 
-    // struct default (aggregate literal evaluated per call)
+    // [RISKY] struct default (aggregate literal as a thunk)
     f += check("struct omitted", d_pt(), 12)
     f += check("struct given", d_pt(Point{ x = 3, y = 4 }), 34)
     return f
 }
 
-// fixed array default
+// [RISKY] fixed array default
 fn d_arr(arr: [3]i64 = [3]i64{ 1, 2, 3 }): i64 {
     return arr[0] + arr[1] + arr[2]
 }
@@ -210,6 +223,10 @@ fn t_array(): i64 {
 // ---------------------------------------------------------------- 5. default expressions
 
 fn d_expr(a: i64 = 3 + 4 * 2): i64 {
+    return a
+}
+
+fn d_global(a: i64 = GLOBAL_N): i64 {
     return a
 }
 
@@ -243,6 +260,7 @@ fn t_exprs(): i64 {
     f := 0
     f += check("arithmetic", d_expr(), 11)
     f += check("arithmetic, given", d_expr(1), 1)
+    f += check("global", d_global(), 40)
     f += check("fn call", d_call(), 42)
     f += check("cast", d_cast(), 3)
     f += check("fn declared later", d_later(), 77)
@@ -325,7 +343,7 @@ fn t_eval(): i64 {
 
 // ---------------------------------------------------------------- 8. through a function value
 
-// the variable's type is d_mix's own type, so defaults still apply
+// [RISKY] the variable's type is d_mix's own type, so defaults should still apply
 fn t_indirect(): i64 {
     f := 0
     fp := d_mix
@@ -347,7 +365,7 @@ fn main(): i32 {
     fails += t_inferred()
     println("== param types ==")
     fails += t_types()
-    println("== array ==")
+    println("== array [RISKY] ==")
     fails += t_array()
     println("== default expressions ==")
     fails += t_exprs()
@@ -355,8 +373,9 @@ fn main(): i32 {
     fails += t_variadic()
     println("== evaluation ==")
     fails += t_eval()
-    println("== function value ==")
+    println("== function value [RISKY] ==")
     fails += t_indirect()
     println("failures: {}", fails)
+    println(type_info(type_id(int))^)
     return cast(i32)fails
 }

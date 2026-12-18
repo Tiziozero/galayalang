@@ -1,5 +1,6 @@
-// mem_posix.gala: compatibility import for older code.
-// New code imports mem.gala, which works on every platform.
+// CLAUDE OPUS 5.5: removed the semicolons that end statements, to match tour.gala.
+// Compatibility import. New callers can import mem.gala.
+// CLAUDE OPUS 5.5: mem_windows.gala is the Windows twin of this file.
 forward import "./libc.gala"
 forward import { mem_copy, mem_zero, mem_set, mem_equal,
                  os_alloc, os_realloc, os_free } from "./mem.gala"

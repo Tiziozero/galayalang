@@ -1,3 +1,4 @@
+// CLAUDE OPUS 5.5: new test.
 // type_id, type_info, size_of, any, cast and transmute.
 import "tests/support/check.gala"
 import { KIND_INT, KIND_STRING, KIND_STRUCT, KIND_ARRAY, KIND_SLICE, KIND_ENUM, KIND_POINTER } from "core/core.gala"

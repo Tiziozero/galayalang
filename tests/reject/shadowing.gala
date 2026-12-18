@@ -1,7 +1,13 @@
-// Gala has no shadowing in any form: a name declared anywhere a scope can
-// see (a local, a parameter, a loop variable, a global, a type, an imported
-// name) cannot be declared again inside that scope. Reusing a name in two
-// separate scopes is fine; see tests/language/names.gala.
+// CLAUDE OPUS 5.5: new file; cases moved from dev_tests are marked where they start.
+// No shadowing: a name declared anywhere a scope can see (a local, a
+// parameter, a loop variable, a global, a type, an imported name) cannot be
+// declared again inside that scope. Reusing a name in two separate scopes
+// is fine; see tests/language/names.gala.
+//
+// Function literals aren't closures: they can't see the enclosing
+// function's locals, so they may reuse those names (see
+// tests/language/literal_names.gala). They do see globals, so reusing a
+// global's name in a literal is still an error.
 
 LIMIT :: 4
 total_count: i64 = 0
@@ -10,6 +16,8 @@ alias Count = i64
 fn helper(): i64 { return 1 }
 
 //--- local_in_nested_block
+// ASTRSA<GPT-6>: Reject a nested declaration of an outer local.
+// CLAUDE OPUS 5.5: moved from dev_tests/regressions/reject/shadow_block.gala.
 // error: "count" is already declared (shadowing isn't allowed)
 fn main(): i32 {
     count := 1
@@ -49,6 +57,8 @@ fn main(): i32 {
 }
 
 //--- local_reuses_parameter
+// ASTRSA<GPT-6>: Reject a local that reuses a function argument.
+// CLAUDE OPUS 5.5: moved from dev_tests/regressions/reject/shadow_parameter.gala.
 // error: "input" is already declared (shadowing isn't allowed)
 fn twice(input: i64): i64 {
     input := 2
@@ -62,6 +72,8 @@ fn add(a: i64, a: i64): i64 { return a }
 fn main(): i32 { return 0 }
 
 //--- loop_index_reuses_local
+// ASTRSA<GPT-6>: Reject a loop binding that hides an outer variable.
+// CLAUDE OPUS 5.5: moved from dev_tests/regressions/reject/shadow_loop.gala.
 // error: "index" is already declared (shadowing isn't allowed)
 fn main(): i32 {
     index := 0
@@ -101,6 +113,8 @@ fn main(): i32 {
 }
 
 //--- unpack_redeclares_one_name
+// ASTRSA<GPT-6>: Reject mixed redeclaration in a parallel declaration.
+// CLAUDE OPUS 5.5: moved from dev_tests/regressions/reject/shadow_unpack.gala.
 // error: "old" is already declared (shadowing isn't allowed)
 fn main(): i32 {
     old := 7
@@ -203,50 +217,38 @@ fn main(): i32 {
 }
 
 //--- literal_duplicate_parameters
+// ASTRA-6.2 FIX: Parameters still conflict inside one literal,
+// CLAUDE OPUS 5.5: moved from dev_tests/regressions/reject/duplicate.gala.
 // error: "x" is already declared (shadowing isn't allowed)
 fn main(): i32 {
     f := fn(x: i32, x: i32) {}
     return 0
 }
 
-//--- literal_parameter_named_like_enclosing_local
-// todo: galac accepts this; function literals don't check enclosing locals
-// error: "x" is already declared (shadowing isn't allowed)
+//--- literal_local_named_like_global
+// error: "total_count" is already declared (shadowing isn't allowed)
 fn main(): i32 {
-    x := 123
-    increment := fn(x: i64): i64 => x + 1
-    return cast(i32)increment(1) - 2
-}
-
-//--- literal_parameter_named_like_enclosing_parameter
-// todo: galac accepts this; function literals don't check enclosing parameters
-// error: "n" is already declared (shadowing isn't allowed)
-fn outer(n: i64): i64 {
-    g := fn(n: i64): i64 => n
-    return g(n)
-}
-fn main(): i32 { return 0 }
-
-//--- literal_local_named_like_enclosing_local
-// todo: galac accepts this; function literals don't check enclosing locals
-// error: "x" is already declared (shadowing isn't allowed)
-fn main(): i32 {
-    x := 1
     f := fn(): i64 {
-        x := 2
+        total_count := 2
+        return total_count
+    }
+    return 0
+}
+
+//--- literal_reuses_its_own_parameter
+// error: "x" is already declared (shadowing isn't allowed)
+fn main(): i32 {
+    f := fn(x: i64): i64 {
+        if x > 0 {
+            x := 1
+        }
         return x
     }
     return 0
 }
 
-//--- nested_literal_parameter_named_like_outer_literal_local
-// todo: galac accepts this; function literals don't check enclosing locals
-// error: "b" is already declared (shadowing isn't allowed)
-fn main(): i32 {
-    f := fn(a: i64): i64 {
-        b := a
-        g := fn(b: i64): i64 => b
-        return g(b)
-    }
-    return 0
-}
+//--- same_function
+// ASTRA-6.2 FIX: Ordinary nested blocks still follow Gala's no-shadowing rule,
+// CLAUDE OPUS 5.5: moved from dev_tests/regressions/reject/same_function.gala.
+// error: shadowing isn't allowed
+fn main() { x := 1; if true { x := 2 } }

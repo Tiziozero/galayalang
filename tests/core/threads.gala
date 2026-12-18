@@ -1,3 +1,4 @@
+// CLAUDE OPUS 5.5: new test.
 // core/threads.gala: threads, a mutex and a condition variable.
 import "tests/support/check.gala"
 import "core/core.gala"

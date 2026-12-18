@@ -1,3 +1,4 @@
+// CLAUDE OPUS 5.5: new test.
 // core/fmt.gala: number and value formatting, "{}" format strings and the
 // print family. Most checks format into a Builder and compare the text.
 // output: plain 1 2.5 true

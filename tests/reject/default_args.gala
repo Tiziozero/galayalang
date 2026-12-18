@@ -1,4 +1,16 @@
-// Default parameter values and named arguments: declarations, then calls.
+// CLAUDE OPUS 5.5: moved from dev_tests/default_args_negative.gala. Each snippet is
+// now a //--- case, so they all run at once; the original notes follow.
+// default_args_negative.gala
+// Every snippet below should be REJECTED by the compiler. They're commented
+// out: uncomment ONE at a time, compile, and compare against the EXPECT line.
+// (A compile error stops the compiler, so they can't all be live at once.)
+//
+// Section A is top-level code, section B goes inside main.
+// Messages are the ones I wrote or that your code already has, so if the
+// wording differs you changed it; what matters is that it errors at all,
+// and at the right stage (parser / resolver / typechecker).
+
+// CLAUDE OPUS 5.5: shared by every case below.
 
 fn twice(val: i64): i64 { return val * 2 }
 fn noop() {}
@@ -7,72 +19,120 @@ fn d_mix(a: i64, b: i64 = 10, c: i64 = 100): i64 { return a + b + c }
 fn v_one(parts: ..string, sep: string = ","): i64 { return len(parts) }
 fn g_one(x: $T, n: i64 = 1): i64 { return n }
 
+// ================================================================ A. declarations
+
 //--- required_after_default
+// ---- A01 (parser)
+// EXPECT: A parameter without a default value can't come after one with a default.
+// fn n01(a: i64 = 1, b: i64): i64 { return a + b; }
 // error: A parameter without a default value can't come after one with a default
 fn bad(a: i64 = 1, b: i64): i64 { return a + b }
 fn main(): i32 { return 0 }
 
 //--- one_default_for_grouped_names
+// ---- A02 (parser)
+// EXPECT: grouped default error (one default for several names)
+// fn n02(a, b: i64 = 1): i64 { return a + b; }
 // error: default
 fn bad(a, b: i64 = 1): i64 { return a + b }
 fn main(): i32 { return 0 }
 
 //--- default_for_any
+// ---- A03 (parser)
+// EXPECT: Default values aren't supported for `any` parameters.
+// fn n03(a: any = 1) {}
 // error: Default values aren't supported for `any` parameters
 fn bad(a: any = 1) {}
 fn main(): i32 { return 0 }
 
 //--- default_before_variadic
+// ---- A04 (parser)
+// EXPECT: parse error, the variadic has to be last
+// fn n04(rest: ..i64, d: i64 = 1): i64 { return d; }
+// CLAUDE OPUS 5.5: galac now wants the variadic BEFORE defaults, so this case
+// checks the opposite order.
 // error: A variadic parameter must come before parameters with default values
 fn bad(d: i64 = 1, rest: ..i64): i64 { return d }
 fn main(): i32 { return 0 }
 
 //--- string_default_for_integer
+// ---- A05 (typechecker)
+// EXPECT: Default value of parameter "a": ... (string into i64)
+// fn n05(a: i64 = "x"): i64 { return a; }
 // error: Fn default param error: "a"
 fn bad(a: i64 = "x"): i64 { return a }
 fn main(): i32 { return 0 }
 
 //--- float_default_for_integer
+// ---- A06 (typechecker)
+// EXPECT: Default value of parameter "a": Can't coerce ... (float literal into i64)
+// fn n06(a: i64 = 1.5): i64 { return a; }
 // error: Fn default param error: "a"
 fn bad(a: i64 = 1.5): i64 { return a }
 fn main(): i32 { return 0 }
 
 //--- default_reads_another_parameter
+// ---- A07 (resolver)
+// EXPECT: Symbol "first_p" doesn't exist.   (defaults can't see other params)
+// fn n07(first_p: i64, second_p: i64 = first_p): i64 { return second_p; }
 // error: Symbol "first_p" doesn't exist
 fn bad(first_p: i64, second_p: i64 = first_p): i64 { return second_p }
 fn main(): i32 { return 0 }
 
 //--- defaulted_parameter_named_like_function
+// ---- A09 (resolver)
+// EXPECT: "twice" is already declared (shadowing isn't allowed).
+// fn n09(twice: i64 = 1): i64 { return twice; }
 // error: "twice" is already declared (shadowing isn't allowed)
 fn bad(twice: i64 = 1): i64 { return twice }
 fn main(): i32 { return 0 }
 
 //--- extern_with_default
+// ---- A10 (resolver)
+// EXPECT: Extern functions can't have default parameters.
+// extern fn n10(a: i64 = 1): i64;
 // error: Extern functions can't have default parameters
 extern fn bad(a: i64 = 1): i64
 fn main(): i32 { return 0 }
 
 //--- default_of_type_void
+// ---- A11 (resolver)
+// EXPECT: Can't infer the type of parameter "a": can't assign value of type void.
+// fn n11(a := noop()) {}
 // error: Can't infer the type of parameter "a"
 fn bad(a := noop()) {}
 fn main(): i32 { return 0 }
 
 //--- generic_parameter_with_default
+// ---- A12 (resolver)
+// EXPECT: Parameter "b" has a default value, so its type can't be generic.
+// fn n12(a: $T, b: T = 5) {}
 // error: Parameter "b" has a default value, so its type can't be generic
 fn bad(a: $T, b: T = 5) {}
 fn main(): i32 { return 0 }
 
 //--- default_introduces_type_parameter
+// ---- A13 (resolver)
+// EXPECT: can't specify generic item here
+// fn n13(a: $T = 5) {}
 // error: can't specify generic item here
 fn bad(a: $T = 5) {}
 fn main(): i32 { return 0 }
 
 //--- default_of_unknown_type
+// ---- A14 (resolver)
+// EXPECT: Type "Nope" doesn't exist.
+// fn n14(a: Nope = 1) {}
 // error: Type "Nope" doesn't exist
 fn bad(a: Nope = 1) {}
 fn main(): i32 { return 0 }
 
+// ================================================================ B. call sites (inside main)
+
 //--- too_many_arguments
+// ---- B01
+// EXPECT: Too many arguments: expected at most 1, got 2.
+// d_basic(1, 2);
 // error: Too many arguments: expected at most 1, got 2
 fn main(): i32 {
     d_basic(1, 2)
@@ -80,6 +140,9 @@ fn main(): i32 {
 }
 
 //--- missing_required_argument
+// ---- B02
+// EXPECT: Wrong number of arguments: expected at least 1 required, got 0.
+// d_mix();
 // error: Wrong number of arguments: expected at least 1 required, got 0
 fn main(): i32 {
     d_mix()
@@ -87,6 +150,9 @@ fn main(): i32 {
 }
 
 //--- unknown_named_argument
+// ---- B03
+// EXPECT: The function has no parameter named "zz".
+// d_mix(1, zz = 2);
 // error: The function has no parameter named "zz"
 fn main(): i32 {
     d_mix(1, zz = 2)
@@ -94,6 +160,9 @@ fn main(): i32 {
 }
 
 //--- required_parameter_by_name
+// ---- B04
+// EXPECT: Parameter "a" has no default value, so it can't be passed by name.
+// d_mix(a = 1);
 // error: Parameter "a" has no default value, so it can't be passed by name
 fn main(): i32 {
     d_mix(a = 1)
@@ -101,6 +170,9 @@ fn main(): i32 {
 }
 
 //--- named_argument_twice
+// ---- B05
+// EXPECT: Parameter "b" is passed more than once.
+// d_mix(1, b = 2, b = 3);
 // error: Parameter "b" is passed more than once
 fn main(): i32 {
     d_mix(1, b = 2, b = 3)
@@ -108,6 +180,9 @@ fn main(): i32 {
 }
 
 //--- positional_after_named
+// ---- B06
+// EXPECT: Positional arguments can't come after named ones.
+// d_mix(1, b = 2, 3);
 // error: Positional arguments can't come after named arguments
 fn main(): i32 {
     d_mix(1, b = 2, 3)
@@ -115,6 +190,9 @@ fn main(): i32 {
 }
 
 //--- positional_and_named_for_one_parameter
+// ---- B07
+// EXPECT: Parameter "b" is passed more than once.   (positional AND named)
+// d_mix(1, 2, b = 3);
 // error: Parameter "b" is passed more than once
 fn main(): i32 {
     d_mix(1, 2, b = 3)
@@ -122,6 +200,9 @@ fn main(): i32 {
 }
 
 //--- wrong_type_positional
+// ---- B08
+// EXPECT: Failed to tc fn call (arg 0): ... (string into i64 param)
+// d_basic("x");
 // error: Failed to tc fn call
 fn main(): i32 {
     d_basic("x")
@@ -129,6 +210,9 @@ fn main(): i32 {
 }
 
 //--- wrong_type_named
+// ---- B09
+// EXPECT: same, via a named arg
+// d_basic(a = "x");
 // error: Failed to tc fn call
 fn main(): i32 {
     d_basic(a = "x")
@@ -136,6 +220,9 @@ fn main(): i32 {
 }
 
 //--- variadic_after_named
+// ---- B10
+// EXPECT: Positional arguments can't come after named ones.
+// v_one(sep = "-", "a");
 // error: Positional arguments can't come after named arguments
 fn main(): i32 {
     v_one(sep = "-", "a")
@@ -143,6 +230,9 @@ fn main(): i32 {
 }
 
 //--- generic_too_many_arguments
+// ---- B11 (generic)
+// EXPECT: Too many arguments: expected at most 2, got 3.
+// g_one(1, 2, 3);
 // error: Too many arguments: expected at most 2, got 3
 fn main(): i32 {
     g_one(1, 2, 3)
@@ -150,6 +240,9 @@ fn main(): i32 {
 }
 
 //--- generic_missing_required_argument
+// ---- B12 (generic)
+// EXPECT: Wrong number of arguments: expected at least 1 required, got 0.
+// g_one(n = 2);
 // error: Wrong number of arguments: expected at least 1 required, got 0
 fn main(): i32 {
     g_one(n = 2)
@@ -157,6 +250,9 @@ fn main(): i32 {
 }
 
 //--- generic_unknown_named_argument
+// ---- B13 (generic)
+// EXPECT: The function has no parameter named "m".
+// g_one(1, m = 2);
 // error: The function has no parameter named "m"
 fn main(): i32 {
     g_one(1, m = 2)
@@ -164,8 +260,27 @@ fn main(): i32 {
 }
 
 //--- generic_required_parameter_by_name
+// ---- B14 (generic)
+// EXPECT: Parameter "x" has no default value, so it can't be passed by name.
+// g_one(x = 1);
 // error: Parameter "x" has no default value, so it can't be passed by name
 fn main(): i32 {
     g_one(x = 1)
     return 0
 }
+
+//--- duplicate_parameter_with_default
+// ---- A08 (resolver)
+// EXPECT: "dup" is already declared (shadowing isn't allowed).
+// fn n08(dup: i64, dup: i64 = 1): i64 { return dup; }
+// error: "dup" is already declared (shadowing isn't allowed)
+fn bad(dup: i64, dup: i64 = 1): i64 { return dup }
+fn main(): i32 { return 0 }
+
+// ---- A15 (KNOWN HOLE, see my message): a default that calls its own function.
+// Nothing rejects this today, and lowering would inline the default forever.
+// EXPECT (ideal): an error. EXPECT (today): the compiler hangs or overflows its stack
+// fn n15(a: i64 = n15()): i64 { return a; }
+// (and call it from main:  n15();)
+// CLAUDE OPUS 5.5: not a runnable case: it would hang the compiler, so the runner
+// can't check it yet.

@@ -1,3 +1,4 @@
+<!-- CLAUDE OPUS 5.5: new file. -->
 # Gala tests
 
 Run everything from the repository root (where `galac` and `core/` live):
@@ -69,7 +70,4 @@ above the first case is shared by all of them:
 | `// todo: reason`     | known gap: a failure shows as `todo` and doesn't fail the run |
 
 A `todo` test that starts passing is reported so you can delete the line.
-The current todo tests are compiler gaps, not core problems: four forms of
-shadowing inside function literals that galac still accepts, and a type
-checker crash when an inferred global (`x := ...`) is used before its
-declaration or in a default value.
+There are no todo tests at the moment.

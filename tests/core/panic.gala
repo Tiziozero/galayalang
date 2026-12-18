@@ -1,3 +1,4 @@
+// CLAUDE OPUS 5.5: new test.
 // panic prints its arguments to stderr and exits with status 1.
 // exit: 1
 // output: before

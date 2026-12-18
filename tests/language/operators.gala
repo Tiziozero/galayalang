@@ -1,3 +1,4 @@
+// CLAUDE OPUS 5.5: new test, adapted from the arithmetic checks in tests/test_language.gala.
 // Arithmetic, comparison, logic, bit operators and compound assignment.
 import "tests/support/check.gala"
 

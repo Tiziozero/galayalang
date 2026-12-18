@@ -1,4 +1,5 @@
-// Assigning to an outer name is legal; declaring it again is not.
+// CLAUDE OPUS 5.5: moved from dev_tests/regressions/pass/nested.gala; semicolons removed.
+// ASTRSA<GPT-6>: Assignment to an outer name is legal. Redeclaration is forbidden.
 fn main(): i32 {
     total := 0
     numbers := [3]i64{2, 4, 6}

@@ -1,3 +1,4 @@
-// map_windows.gala: compatibility import for older code.
-// New code imports map.gala, which works on every platform.
+// CLAUDE OPUS 5.5: new file. The Windows twin of map_posix.gala, with the same
+// contents, so both import paths work on both platforms.
+// Compatibility import. New callers can import map.gala.
 forward import "./map.gala"

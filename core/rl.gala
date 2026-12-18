@@ -1,13 +1,15 @@
-// rl.gala: raylib bindings (raylib 5.x), the same on every platform.
-//
-// Link raylib itself when compiling, e.g. -l:libraylib.so.620 on Linux or
-// -l:lib/raylib.lib on Windows. The Windows system libraries raylib needs
-// are linked automatically below.
-
+// CLAUDE OPUS 5.5: removed the semicolons that end statements, to match tour.gala.
+// CLAUDE OPUS 5.5: this was rl_posix.gala, now shared by Linux and Windows;
+// rl_posix.gala and rl_windows.gala forward it. The Windows system
+// libraries come from the @link below (core_old/rl_windows.gala used
+// /DEFAULTLIB lines). Link raylib itself as before, e.g.
+// -l:libraylib.so.620 on Linux or -l:lib/raylib.lib on Windows.
+// rl.gala
 import "./core.gala"
 import "./fmt.gala"
 
-@link(WINDOWS, "opengl32", "gdi32", "winmm", "user32", "shell32")
+// @link("./libraylib.so.600")
+@link(WINDOWS, "opengl32", "gdi32", "winmm", "user32", "shell32") // CLAUDE OPUS 5.5:
 
 // ============================================================
 // Types
@@ -443,21 +445,21 @@ DEG2RAD :: 0.017453292519943295
 RAD2DEG :: 57.29577951308232
 
 // ---- colors (mutable globals; Color is a plain struct) ----
-LIGHTGRAY: Color = Color{200, 200, 200, 255}
-GRAY: Color = Color{130, 130, 130, 255}
-DARKGRAY: Color = Color{80, 80, 80, 255}
-YELLOW: Color = Color{253, 249, 0, 255}
-ORANGE: Color = Color{255, 161, 0, 255}
-RED: Color = Color{230, 41, 55, 255}
-GREEN: Color = Color{0, 228, 48, 255}
-SKYBLUE: Color = Color{102, 191, 255, 255}
-BLUE: Color = Color{0, 121, 241, 255}
-PURPLE: Color = Color{200, 122, 255, 255}
-BROWN: Color = Color{127, 106, 79, 255}
-WHITE: Color = Color{255, 255, 255, 255}
-BLACK: Color = Color{0, 0, 0, 255}
-BLANK: Color = Color{0, 0, 0, 0}
-MAGENTA: Color = Color{255, 0, 255, 255}
+LIGHTGRAY := Color { 200, 200, 200, 255 }
+GRAY      := Color { 130, 130, 130, 255 }
+DARKGRAY  := Color { 80, 80, 80, 255 }
+YELLOW    := Color { 253, 249, 0, 255 }
+ORANGE    := Color { 255, 161, 0, 255 }
+RED       := Color { 230, 41, 55, 255 }
+GREEN     := Color { 0, 228, 48, 255 }
+SKYBLUE   := Color { 102, 191, 255, 255 }
+BLUE      := Color { 0, 121, 241, 255 }
+PURPLE    := Color { 200, 122, 255, 255 }
+BROWN     := Color { 127, 106, 79, 255 }
+WHITE     := Color { 255, 255, 255, 255 }
+BLACK     := Color { 0, 0, 0, 255 }
+BLANK     := Color { 0, 0, 0, 0 }
+MAGENTA   := Color { 255, 0, 255, 255 }
 
 
 // ============================================================
@@ -895,9 +897,43 @@ extern fn GetFileModTime(fileName: ^byte): i64
 
 
 // ============================================================
-// Pixel formats
+// Helpers (not part of raylib)
 // ============================================================
 
+// Framebuffer with ONLY a depth texture (no color attachment). Used for shadow maps.
+// Read the result through rt.depth.id.
+fn LoadDepthRenderTexture(w: i32, h: i32): RenderTexture {
+    rt := RenderTexture { 0, { 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0 } }
+    rt.id = rlLoadFramebuffer()
+    if rt.id == 0 {
+        println("failed to create depth framebuffer")
+        return rt
+    }
+    rlEnableFramebuffer(rt.id)
+
+    rt.depth.id = rlLoadTextureDepth(w, h, false)   // false = texture, not renderbuffer
+    rt.depth.width = w
+    rt.depth.height = h
+    rt.depth.mipmaps = 1
+    rlFramebufferAttach(rt.id, rt.depth.id, RL_ATTACHMENT_DEPTH, RL_ATTACHMENT_TEXTURE2D, 0)
+
+    // BeginTextureMode reads these for the viewport size
+    rt.texture.width = w
+    rt.texture.height = h
+
+    if !rlFramebufferComplete(rt.id) {
+        println("depth framebuffer incomplete")
+    }
+    rlDisableFramebuffer()
+    return rt
+}
+
+fn UnloadDepthRenderTexture(rt: RenderTexture) {
+    if rt.id != 0 {
+        rlUnloadTexture(rt.depth.id)
+        rlUnloadFramebuffer(rt.id)
+    }
+}
 PIXELFORMAT_UNCOMPRESSED_GRAYSCALE :: 1
 PIXELFORMAT_UNCOMPRESSED_GRAY_ALPHA :: 2
 PIXELFORMAT_UNCOMPRESSED_R5G6B5 :: 3
@@ -922,43 +958,3 @@ PIXELFORMAT_COMPRESSED_PVRT_RGB :: 21
 PIXELFORMAT_COMPRESSED_PVRT_RGBA :: 22
 PIXELFORMAT_COMPRESSED_ASTC_4x4_RGBA :: 23
 PIXELFORMAT_COMPRESSED_ASTC_8x8_RGBA :: 24
-
-
-// ============================================================
-// Helpers (not part of raylib)
-// ============================================================
-
-// Framebuffer with ONLY a depth texture (no color attachment). Used for shadow maps.
-// Read the result through rt.depth.id.
-fn LoadDepthRenderTexture(w: i32, h: i32): RenderTexture {
-    rt := RenderTexture { 0, { 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0 } }
-    rt.id = rlLoadFramebuffer()
-    if rt.id == 0 {
-        eprintln("failed to create depth framebuffer")
-        return rt
-    }
-    rlEnableFramebuffer(rt.id)
-
-    rt.depth.id = rlLoadTextureDepth(w, h, false)   // false = texture, not renderbuffer
-    rt.depth.width = w
-    rt.depth.height = h
-    rt.depth.mipmaps = 1
-    rlFramebufferAttach(rt.id, rt.depth.id, RL_ATTACHMENT_DEPTH, RL_ATTACHMENT_TEXTURE2D, 0)
-
-    // BeginTextureMode reads these for the viewport size
-    rt.texture.width = w
-    rt.texture.height = h
-
-    if !rlFramebufferComplete(rt.id) {
-        eprintln("depth framebuffer incomplete")
-    }
-    rlDisableFramebuffer()
-    return rt
-}
-
-fn UnloadDepthRenderTexture(rt: RenderTexture) {
-    if rt.id != 0 {
-        rlUnloadTexture(rt.depth.id)
-        rlUnloadFramebuffer(rt.id)
-    }
-}

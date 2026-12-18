@@ -1,3 +1,4 @@
+// CLAUDE OPUS 5.5: removed the semicolons that end statements, to match tour.gala.
 // strings.gala
 //
 // Strings, in the order you'd reach for them:
@@ -894,7 +895,7 @@ fn sb_printfmt(sb: ^StringBuilder, fmt_str: string, args: ..any): bool {
 //   free_string(s, a) (not needed for arena/temp allocators).
 //   Output is capped at BUILDER_CAPACITY bytes. Empty or failed -> "".
 //
-//   s := tprint(temp_allocator(), "{} + {} = {}", 1, 2, 3)
+//   s := tprint(temp_allocator(), "{} + {} = {}", 1, 2, 3);
 
 fn builder_to_string(b: ^Builder, a: Allocator): string {
     return clone_string(transmute(string)builder_bytes(b), a)

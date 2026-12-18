@@ -1,4 +1,6 @@
-// Default parameters on generic functions. Same layout as default_args.gala:
+// CLAUDE OPUS 5.5: moved from dev_tests/default_args_generics_test.gala; semicolons removed; changes marked below.
+// default_args_generics_test.gala
+// Default parameters on generic functions. Same layout as default_args_test.gala:
 // "ok" / "FAIL" per check, main returns the failure count.
 //
 // Rules this file relies on:
@@ -6,7 +8,12 @@
 //  - defaults take no part in generic binding: only the required params and
 //    the variadic values decide what T is
 //  - `fn f::<$T>(..)` needs a turbofish at the call site: f::<i32>(..)
+//
+// Expected trouble spots are marked [RISKY] with the reason. Comment a
+// function (and its call in main) out if it kills the compiler.
 
+// CLAUDE OPUS 5.5: was import "core/core_posix.gala", which doesn't provide println or int.
+import "core/core.gala"
 import "core/fmt.gala"
 
 fn check(name: string, got: i64, want: i64): i64 {
@@ -171,7 +178,7 @@ fn g_ptr(ptr: ^$T, n: i64 = 1): i64 {
     return cast(i64)(ptr^) + n
 }
 
-// array literal + slicing syntax
+// [RISKY] array literal + slicing syntax
 fn g_sl(vals: []$T, off: i64 = 0): i64 {
     return cast(i64)vals[off]
 }
@@ -192,11 +199,18 @@ fn t_compound(): i64 {
 }
 
 // ---------------------------------------------------------------- 9. generic + default + variadic
-// Variadic parameters come before defaulted ones.
+// [RISKY] two things here:
+//  - get_bindings_for_generic_fn asserts every cached instance has the same
+//    number of args, so calling a generic variadic fn with different arities
+//    probably trips an assert (see the note in my message)
+//  - g_vv() with no variadic values leaves T unbound
+
+// CLAUDE OPUS 5.5: the variadic now comes before the default, as galac requires.
 fn g_vd(first: $T, rest: ..i64, scale: i64 = 1): i64 {
     return (cast(i64)first) * scale + len(rest)
 }
 
+// CLAUDE OPUS 5.5: the variadic now comes before the default, as galac requires.
 fn g_vv(vals: ..$T, tag: i64 = 1): i64 {
     return tag * 1000 + len(vals)
 }
@@ -212,6 +226,11 @@ fn t_variadic(): i64 {
     f += check("vv: floats", g_vv(1.5, 2.5), 1002)
     return f
 }
+
+// [RISKY] T is never bound here. Uncomment to see what happens:
+// fn t_vv_empty(): i64 {
+//     return check("vv: no values", g_vv(), 1000);
+// }
 
 // ---------------------------------------------------------------- main
 
@@ -231,9 +250,9 @@ fn main(): i32 {
     fails += t_nested()
     println("== any + generic ==")
     fails += t_any()
-    println("== ^$T and []$T ==")
+    println("== ^$T and []$T [RISKY] ==")
     fails += t_compound()
-    println("== generic + variadic ==")
+    println("== generic + variadic [RISKY] ==")
     fails += t_variadic()
     println("failures: {}", fails)
     return cast(i32)fails

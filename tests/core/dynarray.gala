@@ -1,3 +1,4 @@
+// CLAUDE OPUS 5.5: new test.
 // core/dynarray.gala: a growable array.
 import "tests/support/check.gala"
 import "core/mem.gala"

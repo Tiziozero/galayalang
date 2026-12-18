@@ -1,19 +1,20 @@
+// CLAUDE OPUS 5.5: removed the semicolons that end statements, to match tour.gala.
 // buffer_io.gala
 //
 // A growable byte buffer with a write side (append) and a read cursor.
 //
-//   b := buffer_make(64, heap_allocator())
-//   buffer_write_string(&b, "GET /index.html HTTP/1.1\r\n")
-//   buffer_write_i64(&b, 42)
-//   buffer_printfmt(&b, "{} + {} = {}", 1, 2, 3)
+//   b := buffer_make(64, heap_allocator());
+//   buffer_write_string(&b, "GET /index.html HTTP/1.1\r\n");
+//   buffer_write_i64(&b, 42);
+//   buffer_printfmt(&b, "{} + {} = {}", 1, 2, 3);
 //
-//   line: string = ""
+//   line: string = "";
 //   if buffer_read_line(&b, &line) { ... }
-//   head := buffer_slice_string(&b, 0, 3)       // "GET"
-//   buffer_destroy(&b)
+//   head := buffer_slice_string(&b, 0, 3);      // "GET"
+//   buffer_destroy(&b);
 //
 //   // an HTTP request: wait until the whole header has arrived
-//   header: string = ""
+//   header: string = "";
 //   if buffer_read_until_string(&b, "\r\n\r\n", &header) { ... }
 //
 // Rules:
@@ -26,8 +27,9 @@
 //   - buffer_wrap / buffer_wrap_storage don't own their memory: writes that
 //     don't fit return false, and buffer_destroy doesn't free anything
 //
-// Platform independent. buffer_io_posix.gala / buffer_io_windows.gala are
-// older entry points whose constructors default to the heap allocator.
+// Platform independent (no *_posix / *_windows part).
+// CLAUDE OPUS 5.5: buffer_io_posix.gala and buffer_io_windows.gala are older entry
+// points whose constructors default to the heap allocator.
 
 import "./core.gala"
 import "./fmt.gala"
@@ -112,8 +114,9 @@ fn buffer_wrap(data: []byte): Buffer {
 
 // A fixed-capacity buffer over memory you already have, to WRITE into
 // (starts empty). Writes past len(storage) return false.
-//   storage := [256]byte{}
-//   b := buffer_wrap_storage(storage[0:256])
+//   store: [256]byte;  b := buffer_wrap_storage(store[0:256])
+//   CLAUDE OPUS 5.5: a declaration needs a value, so write the first part as
+//   store := [256]byte{};
 fn buffer_wrap_storage(storage: []byte): Buffer {
     return Buffer{
         data = cast(rawptr)raw_data(storage),

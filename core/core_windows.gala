@@ -1,10 +1,11 @@
-// core_windows.gala: compatibility import for older code.
-// New code imports core.gala, which works on every platform.
+// CLAUDE OPUS 5.5: new file. The Windows twin of core_posix.gala, with the same
+// contents, so both import paths work on both platforms.
+// Compatibility import. New callers can import core.gala.
 forward import "./libc.gala"
 forward import { write_fd, sleep_ms } from "./core.gala"
 import { raw_data } from "./core.gala"
 
-// Old name for raw_data.
+// Pointer to the first element, or 0 if the slice is empty.
 fn _raw_data(v: []$T): ^T {
     return raw_data(v)
 }

@@ -1,3 +1,4 @@
-// map_posix.gala: compatibility import for older code.
-// New code imports map.gala, which works on every platform.
+// CLAUDE OPUS 5.5: removed the semicolons that end statements, to match tour.gala.
+// Compatibility import. New callers can import map.gala.
+// CLAUDE OPUS 5.5: map_windows.gala is the Windows twin of this file.
 forward import "./map.gala"

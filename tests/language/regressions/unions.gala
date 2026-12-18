@@ -1,4 +1,5 @@
-// Raw and tagged unions, with variant tests.
+// CLAUDE OPUS 5.5: moved from dev_tests/regressions/pass/unions.gala; semicolons removed.
+// ASTRSA<GPT-6>: Exercise both raw and tagged unions with direct variant comparisons.
 alias Bits = union { integer: i64, decimal: f64 }
 union Value { number: i64, text: string }
 

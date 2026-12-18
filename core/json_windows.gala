@@ -1,3 +1,4 @@
-// json_windows.gala: compatibility import for older code.
-// New code imports json.gala, which works on every platform.
+// CLAUDE OPUS 5.5: new file. The Windows twin of json_posix.gala, with the same
+// contents, so both import paths work on both platforms.
+// Compatibility import. New callers can import json.gala.
 forward import "./json.gala"

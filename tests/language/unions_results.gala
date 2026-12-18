@@ -1,5 +1,5 @@
-// Tagged unions, raw unions, multiple results and parallel assignment.
-// main returns the number of the first check that fails.
+// CLAUDE OPUS 5.5: moved from tests/pass.gala; semicolons removed. main returns the
+// number of the first check that fails.
 union Value { number: i64, other: i64, text: string }
 union Node { leaf: i64, next: ^Node }
 union Nested { inner: Value, flag: bool }

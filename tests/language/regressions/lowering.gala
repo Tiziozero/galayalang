@@ -1,4 +1,5 @@
-// The destination is evaluated once; C varargs keep their ABI.
+// CLAUDE OPUS 5.5: moved from dev_tests/regressions/pass/lowering.gala; semicolons removed.
+// ASTRA-6.2 FIX: Evaluate the destination once and preserve the indirect C varargs ABI,
 extern fn snprintf(dst: ^byte, cap: u64, format: ^byte, arguments: ..any): i32
 calls := 0
 fn next(): i64 { calls += 1; return 0 }

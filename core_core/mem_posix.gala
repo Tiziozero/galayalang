@@ -1,0 +1,4 @@
+// Compatibility import. New callers can import mem.gala.
+forward import "./libc.gala";
+forward import { mem_copy, mem_zero, mem_set, mem_equal,
+                 os_alloc, os_realloc, os_free } from "./mem.gala";

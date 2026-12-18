@@ -1,0 +1,3 @@
+// json_windows.gala: compatibility import for older code.
+// New code imports json.gala, which works on every platform.
+forward import "./json.gala"

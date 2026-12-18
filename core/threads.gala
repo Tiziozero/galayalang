@@ -1,0 +1,15 @@
+// threads.gala: threads, mutexes and condition variables.
+//
+//   counter := Shared{}
+//   mutex_init(&counter.lock)
+//   th := thread_spawn(work, &counter)     // work(s: ^Shared) runs on a new thread
+//   if th.started { thread_join(th) }
+//
+// The same functions exist on every platform: pthreads on POSIX
+// (threads_posix.gala), Win32 on Windows (threads_windows.gala).
+
+@if(WINDOWS) {
+    forward import "./threads_windows.gala"
+} else {
+    forward import "./threads_posix.gala"
+}

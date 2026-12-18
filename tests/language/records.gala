@@ -1,0 +1,54 @@
+// Structs, enums, tagged unions and raw (anonymous) unions.
+import "tests/support/check.gala"
+
+struct Reading { channel: i32, value: i64 }
+struct Sensor { name: string, last: Reading, offset: struct { x: i64, y: i64 } }
+enum Mode: u8 { idle, sampling = 4, done }
+enum Colour { red, green, blue }
+union Event { reading: Reading, message: string }
+alias RawWord = union { whole: u32, bits: f32 }
+
+fn mode_after(m: Mode): Mode {
+    if m == Mode.idle { return Mode.sampling }
+    return Mode.done
+}
+
+fn message_length(e: Event): i64 {
+    if e == .message { return len(e.message.value) }
+    return -1
+}
+
+fn main(): i32 {
+    // Structs: named or positional fields, nested and anonymous members.
+    reading := Reading{channel = 2, value = 42}
+    positional := Reading{3, 7}
+    check(reading.channel == 2 && positional.value == 7, "struct literals")
+    sensor := Sensor{name = "probe", last = reading, offset = {x = 1, y = -1}}
+    sensor.last.value += 1
+    check_int(sensor.last.value, 43, "nested struct field")
+    check_int(reading.value, 42, "structs are values")
+    check_int(sensor.offset.x - sensor.offset.y, 2, "anonymous struct member")
+
+    // Enums: explicit values continue counting.
+    mode: Mode = .sampling
+    check(mode == Mode.sampling, "implicit selector uses the declared type")
+    check_int(cast(i64)Mode.done, 5, "values continue after an explicit one")
+    check_int(cast(i64)Colour.blue, 2, "values count from 0")
+    check(mode_after(Mode.idle) == Mode.sampling, "enum parameter and result")
+    check_int(size_of(Mode), 1, "enum backing type")
+
+    // A named union is tagged. Reading a variant gives {ok, value}.
+    event := Event{reading = reading}
+    hit := event.reading
+    check(hit.ok && hit.value.channel == 2, "active variant reads ok")
+    check(!event.message.ok, "inactive variant is not ok")
+    check(event == .reading && event != .message, "variant tests")
+    event = Event{message = "finished"}
+    check_int(message_length(event), 8, "union passed by value")
+    check(.message == event, "variant test either way round")
+
+    // An anonymous union overlays its fields with no tag.
+    raw := RawWord{bits = 1.0}
+    check_int(cast(i64)raw.whole, 1065353216, "raw union overlays storage")
+    return finish()
+}

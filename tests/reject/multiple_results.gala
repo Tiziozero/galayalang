@@ -1,0 +1,31 @@
+// Multiple results, parallel declarations and loop counters.
+
+//--- more_values_than_names
+// error: Different numbers of targets and values
+fn main(): i32 {
+    a, b := 1, 2, 3
+    return 0
+}
+
+//--- discards_count_towards_arity
+// error: Unpack target count
+fn pair(): i64, i64 {
+    return 1, 2
+}
+fn main(): i32 {
+    a, _, b := pair()
+    return 0
+}
+
+//--- missing_result_type
+// error: Invalid token in type specifier
+fn broken(): i64, {
+    return 1, true
+}
+fn main(): i32 { return 0 }
+
+//--- integer_loop_takes_one_counter
+// error: integer loop takes one
+fn main() {
+    for i, j in 5 {}
+}

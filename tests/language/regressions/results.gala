@@ -1,0 +1,14 @@
+// Bare return types, generic results, swaps and discards.
+fn split::<$T>(first: T, second: T): T, T {
+    return first, second
+}
+
+fn main(): i32 {
+    left, right := split::<i64>(10, 20)
+    left, right = right, left
+    if left != 20 || right != 10 { return 1 }
+    _, tail := split::<i64>(left, right)
+    left, _ = split::<i64>(tail, right)
+    if left != 10 || tail != 10 { return 2 }
+    return 0
+}

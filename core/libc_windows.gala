@@ -1,66 +1,62 @@
-// Windows x64 CRT ABI (LLP64). C long is 32-bit, while pointers and
-// size_t are 64-bit. Use the CRT's 64-bit file-position and time variants.
-@link("kernel32");
+// libc_windows.gala: the C runtime on Windows x64 (LLP64: C long is 32-bit,
+// pointers and size_t are 64-bit). Imported through libc.gala;
+// libc_posix.gala has the same libc_* functions for POSIX.
+//
+// The 64-bit CRT variants (_fseeki64, _ftelli64, _time64) are used so file
+// offsets and times are i64 on both platforms.
 
-extern fn fseek(file: rawptr, offset: i32, whence: i32): i32;
-extern fn ftell(file: rawptr): i32;
-extern fn _fseeki64(file: rawptr, offset: i64, whence: i32): i32;
-extern fn _ftelli64(file: rawptr): i64;
+@link("kernel32")
 
-extern fn atol(str: ^byte): i32;
-extern fn strtol(str: ^byte, end: ^^byte, base: i32): i32;
-extern fn strtoul(str: ^byte, end: ^^byte, base: i32): u32;
-extern fn _time64(timer: rawptr): i64;
+extern fn fseek(file: rawptr, offset: i32, whence: i32): i32
+extern fn ftell(file: rawptr): i32
+extern fn _fseeki64(file: rawptr, offset: i64, whence: i32): i32
+extern fn _ftelli64(file: rawptr): i64
 
-extern fn _write(fd: i32, buf: ^byte, count: u32): i32;
-extern fn Sleep(milliseconds: u32);
+extern fn atol(str: ^byte): i32
+extern fn strtol(str: ^byte, end: ^^byte, base: i32): i32
+extern fn strtoul(str: ^byte, end: ^^byte, base: i32): u32
+extern fn _time64(timer: rawptr): i64
+
+extern fn _write(fd: i32, buf: ^byte, count: u32): i32
+extern fn _errno(): ^i32
+extern fn Sleep(milliseconds: u32)
+
+// The largest count _write and Sleep accept in one call.
+WRITE_CHUNK_MAX :: 2147483647
+SLEEP_CHUNK_MAX :: 4294967294      // 0xFFFFFFFF means INFINITE to Sleep
+
+fn time(timer: rawptr): i64 {
+    return _time64(timer)
+}
+
+fn libc_errno(): i32 {
+    return _errno()^
+}
 
 fn libc_seek(file: rawptr, offset: i64, whence: i32): i32 {
-    return _fseeki64(file, offset, whence);
+    return _fseeki64(file, offset, whence)
 }
 
 fn libc_tell(file: rawptr): i64 {
-    return _ftelli64(file);
+    return _ftelli64(file)
 }
 
-fn time(timer: rawptr): i64 {
-    return _time64(timer);
-}
-
+// One _write() call of at most WRITE_CHUNK_MAX bytes. May be short.
 fn libc_write_once(fd: i32, buf: ^byte, count: i64): i64 {
-    chunk := count;
-    if chunk > 2147483647 {
-        chunk = 2147483647;
+    chunk := count
+    if chunk > WRITE_CHUNK_MAX {
+        chunk = WRITE_CHUNK_MAX
     }
-    return cast(i64)_write(fd, buf, cast(u32)chunk);
+    return cast(i64)_write(fd, buf, cast(u32)chunk)
 }
 
 fn libc_sleep_ms(ms: i64) {
-    remaining := ms;
-    // 0xffffffff is INFINITE to Sleep.
-    while remaining > 4294967294 {
-        Sleep(cast(u32)4294967294);
-        remaining -= 4294967294;
+    remaining := ms
+    while remaining > SLEEP_CHUNK_MAX {
+        Sleep(cast(u32)SLEEP_CHUNK_MAX)
+        remaining -= SLEEP_CHUNK_MAX
     }
     if remaining > 0 {
-        Sleep(cast(u32)remaining);
+        Sleep(cast(u32)remaining)
     }
 }
-
-// The narrow Win32 directory API uses the system code page.
-struct WinFindData {
-    attributes: u32,
-    creation_time: [2]u32,
-    access_time: [2]u32,
-    write_time: [2]u32,
-    size_high: u32,
-    size_low: u32,
-    reparse_tag: u32,
-    reserved: u32,
-    file_name: [260]byte,
-    alternate_name: [14]byte,
-}
-
-extern fn FindFirstFileA(pattern: ^byte, entry: ^WinFindData): rawptr;
-extern fn FindNextFileA(search: rawptr, entry: ^WinFindData): i32;
-extern fn FindClose(search: rawptr): i32;

@@ -1,0 +1,47 @@
+// core/dynarray.gala: a growable array.
+import "tests/support/check.gala"
+import "core/mem.gala"
+import "core/dynarray.gala"
+
+struct Item { id: i64, weight: f64 }
+
+fn main(): i32 {
+    a := heap_allocator()
+    da := dyn_make::<i64>(0, a)
+    check_int(da.length, 0, "starts empty")
+    for i in 100 { dyn_push(&da, i * i) }
+    check_int(da.length, 100, "push grows")
+    check(dyn_cap(&da) >= 100, "capacity follows")
+    check_int(dyn_get(&da, 9), 81, "get")
+    dyn_set(&da, 0, -1)
+    check_int(dyn_slice(&da)[0], -1, "set and slice")
+    check_int(dyn_last(&da), 9801, "last")
+    check_int(dyn_pop(&da), 9801, "pop")
+    check_int(da.length, 99, "pop shrinks")
+
+    dyn_insert(&da, 1, 555)
+    check(dyn_get(&da, 1) == 555 && dyn_get(&da, 2) == 1, "insert keeps order")
+    check_int(dyn_remove(&da, 1), 555, "remove returns the element")
+    check_int(dyn_get(&da, 1), 1, "remove keeps order")
+    check_int(dyn_swap_remove(&da, 0), -1, "swap_remove")
+    check_int(dyn_get(&da, 0), 9604, "the last element fills the hole")
+
+    extra := [3]i64{7, 8, 9}
+    dyn_extend(&da, extra[0:3])
+    check_int(dyn_last(&da), 9, "extend")
+    check(dyn_grow(&da, 1000) && dyn_cap(&da) >= 1000, "grow reserves")
+    dyn_clear(&da)
+    check_int(da.length, 0, "clear")
+    dyn_free(&da)
+    check_int(dyn_cap(&da), 0, "free")
+
+    items := dyn_make::<Item>(2, a)
+    dyn_push(&items, Item{id = 1, weight = 0.5})
+    dyn_push(&items, Item{id = 2, weight = 1.5})
+    dyn_push(&items, Item{id = 3, weight = 2.5})
+    total := 0.0
+    for item in dyn_slice(&items) { total += item.weight }
+    check_float(total, 4.5, "structs in a dynamic array")
+    dyn_free(&items)
+    return finish()
+}

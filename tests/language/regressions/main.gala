@@ -1,0 +1,26 @@
+// Function literals, counted loops and generic specialisation together.
+// Literal parameters use fresh names: no shadowing, even inside literals.
+fn id::<$T>(arg: T): T {
+    inner := fn(value: T): T => value
+    return inner(arg)
+}
+fn bound(): i64 { return 5 }
+fn main(): i32 {
+    x := 0
+    empty := fn(ignored: i64) {}
+    empty(1)
+    y := fn(outer: i64): i64 {
+        nested := fn(inner: i64): i64 => inner + 1
+        return nested(outer)
+    }
+    for i in bound() {
+        if i == 1 { continue }
+        x += i
+    }
+    if x != 9 { return 1 }
+    if y(2) != 3 { return 2 }
+    if id::<i64>(7) != 7 { return 3 }
+    if id::<i32>(8) != 8 { return 4 }
+    for unused in -2 { return 5 }
+    return 0
+}

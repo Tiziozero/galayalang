@@ -1,0 +1,57 @@
+// core/io.gala: whole-file reads and writes and directory listings. Runs in
+// a scratch folder, so it creates its own files there.
+import "tests/support/check.gala"
+import "core/core.gala"
+import "core/mem.gala"
+import "core/io.gala"
+import "core/strings.gala"
+
+fn has_entry(entries: []DirEntry, name: string, kind: FileKind): bool {
+    for e in entries {
+        if str_eq(e.name, name) && e.kind == kind { return true }
+    }
+    return false
+}
+
+fn main(): i32 {
+    a := heap_allocator()
+    text := "line one\nline two\n"
+    check(write_file("io_test_a.txt", transmute([]byte)text, a), "write_file")
+    empty := ""
+    check(write_file("io_test_b.txt", transmute([]byte)empty, a), "write an empty file")
+
+    data := open_file("io_test_a.txt", a)
+    check_int(len(data), len(text), "open_file reads the whole file")
+    check_str(transmute(string)data, text, "the same bytes come back")
+    free_bytes(data, a)
+    check_int(len(open_file("io_test_b.txt", a)), 0, "an empty file reads as empty")
+    check_int(len(open_file("no_such_file.txt", a)), 0, "a missing file reads as empty")
+
+    // Overwriting replaces the old contents.
+    short := "x"
+    write_file("io_test_a.txt", transmute([]byte)short, a)
+    again := open_file("io_test_a.txt", a)
+    check_str(transmute(string)again, "x", "write_file truncates")
+    free_bytes(again, a)
+
+    entries := list_dir(".", a)
+    check(has_entry(entries, "io_test_a.txt", FileKind.File), "list_dir finds a file")
+    check(has_entry(entries, "io_test_b.txt", FileKind.File), "list_dir finds another file")
+    dot := "."
+    dotdot := ".."
+    check(!has_entry(entries, dot, FileKind.Dir) && !has_entry(entries, dotdot, FileKind.Dir), "list_dir skips . and ..")
+    sorted := true
+    for e, i in entries {
+        if i > 0 && dir_name_less(e.name, entries[i - 1].name) { sorted = false }
+    }
+    check(sorted, "list_dir sorts by name")
+    check_int(len(list_dir("no_such_dir", a)), 0, "a missing directory lists nothing")
+
+    // The low-level file calls.
+    path := "io_test_a.txt\0"
+    f := os_file_open(&path[0])
+    check(f != 0, "os_file_open")
+    check_int(os_file_size(f), 1, "os_file_size")
+    os_file_close(f)
+    return finish()
+}

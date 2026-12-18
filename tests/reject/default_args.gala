@@ -1,0 +1,171 @@
+// Default parameter values and named arguments: declarations, then calls.
+
+fn twice(val: i64): i64 { return val * 2 }
+fn noop() {}
+fn d_basic(a: i64 = 7): i64 { return a }
+fn d_mix(a: i64, b: i64 = 10, c: i64 = 100): i64 { return a + b + c }
+fn v_one(parts: ..string, sep: string = ","): i64 { return len(parts) }
+fn g_one(x: $T, n: i64 = 1): i64 { return n }
+
+//--- required_after_default
+// error: A parameter without a default value can't come after one with a default
+fn bad(a: i64 = 1, b: i64): i64 { return a + b }
+fn main(): i32 { return 0 }
+
+//--- one_default_for_grouped_names
+// error: default
+fn bad(a, b: i64 = 1): i64 { return a + b }
+fn main(): i32 { return 0 }
+
+//--- default_for_any
+// error: Default values aren't supported for `any` parameters
+fn bad(a: any = 1) {}
+fn main(): i32 { return 0 }
+
+//--- default_before_variadic
+// error: A variadic parameter must come before parameters with default values
+fn bad(d: i64 = 1, rest: ..i64): i64 { return d }
+fn main(): i32 { return 0 }
+
+//--- string_default_for_integer
+// error: Fn default param error: "a"
+fn bad(a: i64 = "x"): i64 { return a }
+fn main(): i32 { return 0 }
+
+//--- float_default_for_integer
+// error: Fn default param error: "a"
+fn bad(a: i64 = 1.5): i64 { return a }
+fn main(): i32 { return 0 }
+
+//--- default_reads_another_parameter
+// error: Symbol "first_p" doesn't exist
+fn bad(first_p: i64, second_p: i64 = first_p): i64 { return second_p }
+fn main(): i32 { return 0 }
+
+//--- defaulted_parameter_named_like_function
+// error: "twice" is already declared (shadowing isn't allowed)
+fn bad(twice: i64 = 1): i64 { return twice }
+fn main(): i32 { return 0 }
+
+//--- extern_with_default
+// error: Extern functions can't have default parameters
+extern fn bad(a: i64 = 1): i64
+fn main(): i32 { return 0 }
+
+//--- default_of_type_void
+// error: Can't infer the type of parameter "a"
+fn bad(a := noop()) {}
+fn main(): i32 { return 0 }
+
+//--- generic_parameter_with_default
+// error: Parameter "b" has a default value, so its type can't be generic
+fn bad(a: $T, b: T = 5) {}
+fn main(): i32 { return 0 }
+
+//--- default_introduces_type_parameter
+// error: can't specify generic item here
+fn bad(a: $T = 5) {}
+fn main(): i32 { return 0 }
+
+//--- default_of_unknown_type
+// error: Type "Nope" doesn't exist
+fn bad(a: Nope = 1) {}
+fn main(): i32 { return 0 }
+
+//--- too_many_arguments
+// error: Too many arguments: expected at most 1, got 2
+fn main(): i32 {
+    d_basic(1, 2)
+    return 0
+}
+
+//--- missing_required_argument
+// error: Wrong number of arguments: expected at least 1 required, got 0
+fn main(): i32 {
+    d_mix()
+    return 0
+}
+
+//--- unknown_named_argument
+// error: The function has no parameter named "zz"
+fn main(): i32 {
+    d_mix(1, zz = 2)
+    return 0
+}
+
+//--- required_parameter_by_name
+// error: Parameter "a" has no default value, so it can't be passed by name
+fn main(): i32 {
+    d_mix(a = 1)
+    return 0
+}
+
+//--- named_argument_twice
+// error: Parameter "b" is passed more than once
+fn main(): i32 {
+    d_mix(1, b = 2, b = 3)
+    return 0
+}
+
+//--- positional_after_named
+// error: Positional arguments can't come after named arguments
+fn main(): i32 {
+    d_mix(1, b = 2, 3)
+    return 0
+}
+
+//--- positional_and_named_for_one_parameter
+// error: Parameter "b" is passed more than once
+fn main(): i32 {
+    d_mix(1, 2, b = 3)
+    return 0
+}
+
+//--- wrong_type_positional
+// error: Failed to tc fn call
+fn main(): i32 {
+    d_basic("x")
+    return 0
+}
+
+//--- wrong_type_named
+// error: Failed to tc fn call
+fn main(): i32 {
+    d_basic(a = "x")
+    return 0
+}
+
+//--- variadic_after_named
+// error: Positional arguments can't come after named arguments
+fn main(): i32 {
+    v_one(sep = "-", "a")
+    return 0
+}
+
+//--- generic_too_many_arguments
+// error: Too many arguments: expected at most 2, got 3
+fn main(): i32 {
+    g_one(1, 2, 3)
+    return 0
+}
+
+//--- generic_missing_required_argument
+// error: Wrong number of arguments: expected at least 1 required, got 0
+fn main(): i32 {
+    g_one(n = 2)
+    return 0
+}
+
+//--- generic_unknown_named_argument
+// error: The function has no parameter named "m"
+fn main(): i32 {
+    g_one(1, m = 2)
+    return 0
+}
+
+//--- generic_required_parameter_by_name
+// error: Parameter "x" has no default value, so it can't be passed by name
+fn main(): i32 {
+    g_one(x = 1)
+    return 0
+}

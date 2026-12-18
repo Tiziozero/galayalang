@@ -1,0 +1,55 @@
+// Generic functions and generic structs.
+import "tests/support/check.gala"
+
+fn first::<$T>(items: [2]T): T { return items[0] }
+fn twice::<$T>(value: T): T { return value + value }
+fn load(ptr: ^$T): T { return ptr^ }
+fn length_of(items: []$T): i64 { return len(items) }
+fn pair_sum::<$A, $B>(a: A, b: B): f64 { return cast(f64)a + cast(f64)b }
+fn biggest(items: ..$T): T {
+    best := items[0]
+    for item in items { if item > best { best = item } }
+    return best
+}
+
+struct Node::<$T> { value: T, next: ^Node::<T> }
+struct Box::<$T> { inner: T }
+alias IntBox = Box::<i64>
+
+fn box_value::<$T>(b: Box::<T>): T { return b.inner }
+
+fn count_nodes(head: ^Node::<$T>): i64 {
+    n := 0
+    cur := head
+    while cur != cast(^Node::<T>)0 {
+        n += 1
+        cur = cur^.next
+    }
+    return n
+}
+
+fn main(): i32 {
+    pair := [2]i32{6, 9}
+    check_int(cast(i64)first(pair), 6, "T inferred from a fixed array")
+    check_int(cast(i64)twice::<i32>(4), 8, "explicit type argument")
+    check_float(twice::<f64>(1.25), 2.5, "same function, another type")
+    double_i32 := twice::<i32>
+    check_int(cast(i64)double_i32(3), 6, "a specialised function is a value")
+
+    v := 17
+    check_int(load(&v), 17, "T inferred through a pointer")
+    words := [3]string{"a", "b", "c"}
+    check_int(length_of(words[0:3]), 3, "T inferred through a slice")
+    check_float(pair_sum::<i32, f64>(2, 0.5), 2.5, "two type parameters")
+    check_int(biggest(3, 9, 4), 9, "T inferred from variadic values")
+
+    tail := Node::<i32>{value = 12, next = cast(^Node::<i32>)0}
+    head := Node::<i32>{value = 6, next = &tail}
+    check_int(cast(i64)load(head.next).value, 12, "generic struct")
+    check_int(count_nodes(&head), 2, "generic struct through a pointer")
+    b := IntBox{inner = 5}
+    check_int(box_value(b), 5, "alias of a generic struct")
+    check(type_id(Box::<i64>) == type_id(IntBox), "the alias names the same type")
+    check(type_id(Box::<i64>) != type_id(Box::<i32>), "different arguments, different types")
+    return finish()
+}

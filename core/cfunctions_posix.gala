@@ -1,2 +1,3 @@
-// Compatibility import for the original POSIX C bindings.
-forward import "./libc.gala";
+// cfunctions_posix.gala: compatibility import for older code.
+// New code imports libc.gala, which works on every platform.
+forward import "./libc.gala"

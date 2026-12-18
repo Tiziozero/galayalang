@@ -1,0 +1,13 @@
+// todo: galac crashes (typecheck.odin, "panic: yeah.") when a function uses an inferred global declared below it
+// Globals can be used by functions that come before them in the file.
+fn read_later(): i64 { return later }
+fn read_typed(): i64 { return typed_later }
+
+later := 5
+typed_later: i64 = 6
+
+fn main(): i32 {
+    if read_later() != 5 { return 1 }
+    if read_typed() != 6 { return 2 }
+    return 0
+}

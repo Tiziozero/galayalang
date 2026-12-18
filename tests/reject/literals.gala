@@ -1,0 +1,37 @@
+// Function literals don't capture: they see globals and their own
+// parameters only. They can't be generic either.
+
+//--- reads_enclosing_local
+// error: Symbol "x" doesn't exist
+fn main() {
+    x := 2
+    f := fn(): i64 => x
+}
+
+//--- default_reads_enclosing_local
+// error: Symbol "x" doesn't exist
+fn main() {
+    x := 2
+    f := fn(n := x): i64 => n
+}
+
+//--- generic_literal
+// error: Function literals cannot declare type parameters
+fn main() {
+    f := fn(value: $T): T => value
+}
+
+//--- function_value_leaves_type_parameter_unbound
+// error: Can't infer type argument
+fn both::<$T>(left: T, right: $U): T { return left }
+fn main() {
+    f := both::<i64>
+}
+
+//--- defaulted_parameter_still_counts_for_callbacks
+// error: Failed to tc fn call
+fn take(cb: fn(v: i32): i32): i32 { return cb(4) }
+fn two(a: i32, b: i32 = 1): i32 { return a + b }
+fn main() {
+    x := take(two)
+}

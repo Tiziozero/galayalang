@@ -1,0 +1,5 @@
+// mem_windows.gala: compatibility import for older code.
+// New code imports mem.gala, which works on every platform.
+forward import "./libc.gala"
+forward import { mem_copy, mem_zero, mem_set, mem_equal,
+                 os_alloc, os_realloc, os_free } from "./mem.gala"

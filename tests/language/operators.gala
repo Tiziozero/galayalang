@@ -1,0 +1,84 @@
+// Arithmetic, comparison, logic, bit operators and compound assignment.
+import "tests/support/check.gala"
+
+fn main(): i32 {
+    check(2 + 3 == 5, "addition")
+    check(7 - 4 == 3, "subtraction")
+    check(6 * 7 == 42, "multiplication")
+    check(20 / 4 == 5, "division")
+    check(17 % 5 == 2, "remainder")
+    check(-5 == 0 - 5, "unary minus")
+    check(-7 / 2 == -3, "division truncates toward zero")
+    check(-7 % 2 == -1, "remainder takes the dividend's sign")
+
+    check(2 + 3 * 4 == 14, "multiplication before addition")
+    check((2 + 3) * 4 == 20, "parentheses")
+    check(20 - 6 / 2 == 17, "division before subtraction")
+    check(20 / 5 * 2 == 8, "multiplication and division are left associative")
+    check(20 - 5 - 3 == 12, "subtraction is left associative")
+    check(2 * 3 + 4 * 5 == 26, "several precedence groups")
+    check((20 - 5) / (2 + 3) == 3, "nested parentheses")
+
+    check(5 == 5, "equal")
+    check(5 != 4, "not equal")
+    check(3 < 5, "less than")
+    check(5 > 3, "greater than")
+    check(3 <= 3, "less than or equal")
+    check(5 >= 5, "greater than or equal")
+
+    check(true && true, "and")
+    check(!(true && false), "and with false")
+    check(true || false, "or")
+    check(!(false || false), "or with false")
+    check(!false, "not")
+    check(true || false && false, "&& binds tighter than ||")
+    check((true || false) && false == false, "parenthesised logic")
+
+    check((6 & 3) == 2, "bitwise and")
+    check((6 | 3) == 7, "bitwise or")
+    check((6 ~ 3) == 5, "bitwise xor")
+    check((1 << 3) == 8, "left shift")
+    check((16 >> 2) == 4, "right shift")
+    check(1 + (1 << 2) == 5, "shift in parentheses")
+    check((1 + 1) << 2 == 8, "addition then shift")
+
+    v := 10
+    v += 5
+    check_int(v, 15, "+=")
+    v -= 3
+    check_int(v, 12, "-=")
+    v *= 2
+    check_int(v, 24, "*=")
+    v /= 4
+    check_int(v, 6, "/=")
+    v %= 4
+    check_int(v, 2, "%=")
+    v = 6
+    v &= 3
+    check_int(v, 2, "&=")
+    v |= 5
+    check_int(v, 7, "|=")
+    v ~= 3
+    check_int(v, 4, "~=")
+    v <<= 3
+    check_int(v, 32, "<<=")
+    v >>= 2
+    check_int(v, 8, ">>=")
+
+    // && and || skip the right side when the left decides.
+    calls := 0
+    if false && side_effect(&calls) { calls += 100 }
+    if true || side_effect(&calls) { calls += 0 }
+    check_int(calls, 0, "short-circuit evaluation")
+
+    f := 1.5
+    f *= 2.0
+    check_float(f, 3.0, "float arithmetic")
+    check(0.1 + 0.2 != 0.3, "floats are IEEE doubles")
+    return finish()
+}
+
+fn side_effect(calls: ^i64): bool {
+    calls^ += 1
+    return true
+}

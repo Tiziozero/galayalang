@@ -1,2 +1,3 @@
-// Compatibility import. New callers can import map.gala.
-forward import "./map.gala";
+// map_posix.gala: compatibility import for older code.
+// New code imports map.gala, which works on every platform.
+forward import "./map.gala"

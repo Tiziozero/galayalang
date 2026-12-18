@@ -1,0 +1,252 @@
+// Gala has no shadowing in any form: a name declared anywhere a scope can
+// see (a local, a parameter, a loop variable, a global, a type, an imported
+// name) cannot be declared again inside that scope. Reusing a name in two
+// separate scopes is fine; see tests/language/names.gala.
+
+LIMIT :: 4
+total_count: i64 = 0
+struct Point { x: i64, y: i64 }
+alias Count = i64
+fn helper(): i64 { return 1 }
+
+//--- local_in_nested_block
+// error: "count" is already declared (shadowing isn't allowed)
+fn main(): i32 {
+    count := 1
+    if count > 0 {
+        count := 2
+    }
+    return 0
+}
+
+//--- local_in_else_block
+// error: "value" is already declared (shadowing isn't allowed)
+fn main(): i32 {
+    value := 1
+    if value > 5 {
+    } else {
+        value := 3
+    }
+    return 0
+}
+
+//--- local_in_while_body
+// error: "step" is already declared (shadowing isn't allowed)
+fn main(): i32 {
+    step := 0
+    while step < 2 {
+        step := 5
+    }
+    return 0
+}
+
+//--- redeclared_in_same_scope
+// error: "x" is already declared
+fn main(): i32 {
+    x := 1
+    x := 2
+    return 0
+}
+
+//--- local_reuses_parameter
+// error: "input" is already declared (shadowing isn't allowed)
+fn twice(input: i64): i64 {
+    input := 2
+    return input
+}
+fn main(): i32 { return 0 }
+
+//--- duplicate_parameters
+// error: "a" is already declared (shadowing isn't allowed)
+fn add(a: i64, a: i64): i64 { return a }
+fn main(): i32 { return 0 }
+
+//--- loop_index_reuses_local
+// error: "index" is already declared (shadowing isn't allowed)
+fn main(): i32 {
+    index := 0
+    items := [2]i64{5, 6}
+    for value, index in items {
+    }
+    return 0
+}
+
+//--- loop_value_reuses_local
+// error: "value" is already declared (shadowing isn't allowed)
+fn main(): i32 {
+    value := 0
+    items := [2]i64{5, 6}
+    for value in items {
+    }
+    return 0
+}
+
+//--- counter_reuses_local
+// error: "total" is already declared (shadowing isn't allowed)
+fn main(): i32 {
+    total := 0
+    for total in 3 {
+    }
+    return 0
+}
+
+//--- nested_loop_counters
+// error: "i" is already declared (shadowing isn't allowed)
+fn main(): i32 {
+    for i in 3 {
+        for i in 2 {
+        }
+    }
+    return 0
+}
+
+//--- unpack_redeclares_one_name
+// error: "old" is already declared (shadowing isn't allowed)
+fn main(): i32 {
+    old := 7
+    old, fresh := 8, 9
+    return 0
+}
+
+//--- local_named_like_global_variable
+// error: "total_count" is already declared (shadowing isn't allowed)
+fn main(): i32 {
+    total_count := 3
+    return 0
+}
+
+//--- local_named_like_constant
+// error: "LIMIT" is already declared (shadowing isn't allowed)
+fn main(): i32 {
+    LIMIT := 3
+    return 0
+}
+
+//--- parameter_named_like_constant
+// error: "LIMIT" is already declared (shadowing isn't allowed)
+fn clamp(LIMIT: i64): i64 { return LIMIT }
+fn main(): i32 { return 0 }
+
+//--- local_named_like_function
+// error: "helper" is already declared (shadowing isn't allowed)
+fn main(): i32 {
+    helper := 3
+    return 0
+}
+
+//--- parameter_named_like_its_function
+// error: "echo" is already declared (shadowing isn't allowed)
+fn echo(echo: i64): i64 { return echo }
+fn main(): i32 { return 0 }
+
+//--- local_named_like_struct
+// error: "Point" is already declared (shadowing isn't allowed)
+fn main(): i32 {
+    Point := 1
+    return 0
+}
+
+//--- local_named_like_alias
+// error: "Count" is already declared (shadowing isn't allowed)
+fn main(): i32 {
+    Count := 2
+    return 0
+}
+
+//--- local_named_like_builtin_type
+// error: "i64" is already declared (shadowing isn't allowed)
+fn main(): i32 {
+    i64 := 1
+    return 0
+}
+
+//--- local_named_like_imported_function
+// error: "println" is already declared (shadowing isn't allowed)
+import { println } from "core/fmt.gala"
+fn main(): i32 {
+    println := 1
+    return 0
+}
+
+//--- parameter_named_like_imported_function
+// error: "strlen" is already declared (shadowing isn't allowed)
+import "core/core.gala"
+fn measure(strlen: i64): i64 { return strlen }
+fn main(): i32 { return 0 }
+
+//--- type_parameter_named_like_struct
+// error: "Point" is already declared (shadowing isn't allowed)
+fn pick::<$Point>(value: Point): Point { return value }
+fn main(): i32 { return 0 }
+
+//--- parameter_named_like_type_parameter
+// error: "T" is already declared (shadowing isn't allowed)
+fn pick::<$T>(T: i64): i64 { return T }
+fn main(): i32 { return 0 }
+
+//--- global_function_and_struct_share_a_name
+// error: "thing" is already declared (shadowing isn't allowed)
+struct thing { v: i64 }
+fn thing(): i64 { return 1 }
+fn main(): i32 { return 0 }
+
+//--- two_globals_share_a_name
+// error: "total_count" is already declared
+total_count: i64 = 5
+fn main(): i32 { return 0 }
+
+//--- literal_parameter_named_like_function
+// error: "helper" is already declared (shadowing isn't allowed)
+fn main(): i32 {
+    f := fn(helper: i64): i64 => helper
+    return 0
+}
+
+//--- literal_duplicate_parameters
+// error: "x" is already declared (shadowing isn't allowed)
+fn main(): i32 {
+    f := fn(x: i32, x: i32) {}
+    return 0
+}
+
+//--- literal_parameter_named_like_enclosing_local
+// todo: galac accepts this; function literals don't check enclosing locals
+// error: "x" is already declared (shadowing isn't allowed)
+fn main(): i32 {
+    x := 123
+    increment := fn(x: i64): i64 => x + 1
+    return cast(i32)increment(1) - 2
+}
+
+//--- literal_parameter_named_like_enclosing_parameter
+// todo: galac accepts this; function literals don't check enclosing parameters
+// error: "n" is already declared (shadowing isn't allowed)
+fn outer(n: i64): i64 {
+    g := fn(n: i64): i64 => n
+    return g(n)
+}
+fn main(): i32 { return 0 }
+
+//--- literal_local_named_like_enclosing_local
+// todo: galac accepts this; function literals don't check enclosing locals
+// error: "x" is already declared (shadowing isn't allowed)
+fn main(): i32 {
+    x := 1
+    f := fn(): i64 {
+        x := 2
+        return x
+    }
+    return 0
+}
+
+//--- nested_literal_parameter_named_like_outer_literal_local
+// todo: galac accepts this; function literals don't check enclosing locals
+// error: "b" is already declared (shadowing isn't allowed)
+fn main(): i32 {
+    f := fn(a: i64): i64 {
+        b := a
+        g := fn(b: i64): i64 => b
+        return g(b)
+    }
+    return 0
+}

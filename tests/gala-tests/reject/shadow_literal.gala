@@ -1,6 +1,0 @@
-// ASTRSA<GPT-6>: Reject a literal argument that repeats an enclosing local.
-fn main(): i32 {
-    x := 123
-    y := fn(x: i64): i64 => x + 1;
-    return 0;
-}

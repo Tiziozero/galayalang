@@ -1,0 +1,104 @@
+// core/buffer_io.gala: a growable byte buffer with a read cursor.
+import "tests/support/check.gala"
+import "core/core.gala"
+import "core/mem.gala"
+import "core/buffer_io.gala"
+
+struct Header { magic: u32, count: u16 }
+
+fn test_writing() {
+    b := buffer_make(4, heap_allocator())
+    check(buffer_write_string(&b, "GET /index.html HTTP/1.1\r\n"), "write_string grows the buffer")
+    buffer_write_i64(&b, -42)
+    buffer_write_byte(&b, 32)
+    buffer_write_u64(&b, 7)
+    buffer_write_byte(&b, 32)
+    buffer_write_hex(&b, 255)
+    buffer_write_byte(&b, 32)
+    buffer_write_f64(&b, 1.5)
+    buffer_write_crlf(&b)
+    buffer_printfmt(&b, "{}+{}", 1, 2)
+    buffer_write_repeat(&b, 33, 2)
+    check_str(buffer_string(&b), "GET /index.html HTTP/1.1\r\n-42 7 0xff 1.5\r\n1+2!!", "written text")
+    check_str(buffer_slice_string(&b, 0, 3), "GET", "slice")
+    check_str(buffer_slice_string(&b, -5, 3), "GET", "slice clamps")
+    buffer_truncate(&b, 3)
+    check_int(b.length, 3, "truncate")
+    buffer_clear(&b)
+    check_int(b.length, 0, "clear")
+    buffer_write_html_escaped(&b, "<b>")
+    check_str(buffer_string(&b), "&lt;b&gt;", "html escaping")
+    buffer_destroy(&b)
+    check(b.data == 0, "destroy releases the memory")
+}
+
+fn test_reading() {
+    b := buffer_from_string("first\r\nsecond\nkey=value;  token 123 -45 rest", heap_allocator())
+    line := ""
+    check(buffer_read_line(&b, &line), "read_line")
+    check_str(line, "first", "read_line drops CRLF")
+    check(buffer_read_line(&b, &line), "read_line again")
+    check_str(line, "second", "read_line drops LF")
+    part := ""
+    check(buffer_read_until(&b, 61, &part) && str_eq(part, "key"), "read_until a byte")
+    check(buffer_read_until_string(&b, ";", &part) && str_eq(part, "value"), "read_until a string")
+    check(buffer_read_token(&b, &part) && str_eq(part, "token"), "read_token skips spaces")
+    u: u64 = 0
+    buffer_skip_spaces(&b)
+    check(buffer_read_u64(&b, &u) && u == 123, "read_u64")
+    i: i64 = 0
+    buffer_skip_spaces(&b)
+    check(buffer_read_i64(&b, &i) && i == -45, "read_i64")
+    buffer_skip_spaces(&b)
+    check(buffer_starts_with(&b, "re"), "starts_with doesn't move the cursor")
+    check_int(cast(i64)buffer_peek_byte(&b), 114, "peek_byte")
+    check_int(cast(i64)buffer_read_byte(&b), 114, "read_byte")
+    check_str(buffer_read_string(&b, 100), "est", "read_string stops at the end")
+    check_int(cast(i64)buffer_read_byte(&b), -1, "read_byte at the end")
+    check(!buffer_read_line(&b, &line), "no more lines")
+
+    // An incomplete line leaves the cursor where it was.
+    buffer_clear(&b)
+    buffer_write_string(&b, "partial")
+    check(!buffer_read_line(&b, &line) && b.read_pos == 0, "incomplete line")
+    buffer_write_string(&b, " line\n")
+    check(buffer_read_line(&b, &line) && str_eq(line, "partial line"), "line completed later")
+
+    check(buffer_seek(&b, 2) && !buffer_seek(&b, 1000), "seek")
+    buffer_compact(&b)
+    check_int(b.read_pos, 0, "compact moves unread data to the front")
+    buffer_destroy(&b)
+}
+
+fn test_values() {
+    b := buffer_make(0, heap_allocator())
+    h := Header{magic = 0x47414c41, count = 3}
+    check(buffer_write(&b, h), "write a value's bytes")
+    back := Header{magic = 0, count = 0}
+    check(buffer_read(&b, &back), "read them back")
+    check(back.magic == h.magic && back.count == 3, "round trip")
+    check(!buffer_read(&b, &back), "not enough bytes left")
+    buffer_destroy(&b)
+}
+
+fn test_wrapping() {
+    storage := [8]byte{}
+    w := buffer_wrap_storage(storage[0:8])
+    check(buffer_write_string(&w, "12345678"), "fits exactly")
+    check(!buffer_write_byte(&w, 57), "a wrapped buffer doesn't grow")
+    check_int(cast(i64)storage[7], 56, "writes land in the storage")
+    buffer_destroy(&w)
+
+    text := "a\nb\n"
+    r := buffer_wrap(transmute([]byte)text)
+    line := ""
+    check(buffer_read_line(&r, &line) && str_eq(line, "a"), "read from wrapped memory")
+}
+
+fn main(): i32 {
+    test_writing()
+    test_reading()
+    test_values()
+    test_wrapping()
+    return finish()
+}

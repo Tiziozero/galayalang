@@ -1,0 +1,50 @@
+// type_id, type_info, size_of, any, cast and transmute.
+import "tests/support/check.gala"
+import { KIND_INT, KIND_STRING, KIND_STRUCT, KIND_ARRAY, KIND_SLICE, KIND_ENUM, KIND_POINTER } from "core/core.gala"
+
+alias Count = i64
+struct Pixel { r: u8, g: u8, b: u8, a: u8 }
+enum Level { low, high }
+
+fn describes_count(value: any): bool {
+    if value.id != type_id(Count) { return false }
+    typed := cast(^Count)value.data
+    return typed^ == 42
+}
+
+fn main(): i32 {
+    n: Count = 42
+    check(type_id(Count) == type_id(i64), "an alias has its base type's ID")
+    check(type_id(n) == type_id(i64), "type_id of a value")
+    check(describes_count(n), "any carries the type ID and a pointer")
+    words := "42"
+    check(!describes_count(words), "any with another type")
+
+    info := type_info(type_id(n))
+    check_str(info^.name, "i64", "type name")
+    check_int(info^.size, 8, "type size")
+    check_int(info^.kind, KIND_INT, "integer kind")
+    check_int(type_info(type_id(string))^.kind, KIND_STRING, "string kind")
+    check_int(type_info(type_id(Pixel))^.kind, KIND_STRUCT, "struct kind")
+    check_int(type_info(type_id([4]i64))^.kind, KIND_ARRAY, "array kind")
+    check_int(type_info(type_id([]i64))^.kind, KIND_SLICE, "slice kind")
+    check_int(type_info(type_id(Level))^.kind, KIND_ENUM, "enum kind")
+    check_int(type_info(type_id(^i64))^.kind, KIND_POINTER, "pointer kind")
+
+    pixel_info := type_info(type_id(Pixel))
+    check_int(len(pixel_info^.fields), 4, "struct field count")
+    check_str(pixel_info^.fields[2].name, "b", "struct field name")
+    check_int(pixel_info^.fields[3].offset, 3, "struct field offset")
+
+    check_int(size_of(Pixel), 4, "size_of a type")
+    check_int(size_of(n), 8, "size_of a value")
+    check_int(size_of(string), 16, "string is pointer + length")
+    check_int(size_of([3]i32), 12, "array size")
+
+    bits := transmute(u32)(cast(f32)1)
+    check_int(cast(i64)bits, 1065353216, "transmute reinterprets")
+    back := transmute(f32)bits
+    check_float(cast(f64)back, 1.0, "transmute back")
+    check_int(cast(i64)cast(u8)300, 44, "cast to a narrower integer")
+    return finish()
+}

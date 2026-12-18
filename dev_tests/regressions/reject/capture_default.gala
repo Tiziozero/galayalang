@@ -1,2 +1,0 @@
-// ASTRA-6.2 FIX: A literal default cannot read an enclosing local,
-fn main() { x := 2; f := fn(n := x): i64 => n }

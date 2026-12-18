@@ -1,0 +1,62 @@
+// Type errors in declarations, results, arrays and unions.
+
+//--- bool_into_integer
+// error: Failed vardec
+fn main(): i32 {
+    amount: i64 = true
+    return 0
+}
+
+//--- integer_into_bool_result
+// error: Return error
+fn broken(): i64, bool {
+    return 42, 1
+}
+fn main(): i32 {
+    number, ok := broken()
+    return 0
+}
+
+//--- array_length_must_match_generic_parameter
+// error: Fixed-array size
+fn first::<$T>(arr: [2]T): T { return arr[0] }
+fn main() {
+    x := first([3]i32{1, 2, 3})
+}
+
+//--- recursive_struct_by_value
+// error: Recursive by-value
+struct Node::<$T> { value: T, next: Node::<T> }
+fn main() {}
+
+//--- unknown_union_variant
+// error: Unknown variant
+union Choice { number: i64, text: string }
+fn main(): i32 {
+    v := Choice{number = 5}
+    if v == .missing { return 1 }
+    return 0
+}
+
+//--- empty_struct_literal
+// error: Struct "Point" has 2 fields, got 0
+struct Point { x: i64, y: i64 }
+fn main(): i32 {
+    p := Point{}
+    return 0
+}
+
+//--- pointers_cannot_be_indexed
+// error: can't be indexed
+fn main(): i32 {
+    text := "hi"
+    p := &text[0]
+    if p[1] != 105 { return 1 }
+    return 0
+}
+
+//--- unknown_symbol
+// error: Symbol "missing_name" doesn't exist
+fn main(): i32 {
+    return cast(i32)missing_name
+}

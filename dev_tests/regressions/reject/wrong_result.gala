@@ -1,9 +1,0 @@
-// ASTRSA<GPT-6>: Reject an integer in a boolean result slot.
-fn broken(): i64, bool {
-    return 42, 1;
-}
-
-fn main(): i32 {
-    number, ok := broken();
-    return 0;
-}

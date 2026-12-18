@@ -1,0 +1,88 @@
+// core/map.gala: an open-addressing hash map.
+import "tests/support/check.gala"
+import "core/core.gala"
+import "core/mem.gala"
+import "core/map.gala"
+import "core/strings.gala"
+
+fn test_integer_keys() {
+    a := heap_allocator()
+    m := map_make::<i64, i64>(0, a)
+    for i in 1000 { map_put(&m, i, i * 2) }
+    check_int(m.count, 1000, "count after inserts")
+    out: i64 = 0
+    check(map_get(&m, 777, &out) && out == 1554, "get")
+    check(!map_get(&m, 5000, &out), "missing key")
+    map_put(&m, 777, -1)
+    check(map_get(&m, 777, &out) && out == -1 && m.count == 1000, "put overwrites")
+    for i in 500 { map_remove(&m, i) }
+    check_int(m.count, 500, "remove")
+    check(!map_has(&m, 10) && map_has(&m, 600), "has after remove")
+    // Tombstones are reused and don't break lookups.
+    for i in 500 { map_put(&m, i, i) }
+    check(map_has(&m, 10) && map_has(&m, 999) && m.count == 1000, "reinsert over tombstones")
+    p := map_get_ptr(&m, 3)
+    p^ = 300
+    check(map_get(&m, 3, &out) && out == 300, "write through get_ptr")
+    check(map_get_ptr(&m, -5) == cast(^i64)0, "get_ptr of a missing key")
+    check(map_get_m(m, 3, &out) && out == 300, "get on a map value")
+
+    keys := map_keys(m, a)
+    values := map_values(m, a)
+    check_int(len(keys), 1000, "keys")
+    key_sum := 0
+    for k in keys { key_sum += k }
+    check_int(key_sum, 999 * 1000 / 2, "every key once")
+    check_int(len(values), 1000, "values")
+    del_slice(keys, a)
+    del_slice(values, a)
+
+    visited := 0
+    i := 0
+    while i < map_slots(&m) {
+        if map_slot_full(&m, i) { visited += 1 }
+        i += 1
+    }
+    check_int(visited, 1000, "slot iteration")
+    map_clear(&m)
+    check(m.count == 0 && !map_has(&m, 1), "clear")
+    map_free(&m)
+}
+
+fn test_string_keys() {
+    a := heap_allocator()
+    m := map_make::<string, i64>(4, a)
+    map_put(&m, "apples", 3)
+    map_put(&m, "pears", 5)
+    // A key built at run time matches one written as a literal.
+    halves := [2]string{"app", "les"}
+    built := str_join(halves[0:2], "", a)
+    out: i64 = 0
+    check(map_get(&m, built, &out) && out == 3, "string keys compare by content")
+    check(!map_has(&m, "apple"), "a prefix is a different key")
+    check(map_remove(&m, "pears") && !map_remove(&m, "pears"), "remove once")
+    free_string(built, a)
+    map_free(&m)
+
+    small := map_make::<u8, bool>(0, a)
+    map_put(&small, cast(u8)200, true)
+    flag := false
+    check(map_get(&small, cast(u8)200, &flag) && flag, "byte-sized keys")
+    map_free(&small)
+}
+
+fn test_hashing() {
+    check(hash_item::<i64>(5) == hash_item::<i64>(5), "hash is stable")
+    check(hash_item::<i64>(5) != hash_item::<i64>(6), "hash differs")
+    check(hash_compare_items::<i64>(9, 9) && !hash_compare_items::<i64>(9, 8), "compare integers")
+    left := "same"
+    right := "same"
+    check(hash_compare_items::<string>(left, right), "compare strings")
+}
+
+fn main(): i32 {
+    test_integer_keys()
+    test_string_keys()
+    test_hashing()
+    return finish()
+}

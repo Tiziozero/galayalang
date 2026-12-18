@@ -1,53 +1,72 @@
-import { opendir, readdir, closedir } from "./libc_posix.gala";
+// io_dir_posix.gala: directory listing with opendir / readdir.
+// Imported through io.gala, which supplies the platform-independent parts.
+// io_dir_windows.gala has the same OsDir functions for Windows.
+//
+// struct dirent is read by byte offset: glibc on Linux puts d_type at 18 and
+// d_name at 19; macOS (64-bit inodes) puts them at 20 and 21.
 
-// This leaf avoids importing the shared io module.
-// Linux (glibc) `struct dirent` layout: d_type is a byte at offset 18 and the
-// NUL-terminated d_name starts at offset 19. macOS / BSD use another layout,
-// so this file is Linux only for now.
-DIRENT_TYPE_OFFSET: u64 = 18;
-DIRENT_NAME_OFFSET: u64 = 19;
+extern fn opendir(path: ^byte): rawptr
+extern fn readdir(dir: rawptr): rawptr
+extern fn rewinddir(dir: rawptr)
+extern fn closedir(dir: rawptr): i32
+
+@if(LINUX) {
+    DIRENT_TYPE_OFFSET: u64 = 18
+    DIRENT_NAME_OFFSET: u64 = 19
+} else {
+    DIRENT_TYPE_OFFSET: u64 = 20
+    DIRENT_NAME_OFFSET: u64 = 21
+}
+
+// d_type values
+DT_UNKNOWN :: 0
+DT_DIR     :: 4
+DT_REG     :: 8
+DT_LNK     :: 10
 
 struct OsDir {
     handle: rawptr,
-    name: ^byte,    // current entry's name, valid until the next os_dir_next
+    name: ^byte,    // current entry's name, valid until the next read or close
     kind: i64,      // 0 unknown, 1 file, 2 dir, 3 symlink, 4 other
 }
 
 fn os_dir_make(): OsDir {
-    return OsDir{ handle = 0, name = transmute(^byte)0, kind = 0 };
+    return OsDir{handle = 0, name = transmute(^byte)0, kind = 0}
 }
 
-fn dirent_byte(ent: rawptr, offset: u64): byte {
-    p := transmute(^byte)(transmute(u64)ent + offset);
-    return p^;
+fn dirent_byte(entry: rawptr, offset: u64): byte {
+    p := transmute(^byte)(transmute(u64)entry + offset)
+    return p^
 }
 
-fn dirent_kind_code(ent: rawptr): i64 {
-    t := dirent_byte(ent, DIRENT_TYPE_OFFSET);
-    if t == 8 { return 1; }     // DT_REG
-    if t == 4 { return 2; }     // DT_DIR
-    if t == 10 { return 3; }    // DT_LNK
-    if t == 0 { return 0; }     // DT_UNKNOWN
-    return 4;
+fn dirent_kind_code(entry: rawptr): i64 {
+    t := dirent_byte(entry, DIRENT_TYPE_OFFSET)
+    if t == DT_REG { return 1 }
+    if t == DT_DIR { return 2 }
+    if t == DT_LNK { return 3 }
+    if t == DT_UNKNOWN { return 0 }
+    return 4
 }
 
 fn os_dir_open(cpath: ^byte, d: ^OsDir): bool {
-    h := opendir(cpath);
-    if h == 0 { return false; }
-    d^.handle = h;
-    return true;
+    h := opendir(cpath)
+    if h == 0 { return false }
+    d^.handle = h
+    return true
 }
 
-// Moves to the next raw entry. False at the end.
+// Moves to the next raw entry, "." and ".." included. False at the end.
 fn os_dir_read(d: ^OsDir): bool {
-    ent := readdir(d^.handle);
-    if ent == 0 { return false; }
-    d^.name = transmute(^byte)(transmute(u64)ent + DIRENT_NAME_OFFSET);
-    d^.kind = dirent_kind_code(ent);
-    return true;
+    entry := readdir(d^.handle)
+    if entry == 0 { return false }
+    d^.name = transmute(^byte)(transmute(u64)entry + DIRENT_NAME_OFFSET)
+    d^.kind = dirent_kind_code(entry)
+    return true
 }
 
 fn os_dir_close(d: ^OsDir) {
-    closedir(d^.handle);
-    d^ = os_dir_make();
+    if d^.handle != 0 {
+        closedir(d^.handle)
+    }
+    d^ = os_dir_make()
 }

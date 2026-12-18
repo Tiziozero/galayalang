@@ -1,0 +1,3 @@
+// cfunctions_windows.gala: compatibility import for older code.
+// New code imports libc.gala, which works on every platform.
+forward import "./libc.gala"

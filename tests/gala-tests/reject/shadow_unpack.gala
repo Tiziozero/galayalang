@@ -1,6 +1,0 @@
-// ASTRSA<GPT-6>: Reject mixed redeclaration in a parallel declaration.
-fn main(): i32 {
-    old := 7;
-    old, fresh := 8, 9;
-    return 0;
-}

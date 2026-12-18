@@ -1,2 +1,3 @@
-// Compatibility import. New callers can import dynarray.gala.
-forward import "./dynarray.gala";
+// dynarray_posix.gala: compatibility import for older code.
+// New code imports dynarray.gala, which works on every platform.
+forward import "./dynarray.gala"

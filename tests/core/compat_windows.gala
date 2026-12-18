@@ -1,0 +1,23 @@
+// The older *_windows import paths still work, on every target.
+import "tests/support/check.gala"
+import "core/core_windows.gala"
+import "core/mem_windows.gala"
+import "core/io_windows.gala"
+import "core/map_windows.gala"
+import "core/dynarray_windows.gala"
+import "core/json_windows.gala"
+import "core/buffer_io_windows.gala"
+import "core/cfunctions_windows.gala"
+
+fn main(): i32 {
+    b := buffer_make()
+    buffer_write_string(&b, "default allocator")
+    check(b.length == 17, "buffer_make with defaults")
+    buffer_destroy(&b)
+    p := os_alloc(8)
+    check(p != 0, "os_alloc")
+    os_free(p, 8)
+    values := [2]i64{1, 2}
+    check(_raw_data(values[0:2]) == &values[0], "_raw_data")
+    return finish()
+}

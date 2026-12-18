@@ -1,7 +1,0 @@
-// ASTRSA<GPT-6>: A fresh argument is valid. No outer value is captured.
-fn main(): i32 {
-    x := 123
-    increment := fn(input: i64): i64 => input + 1;
-    if increment(x) != 124 { return 1; }
-    return 0;
-}

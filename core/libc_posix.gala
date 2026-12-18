@@ -1,59 +1,60 @@
-// POSIX C ABI for 64-bit targets (LP64).
+// libc_posix.gala: the C runtime on 64-bit POSIX targets (LP64: C long is
+// 64-bit). Imported through libc.gala; libc_windows.gala has the same
+// libc_* functions for Windows.
 
-extern fn fseek(file: rawptr, offset: i64, whence: i32): i32;
-extern fn ftell(file: rawptr): i64;
-extern fn opendir(path: ^byte): rawptr;
-extern fn readdir(dir: rawptr): rawptr;
-extern fn rewinddir(dir: rawptr);
-extern fn closedir(dir: rawptr): i32;
+extern fn fseek(file: rawptr, offset: i64, whence: i32): i32
+extern fn ftell(file: rawptr): i64
 
-extern fn atol(str: ^byte): i64;
-extern fn strtol(str: ^byte, end: ^^byte, base: i32): i64;
-extern fn strtoul(str: ^byte, end: ^^byte, base: i32): u64;
-extern fn time(timer: rawptr): i64;
+extern fn atol(str: ^byte): i64
+extern fn strtol(str: ^byte, end: ^^byte, base: i32): i64
+extern fn strtoul(str: ^byte, end: ^^byte, base: i32): u64
+extern fn time(timer: rawptr): i64
 
-extern fn write(fd: i32, buf: ^byte, count: i64): i64;
+extern fn write(fd: i32, buf: ^byte, count: i64): i64
 
 struct Timespec {
     tv_sec: i64,
     tv_nsec: i64,
 }
 
-extern fn nanosleep(req: ^Timespec, rem: ^Timespec): i32;
+extern fn nanosleep(req: ^Timespec, rem: ^Timespec): i32
+
+EINTR_CODE :: 4
 
 @if(LINUX) {
-    extern fn __errno_location(): ^i32;
+    extern fn __errno_location(): ^i32
 
     fn libc_errno(): i32 {
-        return __errno_location()^;
+        return __errno_location()^
     }
 } else {
-    // Darwin uses a different errno accessor.
-    extern fn __error(): ^i32;
+    // macOS and the BSDs name the errno accessor differently.
+    extern fn __error(): ^i32
 
     fn libc_errno(): i32 {
-        return __error()^;
+        return __error()^
     }
 }
 
 fn libc_seek(file: rawptr, offset: i64, whence: i32): i32 {
-    return fseek(file, offset, whence);
+    return fseek(file, offset, whence)
 }
 
 fn libc_tell(file: rawptr): i64 {
-    return ftell(file);
+    return ftell(file)
 }
 
+// One write() call, retried while a signal interrupts it. May be short.
 fn libc_write_once(fd: i32, buf: ^byte, count: i64): i64 {
-    written := write(fd, buf, count);
-    while written < 0 && libc_errno() == 4 { // EINTR
-        written = write(fd, buf, count);
+    written := write(fd, buf, count)
+    while written < 0 && libc_errno() == EINTR_CODE {
+        written = write(fd, buf, count)
     }
-    return written;
+    return written
 }
 
 fn libc_sleep_ms(ms: i64) {
-    remaining := Timespec{ tv_sec = ms / 1000, tv_nsec = (ms % 1000) * 1000000 };
-    while nanosleep(&remaining, &remaining) < 0 && libc_errno() == 4 { // EINTR
+    remaining := Timespec{tv_sec = ms / 1000, tv_nsec = (ms % 1000) * 1000000}
+    while nanosleep(&remaining, &remaining) < 0 && libc_errno() == EINTR_CODE {
     }
 }

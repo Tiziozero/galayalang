@@ -1,0 +1,25 @@
+// Literal forms that are only allowed at the start of an expression.
+
+//--- string_literal_as_right_operand
+// error: invalid primary token
+fn main(): i32 {
+    word := "Gala"
+    same := word == "Gala"
+    return 0
+}
+
+//--- indexing_a_string_literal
+// error: invalid primary token
+fn main(): i32 {
+    first := 1 + "abc"[0]
+    return 0
+}
+
+//--- struct_literal_as_right_operand
+// error: "Point" is a type, not a value
+struct Point { x: i64, y: i64 }
+fn main(): i32 {
+    origin := Point{x = 0, y = 0}
+    same := origin == Point{x = 0, y = 0}
+    return 0
+}

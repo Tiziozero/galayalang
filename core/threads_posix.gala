@@ -1,51 +1,47 @@
-// core/threads_posix.gala: pthread bindings plus a thin wrapper API.
-// Same public API as threads_windows.gala.
-// Layouts are for Linux x86-64 glibc (pthread_t = 8 bytes, mutex = 40,
-// cond = 48).
+// threads_posix.gala: threads, mutexes and condition variables on pthreads.
+// Imported through threads.gala; threads_windows.gala has the same API.
 //
-// This file declares its own externs and the Mutex / Cond structs so it is
-// self-contained (no-shadowing rule: do not declare them in cfunctions_posix.gala).
-// Locals avoid module-level names.
+// pthread_t is 8 bytes. Mutex and Cond reserve 64 and 48 bytes, enough for
+// glibc on x86-64 (40 and 48) and macOS (64 and 48). Initialise them in
+// place and never copy them afterwards.
 
-import "./mem.gala";
-import "./core.gala";
+import "./mem.gala"
+import "./core.gala"
 
 
 // --- pthread bindings -----------------------------------------------------
 
 struct Mutex {
-    data: [5]i64,
+    data: [8]i64,
 }
 
 struct Cond {
     data: [6]i64,
 }
 
-extern fn pthread_create(th: ^i64, attr: rawptr, start: fn(arg: rawptr): rawptr, arg: rawptr): i32;
-extern fn pthread_join(th: i64, ret: ^rawptr): i32;
-extern fn pthread_detach(th: i64): i32;
-extern fn pthread_self(): i64;
-extern fn pthread_equal(a: i64, b: i64): i32;
+extern fn pthread_create(th: ^i64, attr: rawptr, start: fn(arg: rawptr): rawptr, arg: rawptr): i32
+extern fn pthread_join(th: i64, ret: ^rawptr): i32
+extern fn pthread_detach(th: i64): i32
+extern fn pthread_self(): i64
+extern fn pthread_equal(a: i64, b: i64): i32
 
-extern fn pthread_mutex_init(mu: ^Mutex, attr: rawptr): i32;
-extern fn pthread_mutex_lock(mu: ^Mutex): i32;
-extern fn pthread_mutex_trylock(mu: ^Mutex): i32;
-extern fn pthread_mutex_unlock(mu: ^Mutex): i32;
-extern fn pthread_mutex_destroy(mu: ^Mutex): i32;
+extern fn pthread_mutex_init(mu: ^Mutex, attr: rawptr): i32
+extern fn pthread_mutex_lock(mu: ^Mutex): i32
+extern fn pthread_mutex_trylock(mu: ^Mutex): i32
+extern fn pthread_mutex_unlock(mu: ^Mutex): i32
+extern fn pthread_mutex_destroy(mu: ^Mutex): i32
 
-extern fn pthread_cond_init(cv: ^Cond, attr: rawptr): i32;
-extern fn pthread_cond_wait(cv: ^Cond, mu: ^Mutex): i32;
-extern fn pthread_cond_signal(cv: ^Cond): i32;
-extern fn pthread_cond_broadcast(cv: ^Cond): i32;
-extern fn pthread_cond_destroy(cv: ^Cond): i32;
+extern fn pthread_cond_init(cv: ^Cond, attr: rawptr): i32
+extern fn pthread_cond_wait(cv: ^Cond, mu: ^Mutex): i32
+extern fn pthread_cond_signal(cv: ^Cond): i32
+extern fn pthread_cond_broadcast(cv: ^Cond): i32
+extern fn pthread_cond_destroy(cv: ^Cond): i32
 
-extern fn sched_yield(): i32;
-extern fn usleep(us: i32): i32;
+extern fn sched_yield(): i32
 
 
 // --- types ----------------------------------------------------------------
 
-// Opaque, 8-byte aligned storage. Init in place and never copy after init.
 struct Thread {
     handle: i64,
     started: bool,
@@ -60,102 +56,117 @@ struct ThreadStart {
 // --- threads --------------------------------------------------------------
 
 // The box is allocated on one thread and freed on another, so it always
-// uses the heap allocator, never base_allocator (arenas aren't thread safe).
+// uses the heap allocator (arenas aren't thread-safe).
 fn thread_trampoline(box: rawptr): rawptr {
-    st := transmute(^ThreadStart)box;
-    func := st^.func;
-    user_arg := st^.arg;
-    dealloc(box, size_of(ThreadStart), heap_allocator());
-    func(user_arg);
-    return NULL;
+    st := transmute(^ThreadStart)box
+    func := st^.func
+    user_arg := st^.arg
+    dealloc(box, size_of(ThreadStart), heap_allocator())
+    func(user_arg)
+    return NULL
 }
 
 // Runs func(user) on a new thread. Check `.started` on the result.
 // `user` must outlive the thread (heap or global, not a stack local you leave).
 fn thread_spawn(func: fn(arg: ^$T), user: ^T): Thread {
-    th := Thread{ handle=0, started=false };
-    h := heap_allocator();
-    raw := alloc(size_of(ThreadStart), 16, h);
+    th := Thread{handle = 0, started = false}
+    h := heap_allocator()
+    raw := alloc(size_of(ThreadStart), 16, h)
     if raw == NULL {
-        return th;
+        return th
     }
-    st := transmute(^ThreadStart)raw;
-    st^ = ThreadStart{ func=transmute(fn(arg:rawptr))func, arg=cast(rawptr)user };
+    st := transmute(^ThreadStart)raw
+    st^ = ThreadStart{func = transmute(fn(arg: rawptr))func, arg = cast(rawptr)user}
 
-    rc := pthread_create(&th.handle, NULL, thread_trampoline, raw);
+    rc := pthread_create(&th.handle, NULL, thread_trampoline, raw)
     if rc != 0 {
-        dealloc(raw, size_of(ThreadStart), h);
-        return th;
+        dealloc(raw, size_of(ThreadStart), h)
+        return th
     }
-    th.started = true;
-    return th;
+    th.started = true
+    return th
 }
 
 // Waits for the thread to finish. Returns 0 on success (an errno otherwise).
 fn thread_join(th: Thread): i32 {
-    return pthread_join(th.handle, transmute(^rawptr)NULL);
+    return pthread_join(th.handle, transmute(^rawptr)NULL)
 }
 
 // The thread cleans up on its own; it can't be joined afterwards.
 fn thread_detach(th: Thread): i32 {
-    return pthread_detach(th.handle);
+    return pthread_detach(th.handle)
 }
 
 fn thread_self(): Thread {
-    return Thread{ handle=pthread_self(), started=true };
+    return Thread{handle = pthread_self(), started = true}
 }
 
-fn thread_equal(a_th: Thread, b_th: Thread): bool {
-    return pthread_equal(a_th.handle, b_th.handle) != 0;
+fn thread_equal(first: Thread, second: Thread): bool {
+    return pthread_equal(first.handle, second.handle) != 0
 }
 
 fn thread_yield() {
-    sched_yield();
+    sched_yield()
 }
 
 
 // --- mutex ----------------------------------------------------------------
 
+// Zeroed storage for globals and struct literals (MUTEX_ZERO works in a
+// global's initialiser, mutex_make() in code). Call mutex_init before use.
+MUTEX_ZERO :: Mutex{data = [8]i64{}}
+
+fn mutex_make(): Mutex {
+    return MUTEX_ZERO
+}
+
 fn mutex_init(mu: ^Mutex): i32 {
-    return pthread_mutex_init(mu, NULL);
+    return pthread_mutex_init(mu, NULL)
 }
 
 fn mutex_lock(mu: ^Mutex): i32 {
-    return pthread_mutex_lock(mu);
+    return pthread_mutex_lock(mu)
 }
 
 // true if the lock was taken
 fn mutex_trylock(mu: ^Mutex): bool {
-    return pthread_mutex_trylock(mu) == 0;
+    return pthread_mutex_trylock(mu) == 0
 }
 
 fn mutex_unlock(mu: ^Mutex): i32 {
-    return pthread_mutex_unlock(mu);
+    return pthread_mutex_unlock(mu)
 }
 
 fn mutex_destroy(mu: ^Mutex): i32 {
-    return pthread_mutex_destroy(mu);
+    return pthread_mutex_destroy(mu)
 }
 
 // --- condition variable ---------------------------------------------------
 
+// Zeroed storage, like MUTEX_ZERO and mutex_make. Call cond_init before use.
+COND_ZERO :: Cond{data = [6]i64{}}
+
+fn cond_make(): Cond {
+    return COND_ZERO
+}
+
 fn cond_init(cv: ^Cond): i32 {
-    return pthread_cond_init(cv, NULL);
+    return pthread_cond_init(cv, NULL)
 }
 
 // The mutex must be locked; wait in a loop (spurious wakeups happen).
 fn cond_wait(cv: ^Cond, mu: ^Mutex): i32 {
-    return pthread_cond_wait(cv, mu);
+    return pthread_cond_wait(cv, mu)
 }
 
 fn cond_signal(cv: ^Cond): i32 {
-    return pthread_cond_signal(cv);
+    return pthread_cond_signal(cv)
 }
 
 fn cond_broadcast(cv: ^Cond): i32 {
-    return pthread_cond_broadcast(cv);
+    return pthread_cond_broadcast(cv)
 }
 
 fn cond_destroy(cv: ^Cond): i32 {
-    return pthread_cond_destroy(cv);
+    return pthread_cond_destroy(cv)
 }

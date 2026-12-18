@@ -1,11 +1,16 @@
 galac
+galac.exe
 main
+main.exe
 program
+program.exe
 .gala_build
 tests/main
 abi_fuzz_out
 galac
 prog
+prog.exe
 program
 tour
 *.c
+*.pdb

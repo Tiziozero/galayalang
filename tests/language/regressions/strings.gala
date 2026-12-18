@@ -1,0 +1,13 @@
+// Byte-wise string comparison and single evaluation.
+calls := 0
+fn sample(): string { calls += 1; return "Gala" }
+fn main(): i32 {
+    a := "Gala"
+    if a != sample() || calls != 1 { return 1 }
+    b := "Gal"
+    if a == b { return 2 }
+    c := "A\0B"
+    d := "A\0C"
+    if c == d { return 3 }
+    return 0
+}

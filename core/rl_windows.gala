@@ -1,0 +1,3 @@
+// rl_windows.gala: compatibility import for older code.
+// New code imports rl.gala, which works on every platform.
+forward import "./rl.gala"

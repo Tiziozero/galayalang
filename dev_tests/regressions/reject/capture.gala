@@ -1,5 +1,0 @@
-// ASTRA-6.2 FIX: An enclosing local cannot be captured,
-fn main() {
-    x := 2
-    f := fn(): i64 => x
-}

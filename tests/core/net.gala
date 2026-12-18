@@ -1,0 +1,96 @@
+// core/net.gala: address parsing, errors and a loopback echo between two
+// threads.
+import "tests/support/check.gala"
+import "core/core.gala"
+import "core/net.gala"
+import "core/threads.gala"
+import "core/strings.gala"
+
+struct Echo {
+    server: TcpSocket,
+    served: bool,
+}
+
+echo_state: Echo = Echo{server = TcpSocket{fd = -1}, served = false}
+
+// Accepts one client and sends back what it receives.
+fn serve_once(e: ^Echo) {
+    r := tcp_accept(e^.server)
+    if !net_ok(r.err) { return }
+    tcp_set_recv_timeout(r.sock, 5, 0)
+    buf := [64]byte{}
+    got := tcp_recv(r.sock, buf[0:64])
+    if net_ok(got.err) && got.n > 0 {
+        tcp_send_all(r.sock, buf[0:got.n])
+        e^.served = true
+    }
+    tcp_close(r.sock)
+}
+
+fn test_parsing() {
+    check_int(net_parse_ipv4("127.0.0.1"), 2130706433, "parse 127.0.0.1")
+    check_int(net_parse_ipv4("255.255.255.255"), 4294967295, "parse the broadcast address")
+    check_int(net_parse_ipv4("1.2.3"), -1, "three parts")
+    check_int(net_parse_ipv4("1.2.3.256"), -1, "part above 255")
+    check_int(net_parse_ipv4("1..2.3"), -1, "empty part")
+    check_int(net_host_to_ipv4("localhost"), 2130706433, "localhost")
+    check_str(net_error_message(NET_ERR_REFUSED), "connection refused", "error message")
+    check(net_ok(net_no_error()) && !net_ok(net_error(NET_ERR_TIMEOUT, 0)), "net_ok")
+    check(!tcp_valid(net_invalid_socket()), "invalid socket")
+    text := [8]byte{}
+    net_port_cstring(8080, text[0:8])
+    check_str(cstr_view(&text[0]), "8080", "port as text")
+}
+
+fn test_echo() {
+    check(net_ok(net_init()), "net_init")
+    ignore_sigpipe()
+
+    // Try a few ports in case one is taken.
+    ports := [4]u16{47123, 47321, 48123, 49321}
+    port: u16 = 0
+    for candidate in ports {
+        r := tcp_listen(candidate, 4)
+        if net_ok(r.err) {
+            echo_state.server = r.sock
+            port = candidate
+            break
+        }
+    }
+    check(port != 0, "tcp_listen")
+    if port == 0 { return }
+
+    th := thread_spawn(serve_once, &echo_state)
+    check(th.started, "server thread")
+
+    c := tcp_connect("127.0.0.1", port)
+    check(net_ok(c.err), "tcp_connect")
+    if net_ok(c.err) {
+        tcp_set_recv_timeout(c.sock, 5, 0)
+        message := "ping"
+        check(net_ok(tcp_send_all(c.sock, transmute([]byte)message)), "tcp_send_all")
+        reply := [16]byte{}
+        got := tcp_recv(c.sock, reply[0:16])
+        check(net_ok(got.err) && got.n == 4, "tcp_recv")
+        check_str(transmute(string)reply[0:4], "ping", "echoed bytes")
+        check(net_ok(tcp_shutdown(c.sock, SHUT_RDWR)), "tcp_shutdown")
+        check(net_ok(tcp_close(c.sock)), "tcp_close")
+    }
+    thread_join(th)
+    check(echo_state.served, "the server saw the message")
+    tcp_close(echo_state.server)
+
+    // Nothing listens on the port any more.
+    refused := tcp_connect("127.0.0.1", port)
+    check(!net_ok(refused.err), "connecting to a closed port fails")
+    check(!net_ok(tcp_close(net_invalid_socket())), "closing an invalid socket fails")
+    bad := tcp_connect("", port)
+    check(bad.err.kind == NET_ERR_BAD_ADDRESS, "an empty host is a bad address")
+    net_cleanup()
+}
+
+fn main(): i32 {
+    test_parsing()
+    test_echo()
+    return finish()
+}

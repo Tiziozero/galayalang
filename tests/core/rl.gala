@@ -1,0 +1,28 @@
+// core/rl.gala: raylib bindings. No window is opened; this checks that the
+// struct layouts match raylib's and that calls reach the library.
+// flags-linux: -l:libraylib.so.620
+// flags-windows: -l:lib/raylib.lib
+import "tests/support/check.gala"
+import "core/rl.gala"
+
+fn main(): i32 {
+    check_int(size_of(Vector2), 8, "Vector2 size")
+    check_int(size_of(Vector3), 12, "Vector3 size")
+    check_int(size_of(Color), 4, "Color size")
+    check_int(size_of(Rectangle), 16, "Rectangle size")
+    check_int(size_of(Texture), 20, "Texture size")
+    check_int(size_of(Camera2D), 24, "Camera2D size")
+    check_int(size_of(Matrix), 64, "Matrix size")
+    check_int(cast(i64)RED.r, 230, "colour constants")
+
+    a := Rectangle{x = 0.0, y = 0.0, w = 10.0, h = 10.0}
+    b := Rectangle{x = 5.0, y = 5.0, w = 10.0, h = 10.0}
+    c := Rectangle{x = 20.0, y = 20.0, w = 1.0, h = 1.0}
+    check(CheckCollisionRecs(a, b), "overlapping rectangles collide")
+    check(!CheckCollisionRecs(a, c), "separate rectangles don't")
+
+    SetRandomSeed(7)
+    v := GetRandomValue(1, 6)
+    check(v >= 1 && v <= 6, "GetRandomValue stays in range")
+    return finish()
+}

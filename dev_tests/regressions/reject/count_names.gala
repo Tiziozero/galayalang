@@ -1,2 +1,0 @@
-// ASTRA-6.2 FIX: Integer loops accept exactly one counter,
-fn main() { for i, j in 5 {} }

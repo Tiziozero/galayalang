@@ -1,0 +1,61 @@
+// Shared checks for the run tests. A test calls check(...) as often as it
+// likes and returns finish() from main:
+//
+//   import "tests/support/check.gala"
+//
+//   fn main(): i32 {
+//       check(1 + 1 == 2, "addition")
+//       check_int(len("abc"), 3, "string length")
+//       return finish()
+//   }
+//
+// A failed check prints "FAIL: label" with the values to stderr and the
+// program exits with 1, which the runner reports with that output.
+
+import { println, eprintln } from "core/fmt.gala"
+import { str_eq } from "core/core.gala"
+
+checks_run: i64 = 0
+checks_failed: i64 = 0
+
+fn check(ok: bool, label: string) {
+    checks_run += 1
+    if !ok {
+        checks_failed += 1
+        eprintln("FAIL:", label)
+    }
+}
+
+fn check_int(got, want: i64, label: string) {
+    checks_run += 1
+    if got != want {
+        checks_failed += 1
+        eprintln("FAIL: {}: got {}, want {}", label, got, want)
+    }
+}
+
+fn check_float(got, want: f64, label: string) {
+    checks_run += 1
+    if got != want {
+        checks_failed += 1
+        eprintln("FAIL: {}: got {}, want {}", label, got, want)
+    }
+}
+
+fn check_str(got, want: string, label: string) {
+    checks_run += 1
+    if !str_eq(got, want) {
+        checks_failed += 1
+        eprintln("FAIL: {}: got \"{}\", want \"{}\"", label, got, want)
+    }
+}
+
+// 0 when every check passed, else 1.
+fn finish(): i32 {
+    if checks_failed == 0 {
+        println("all {} checks passed", checks_run)
+        return 0
+    }
+    eprintln("{} of {} checks failed", checks_failed, checks_run)
+    return 1
+}

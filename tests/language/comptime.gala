@@ -1,0 +1,40 @@
+// Compile-time branches with @if (between declarations; @if inside a
+// function body isn't supported yet), and @link. Only the chosen branch is
+// parsed, so the other one may use names that don't exist on this target.
+import "tests/support/check.gala"
+
+@if(WINDOWS) {
+    TARGET_NAME :: "windows"
+    EXPECTED_POSIX :: 0
+    fn only_on_windows(): i64 { return 1 }
+} else if (LINUX) {
+    TARGET_NAME :: "linux"
+    EXPECTED_POSIX :: 1
+} else {
+    TARGET_NAME :: "other posix"
+    EXPECTED_POSIX :: 1
+}
+
+@if(POSIX && !WINDOWS) {
+    POSIX_VALUE :: 1
+} else {
+    POSIX_VALUE :: 0
+}
+
+@if(WINDOWS || POSIX) {
+    ALWAYS :: true
+}
+
+@if((WINDOWS && POSIX) || !(WINDOWS || POSIX)) {
+    this would not parse
+}
+
+// The library is only linked when the condition holds.
+@link(WINDOWS, "user32")
+
+fn main(): i32 {
+    check(ALWAYS, "a condition that always holds")
+    check(len(TARGET_NAME) > 0, "one branch was taken")
+    check_int(POSIX_VALUE, EXPECTED_POSIX, "conditions combine with && and !")
+    return finish()
+}

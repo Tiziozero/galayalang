@@ -1,0 +1,9 @@
+// Compatibility import. New callers can import core.gala.
+forward import "./libc.gala";
+forward import { write_fd, sleep_ms } from "./core.gala";
+import { raw_data } from "./core.gala";
+
+// Pointer to the first element, or 0 if the slice is empty.
+fn _raw_data(v: []$T): ^T {
+    return raw_data(v);
+}

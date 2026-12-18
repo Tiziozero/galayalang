@@ -1,0 +1,2 @@
+// Compatibility import. New callers can import json.gala.
+forward import "./json.gala";

@@ -1,5 +1,0 @@
-@if(WINDOWS) {
-    forward import "core/net_windows.gala";
-} else {
-    forward import "core/net_posix.gala";
-}

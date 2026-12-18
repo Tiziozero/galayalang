@@ -1,0 +1,83 @@
+// Calls, defaults, named arguments, variadics, function values, literals,
+// multiple results and recursion.
+import "tests/support/check.gala"
+
+fn scale(value: i64, factor := 2): i64 { return value * factor }
+
+fn apply(value: i64, transform: fn(n: i64): i64): i64 {
+    return transform(value)
+}
+
+fn quotient_remainder(dividend, divisor: i64): i64, i64 {
+    return dividend / divisor, dividend % divisor
+}
+
+fn total(values: ..i64): i64 {
+    result := 0
+    for value in values { result += value }
+    return result
+}
+
+fn joined_length(parts: ..string, sep := ","): i64 {
+    n := 0
+    for part, index in parts {
+        if index > 0 { n += len(sep) }
+        n += len(part)
+    }
+    return n
+}
+
+fn count_any(items: ..any): i64 { return len(items) }
+
+fn factorial(n: i64): i64 {
+    if n <= 1 { return 1 }
+    return n * factorial(n - 1)
+}
+
+// Mutual recursion: is_odd is declared after is_even uses it.
+fn is_even(n: i64): bool {
+    if n == 0 { return true }
+    return is_odd(n - 1)
+}
+fn is_odd(n: i64): bool {
+    if n == 0 { return false }
+    return is_even(n - 1)
+}
+
+fn nothing() {}
+
+fn early(flag: bool): i64 {
+    if flag { return 1 }
+    return 2
+}
+
+GLOBAL_DOUBLER :: scale
+
+fn main(): i32 {
+    check_int(scale(5), 10, "default used")
+    check_int(scale(5, 3), 15, "default overridden")
+    check_int(scale(5, factor = 4), 20, "named argument")
+
+    increment := fn(n: i64): i64 => n + 1
+    check_int(apply(10, increment), 11, "function literal as a value")
+    check_int(apply(10, fn(m: i64): i64 { return m * m }), 100, "block-bodied literal")
+    as_value := factorial
+    check_int(as_value(5), 120, "named function as a value")
+    check_int(GLOBAL_DOUBLER(21), 42, "function as a constant")
+
+    q, r := quotient_remainder(33, 5)
+    check(q == 6 && r == 3, "two results")
+    _, last_digit := quotient_remainder(123, 10)
+    check_int(last_digit, 3, "discard a result with _")
+
+    check_int(total(), 0, "variadic with no values")
+    check_int(total(2, 3, 4), 9, "variadic values")
+    check_int(joined_length("ab", "c"), 4, "variadic then default")
+    check_int(joined_length("ab", "c", sep = ", "), 5, "variadic then named default")
+    check_int(count_any(1, "two", 3.0, true), 4, "..any accepts mixed types")
+
+    check(is_even(10) && is_odd(7), "mutual recursion")
+    nothing()
+    check_int(early(true) + early(false), 3, "early return")
+    return finish()
+}

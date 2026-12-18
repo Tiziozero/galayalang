@@ -1,0 +1,10 @@
+// core_windows.gala: compatibility import for older code.
+// New code imports core.gala, which works on every platform.
+forward import "./libc.gala"
+forward import { write_fd, sleep_ms } from "./core.gala"
+import { raw_data } from "./core.gala"
+
+// Old name for raw_data.
+fn _raw_data(v: []$T): ^T {
+    return raw_data(v)
+}

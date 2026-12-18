@@ -1,0 +1,120 @@
+// core/fmt.gala: number and value formatting, "{}" format strings and the
+// print family. Most checks format into a Builder and compare the text.
+// output: plain 1 2.5 true
+// output: x is 7, braces {} stay
+// output: done
+import "tests/support/check.gala"
+import "core/core.gala"
+import "core/fmt.gala"
+
+struct Point { x: i64, y: i64 }
+struct Named { label: string, values: [3]i32 }
+enum Level { low, high = 5 }
+union Choice { number: i64, text: string }
+
+scratch: [4096]byte = [4096]byte{}
+
+fn text(b: ^Builder): string {
+    return transmute(string)builder_bytes(b)
+}
+
+fn formatted(fmt_str: string, args: ..any): string {
+    b := builder_make()
+    format_into(&b, fmt_str, args)
+    // Copy into a fixed global buffer so the view outlives this call.
+    n := b.count
+    i := 0
+    while i < n {
+        scratch[i] = b.data[i]
+        i += 1
+    }
+    return transmute(string)scratch[0:n]
+}
+
+fn test_numbers() {
+    b := builder_make()
+    fmt_i64(&b, -42)
+    check_str(text(&b), "-42", "negative integer")
+    b = builder_make()
+    fmt_i64(&b, -9223372036854775807 - 1)
+    check_str(text(&b), "-9223372036854775808", "smallest i64")
+    b = builder_make()
+    fmt_u64(&b, 18446744073709551615)
+    check_str(text(&b), "18446744073709551615", "largest u64")
+    b = builder_make()
+    fmt_hex(&b, 255)
+    check_str(text(&b), "0xff", "hex")
+    b = builder_make()
+    fmt_u64_padded(&b, 7, 10, 3)
+    check_str(text(&b), "007", "zero padding")
+    b = builder_make()
+    fmt_f64(&b, 2.5)
+    check_str(text(&b), "2.5", "float trims zeros")
+    b = builder_make()
+    fmt_f64(&b, -0.125)
+    check_str(text(&b), "-0.125", "negative float")
+    b = builder_make()
+    fmt_f64(&b, 1.9999999)
+    check_str(text(&b), "2", "float rounds to six places")
+    b = builder_make()
+    fmt_f64(&b, 3.0)
+    check_str(text(&b), "3", "whole float")
+}
+
+fn test_values() {
+    p := Point{x = 1, y = -2}
+    check_str(formatted("{}", p), "Point { x = 1, y = -2 }", "struct")
+    n := Named{label = "ab", values = [3]i32{1, 2, 3}}
+    check_str(formatted("{}", n), "Named { label = \"ab\", values = [1, 2, 3] }", "nested strings are quoted")
+    check_str(formatted("{}", Level.high), "Level.high", "enum")
+    unknown := transmute(Level)cast(i64)3
+    check_str(formatted("{}", unknown), "Level(3)", "enum value with no name")
+    words := [2]string{"x", "y"}
+    check_str(formatted("{}", words[0:2]), "[\"x\", \"y\"]", "slice")
+    check_str(formatted("{} {}", true, false), "true false", "bools")
+    nil_ptr := cast(^i64)0
+    check_str(formatted("{}", nil_ptr), "nil", "null pointer")
+    c := Choice{number = 1}
+    check(len(formatted("{}", c)) > 0, "union prints its bytes")
+    small: u8 = 200
+    tiny: i8 = -3
+    check_str(formatted("{} {}", small, tiny), "200 -3", "small integer types")
+    f: f32 = 0.5
+    check_str(formatted("{}", f), "0.5", "f32")
+}
+
+fn test_format_strings() {
+    check_str(formatted("a{}b{}c", 1, 2), "a1b2c", "placeholders")
+    check_str(formatted("{{}} {}", 3), "{} 3", "escaped braces")
+    check_str(formatted("{} {}", 1), "1 <missing>", "missing argument")
+    check_str(formatted("{}", 1, 2), "1", "extra arguments are ignored")
+    check_str(formatted("plain"), "plain", "no placeholders")
+    check(has_placeholder("x {} y") && !has_placeholder("x {{}} y"), "has_placeholder")
+
+    b := builder_make()
+    bprintln(&b, "v = {}", 5)
+    check_str(text(&b), "v = 5\n", "bprintln with a format")
+    b = builder_make()
+    bprintln(&b, 1, "two", 3.5)
+    check_str(text(&b), "1 two 3.5\n", "bprintln with plain values")
+    b = builder_make()
+    bprintfmt(&b, "{}-{}", "a", "b")
+    check_str(text(&b), "a-b", "bprintfmt")
+
+    // Output past BUILDER_CAPACITY is dropped, not overflowed.
+    big := builder_make()
+    for i in BUILDER_CAPACITY + 10 { builder_push_byte(&big, 120) }
+    check_int(big.count, BUILDER_CAPACITY, "builder capacity")
+}
+
+fn main(): i32 {
+    test_numbers()
+    test_values()
+    test_format_strings()
+    println("plain", 1, 2.5, true)
+    printfmt("x is {}, braces {{}} stay\n", 7)
+    eprintln("stderr is not checked")
+    print("do")
+    println("ne")
+    return finish()
+}

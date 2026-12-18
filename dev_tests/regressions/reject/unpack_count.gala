@@ -1,9 +1,0 @@
-// ASTRSA<GPT-6>: Discards still count towards result arity.
-fn pair(): i64, i64 {
-    return 1, 2;
-}
-
-fn main(): i32 {
-    a, _, b := pair();
-    return 0;
-}

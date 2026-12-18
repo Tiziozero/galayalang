@@ -1,0 +1,27 @@
+// Dependency chains longer than the old 20-pass resolver limit.
+fn stage0::<$T>(v: T): T { return v }
+fn stage1::<$T>(v: T): T { return stage0(v) }
+fn stage2::<$T>(v: T): T { return stage1(v) }
+fn stage3::<$T>(v: T): T { return stage2(v) }
+fn stage4::<$T>(v: T): T { return stage3(v) }
+fn stage5::<$T>(v: T): T { return stage4(v) }
+fn stage6::<$T>(v: T): T { return stage5(v) }
+fn stage7::<$T>(v: T): T { return stage6(v) }
+fn stage8::<$T>(v: T): T { return stage7(v) }
+fn stage9::<$T>(v: T): T { return stage8(v) }
+fn stage10::<$T>(v: T): T { return stage9(v) }
+fn stage11::<$T>(v: T): T { return stage10(v) }
+fn stage12::<$T>(v: T): T { return stage11(v) }
+fn stage13::<$T>(v: T): T { return stage12(v) }
+fn stage14::<$T>(v: T): T { return stage13(v) }
+fn stage15::<$T>(v: T): T { return stage14(v) }
+fn stage16::<$T>(v: T): T { return stage15(v) }
+fn stage17::<$T>(v: T): T { return stage16(v) }
+fn stage18::<$T>(v: T): T { return stage17(v) }
+fn stage19::<$T>(v: T): T { return stage18(v) }
+fn stage20::<$T>(v: T): T { return stage19(v) }
+fn stage21::<$T>(v: T): T { return stage20(v) }
+fn stage22::<$T>(v: T): T { return stage21(v) }
+fn stage23::<$T>(v: T): T { return stage22(v) }
+fn stage24::<$T>(v: T): T { return stage23(v) }
+fn main(): i32 { return stage24(cast(i32)0) }

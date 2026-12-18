@@ -1,0 +1,41 @@
+// Every platform-independent core module in one program (rl.gala, which
+// needs raylib to link, has its own test). The runner builds it for this
+// machine and also for the other target, so a name clash or a type error in
+// any backend shows up here on either platform.
+import "tests/support/check.gala"
+import "core/core.gala"
+import "core/libc.gala"
+import "core/mem.gala"
+import "core/fmt.gala"
+import "core/strings.gala"
+import "core/buffer_io.gala"
+import "core/dynarray.gala"
+import "core/map.gala"
+import "core/json.gala"
+import "core/io.gala"
+import "core/net.gala"
+import "core/threads.gala"
+import "core/args.gala"
+
+fn main(): i32 {
+    // Touch one thing from each module so its code is type-checked and kept.
+    a := heap_allocator()
+    b := buffer_make(16, a)
+    buffer_write_string(&b, "x")
+    buffer_destroy(&b)
+    d := dyn_make::<i64>(1, a)
+    dyn_free(&d)
+    m := map_make::<i64, i64>(1, a)
+    map_free(&m)
+    v := json_object(a)
+    out := json_dump(v, a)
+    check(str_eq(out, "{}"), "json")
+    entries := list_dir(".", a)
+    check(len(entries) >= 0, "io")
+    check(net_parse_ipv4("10.0.0.1") > 0, "net")
+    lock := mutex_make()
+    check(mutex_init(&lock) == 0, "threads")
+    args := get_gala_args(a)
+    check(len(args) > 0, "args")
+    return finish()
+}

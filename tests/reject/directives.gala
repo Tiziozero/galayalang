@@ -1,0 +1,19 @@
+// @if and @link.
+
+//--- unknown_condition
+// error: Unknown compile-time condition
+@if(MACOS) {
+    NAME :: "mac"
+}
+fn main(): i32 { return 0 }
+
+//--- link_needs_a_string
+// error: Expected a string for the @link path
+@link(WINDOWS, user32)
+fn main(): i32 { return 0 }
+
+//--- unterminated_branch
+// The taken branch reports a missing "}", a skipped one an unterminated "{".
+// error: compile-time
+@if(POSIX) {
+    fn main(): i32 { return 0 }

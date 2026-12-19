@@ -5,20 +5,16 @@
   ./build.py build           build galac, compile main.gala
   ./build.py debug           build galac, compile main.gala with -d, run it
   ./build.py memcheck        like run, but under valgrind
-  ./build.py test [filter]   run every tests/test_*.gala, then every negative case
-  ./build.py neg [filter]    only the negative (must-fail) cases
+  ./build.py test [filter]   run the test suite (tests/run.py), optionally only
+                             tests whose path contains `filter`  (OPUS-5.5)
+  ./build.py neg [filter]    only the must-not-compile cases (tests/reject/)  (OPUS-5.5)
   --no-build                 skip the `odin build` step
 
-Negative cases live in tests/neg_*.txt, many programs per file:
-
-  //### case_name | text the compiler error must contain (optional)
-  <gala program>
-
-Each one must fail to compile (and print that text, if given).
+OPUS-5.5: tests are described in tests/README.md; the old tests/test_*.gala
+and tests/neg_*.txt files no longer exist.
 """
 
 import argparse
-import glob
 import os
 import shutil
 import subprocess
@@ -30,12 +26,8 @@ EXE = ".exe" if os.name == "nt" else ""
 GALAC = "./galac" + EXE
 MAIN_SRC = "main.gala"
 PROGRAM = "program" + EXE
-TEST_DIR = "tests"
-TEST_BIN = os.path.join(TEST_DIR, "main" + EXE)
-NEG_SRC = os.path.join(TEST_DIR, ".neg_case.gala")
+TEST_DIR = "tests"  # OPUS-5.5: TEST_BIN, NEG_SRC, TEST_TIMEOUT, NEG_TIMEOUT and `import glob` removed with the old runners
 
-TEST_TIMEOUT = 10
-NEG_TIMEOUT = 20
 
 ABI = "win64" if os.name == "nt" else "sysv"
 
@@ -226,211 +218,25 @@ def memcheck():
     return result
 
 
-# ---------- positive tests ----------
+# ---------- tests ----------  (OPUS-5.5: was positive tests)
 
-def judge(code, output):
-    """Return (passed, reason)."""
-    if code is None:
-        return False, f"timed out after {TEST_TIMEOUT}s"
-
-    if code != 0:
-        return False, f"exited with code {code}"
-
-    lines = output.splitlines()
-
-    if any(line.startswith("FAIL:") for line in lines):
-        return False, "checks failed"
-
-    if not any("all passed" in line for line in lines):
-        return False, "no 'all passed' line (crashed early?)"
-
-    return True, ""
-
-
-def run_positive(name_filter):
-    """Returns (number run, names that failed)."""
-    files = sorted(glob.glob(os.path.join(TEST_DIR, "test_*.gala")))
-
-    if name_filter:
-        files = [
-            f for f in files
-            if name_filter in os.path.basename(f)
-        ]
-
-    failed = []
-
-    for src in files:
-        name = os.path.basename(src)
-
-        code, output = compile_gala(src, TEST_BIN)
-
-        if code != 0:
-            print(f"{red('FAIL')} {name}: compile error (code {code})")
-            print(indent(output))
-            failed.append(name)
-            continue
-
-        if not os.path.exists(TEST_BIN):
-            print(f"{red('FAIL')} {name}: compiler succeeded but made no binary")
-            failed.append(name)
-            continue
-
-        try:
-            code, output = run_captured([TEST_BIN], timeout=TEST_TIMEOUT)
-        except ToolError as e:
-            print(f"{red('FAIL')} {name}: {e}")
-            failed.append(name)
-            continue
-
-        passed, reason = judge(code, output)
-
-        if passed:
-            print(f"{green('ok')}   {name}")
-            continue
-
-        print(f"{red('FAIL')} {name}: {reason}")
-
-        fails = [
-            line for line in output.splitlines()
-            if line.startswith("FAIL:")
-        ]
-
-        print(indent("\n".join(fails) if fails else output))
-        failed.append(name)
-
-    return len(files), failed
-
-
-# ---------- negative tests ----------
-
-def load_neg_cases():
-    """Split tests/neg_*.txt into [{name, expect, source}]."""
-    cases = []
-
-    for path in sorted(glob.glob(os.path.join(TEST_DIR, "neg_*.txt"))):
-        group = os.path.basename(path)[len("neg_"):-len(".txt")]
-        cur = None
-
-        try:
-            with open(path, encoding="utf-8", errors="replace") as f:
-                content = f.read()
-        except OSError as e:
-            print(red("warning: " + describe_os_error("skipping " + path, e)))
-            continue
-
-        for line in content.splitlines():
-            if line.startswith("//### "):
-                name, _, expect = line[len("//### "):].partition("|")
-
-                cur = {
-                    "name": f"{group}/{name.strip()}",
-                    "expect": expect.strip(),
-                    "lines": [],
-                }
-
-                cases.append(cur)
-
-            elif cur is not None:
-                cur["lines"].append(line)
-
-    for case in cases:
-        case["source"] = "\n".join(case["lines"]) + "\n"
-
-    return cases
-
-
-def judge_neg(code, output, expect):
-    """Return (passed, reason). The compiler must reject the program."""
-    if code is None:
-        return False, f"compiler hung (no exit after {NEG_TIMEOUT}s)"
-
-    if code == 0:
-        return False, "compiled, but should have failed"
-
-    if code < 0 and not output.strip():
-        return False, f"compiler crashed (signal {-code}) without an error message"
-
-    if expect and expect.lower() not in output.lower():
-        return False, f"wrong error (wanted \"{expect}\")"
-
-    return True, ""
-
-
-def run_negative(name_filter):
-    """Returns (number run, names that failed)."""
-    cases = load_neg_cases()
-
-    if name_filter:
-        cases = [
-            case for case in cases
-            if name_filter in case["name"]
-        ]
-
-    failed = []
-
-    for case in cases:
-        try:
-            with open(NEG_SRC, "w", encoding="utf-8") as f:
-                f.write(case["source"])
-        except OSError as e:
-            raise ToolError(
-                describe_os_error(f"can't write {NEG_SRC}", e)
-            ) from e
-
-        try:
-            code, output = compile_gala(
-                NEG_SRC,
-                TEST_BIN,
-                timeout=NEG_TIMEOUT,
-            )
-        finally:
-            try:
-                remove_file(NEG_SRC)
-            except ToolError:
-                pass
-
-        passed, reason = judge_neg(code, output, case["expect"])
-
-        if passed:
-            print(f"{green('ok')}   {case['name']} {dim('(rejected)')}")
-            continue
-
-        print(f"{red('FAIL')} {case['name']}: {reason}")
-
-        tail = "\n".join(output.rstrip().splitlines()[-4:])
-
-        if tail:
-            print(indent(tail))
-
-        failed.append(case["name"])
-
-    return len(cases), failed
-
-
+# OPUS-5.5: the old runners (tests/test_*.gala and tests/neg_*.txt, with
+# judge / run_positive / load_neg_cases / judge_neg / run_negative) are gone:
+# those files no longer exist, so `test` and `neg` only ever printed "no tests
+# found". The suite lives in tests/run.py (see tests/README.md); these two
+# commands now hand over to it.
 def run_tests(name_filter, positive=True, negative=True):
-    total, failed = 0, []
-
     if positive:
-        n, f = run_positive(name_filter)
-        total += n
-        failed += f
-
-    if negative:
-        if positive:
-            print(dim("-- negative cases --"))
-
-        n, f = run_negative(name_filter)
-        total += n
-        failed += f
-
-    if total == 0:
-        print("no tests found")
+        words = [name_filter] if name_filter else []
+    else:
+        # only the must-not-compile cases, which live under tests/reject/
+        words = ["reject/" + name_filter]
+    cmd = [sys.executable, os.path.join(TEST_DIR, "run.py"), *words]
+    try:
+        return subprocess.run(cmd).returncode == 0
+    except OSError as e:
+        describe_os_error("can't run tests/run.py", e)
         return False
-
-    print()
-    print(f"{total - len(failed)}/{total} passed")
-
-    return not failed
 
 
 # ---------- main ----------

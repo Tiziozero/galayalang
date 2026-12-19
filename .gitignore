@@ -1,16 +1,50 @@
+# OPUS-5.5: reorganised. Removed the duplicate `galac` and `program` lines and
+# `tests/main` (build.py's old test binary, no longer made). Added Windows
+# linker output, objects, Python caches and OS files. `*.c` no longer hides
+# the C sources in lib/.
+
+# galac itself (odin build . -out:galac)
 galac
 galac.exe
-main
-main.exe
-program
-program.exe
-.gala_build
-tests/main
-abi_fuzz_out
-galac
+
+# programs built from the repository root: galac names the output after the
+# .gala file, and the makefile / build.py use prog / program
 prog
 prog.exe
 program
+program.exe
+main
+main.exe
 tour
+tour.exe
+mda
+mda.exe
+
+# galac's intermediate files (generated C, objects, assembly, LLVM output)
+.gala_build/
 *.c
+!lib/*.c
+*.ll
+*.bc
+*.s
+
+# debug and linker output (Windows)
 *.pdb
+*.ilk
+*.exp
+
+# objects (lib/stb_image.o is a prebuilt dependency and stays tracked)
+*.o
+*.obj
+!lib/*.o
+
+# old fuzzing output
+abi_fuzz_out
+
+# Python
+__pycache__/
+*.pyc
+
+# operating system files
+.DS_Store
+Thumbs.db

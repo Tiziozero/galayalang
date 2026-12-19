@@ -70,4 +70,11 @@ above the first case is shared by all of them:
 | `// todo: reason`     | known gap: a failure shows as `todo` and doesn't fail the run |
 
 A `todo` test that starts passing is reported so you can delete the line.
-There are no todo tests at the moment.
+
+<!-- OPUS-5.5: was "There are no todo tests at the moment." -->
+One todo test at the moment: `language/variant_read_panics.gala`, which waits
+for single-value tagged union reads (`a := u.name`) to be switched on with
+`ALLOW_UNCHECKED_VARIANT_READS` in `lower.odin`.
+
+`./build.py test [filter]` and `./build.py neg [filter]` run this same runner
+(the second only `reject/`). <!-- OPUS-5.5 -->

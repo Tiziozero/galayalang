@@ -11,7 +11,7 @@ import "core/fmt.gala"
 struct Point { x: i64, y: i64 }
 struct Named { label: string, values: [3]i32 }
 enum Level { low, high = 5 }
-union Choice { number: i64, text: string }
+union Choice tagged { number: i64, text: string } // OPUS-5.5: + tagged (was the default)
 
 scratch: [4096]byte = [4096]byte{}
 
@@ -76,7 +76,9 @@ fn test_values() {
     nil_ptr := cast(^i64)0
     check_str(formatted("{}", nil_ptr), "nil", "null pointer")
     c := Choice{number = 1}
-    check(len(formatted("{}", c)) > 0, "union prints its bytes")
+    // OPUS-5.5: a tagged union prints like its literal (was its hidden struct)
+    check_str(formatted("{}", c), "Choice { number = 1 }", "tagged union")
+    check_str(formatted("{}", Choice{text = "hi"}), "Choice { text = \"hi\" }", "tagged union, string variant")
     small: u8 = 200
     tiny: i8 = -3
     check_str(formatted("{} {}", small, tiny), "200 -3", "small integer types")

@@ -340,7 +340,8 @@ forward_items :: proc(s: ^ModuleScope, items: []ItemId) {
             s.obj_exports[i.name] = oid;
         }
         case StructDec: {
-            tid := new_type_fd(s, {kind=.Struct, name=i.name}, get_span(id))
+            kind := TypeKind.Union if i.is_union else TypeKind.Struct // OPUS-5.5: named C union
+            tid := new_type_fd(s, {kind=kind, name=i.name}, get_span(id)) // OPUS-5.5: was kind=.Struct
             ctx.type_modules[tid] = current_module_id;
             ctx.item_types[id] = tid;
             s.ty_exports[i.name] = tid;
@@ -421,6 +422,28 @@ forward_items :: proc(s: ^ModuleScope, items: []ItemId) {
         }
     }
 }
+// OPUS-5.5: `union Name { ... }`. Nominal like a named struct (two named unions
+// with the same fields are different types). A field may point back at the
+// union itself (`next: ^Name`); a by-value cycle is caught later by
+// check_aggregate_cycle, like for structs.
+resolve_named_union :: proc(s: ^Scope, tid: TypeId, i: StructDec) {
+    declared := make(map[string]Span)
+    fields := make([]Field, len(i.fields))
+    for f, index in i.fields {
+        if first, dup := declared[f.name]; dup {
+            highlight_lines(first)
+            highlight_lines(f.span)
+            gala_panicf("Duplicate name \"{}\" in union {}.", f.name, i.name)
+        }
+        declared[f.name] = f.span
+        fields[index] = {f.name, resolve_type_specifier(s, f.t, allow_generic_dec=false)}
+    }
+    ut := Type{kind = .Union, name = i.name, union_fields = fields}
+    get_type(tid)^ = ut
+    delete_key(&s.ty_forward, i.name)
+    s.types[i.name] = tid
+}
+
 alias_active: map[ItemId]bool
 // Resolved on first use, like ensure_const for constants.
 resolve_alias :: proc(s: ^Scope, id: ItemId) -> TypeId {
@@ -587,6 +610,26 @@ resolve_anon_fields :: proc(s: ^Scope, fields: []StructField, what: string, span
     return out
 }
 
+// OPUS-5.5: the type of `union tagged { ... }`. Laid out exactly like a named
+// `union Name tagged` (struct { $discriminant: enum, $payload: union }), but
+// anonymous, so it is interned: every `union tagged` with the same variants
+// (names, types, order) is one TypeId, as for anonymous structs and unions.
+// It is never equal to a named union, tagged or not, or to `union { ... }`.
+anonymous_tagged_union :: proc(variants: []Field) -> TypeId {
+    members := make([]EnumVariant, len(variants))
+    for v, i in variants do members[i] = EnumVariant{name = v.name, value = i64(i)}
+    tag := intern_type({kind = .Enum, enumeration = {
+        is_anonymous = true,
+        base         = ty_from_name("i64"), // what a named tagged union's tag gets
+        variants     = members,
+    }})
+    payload := intern_type({kind = .Union, union_fields = variants})
+    fields := make([]Field, 2)
+    fields[0] = Field{TAGGED_DISCRIMINANT, tag}
+    fields[1] = Field{TAGGED_STORAGE, payload}
+    return intern_type({kind = .Struct, structure = {fields = fields, is_anonymous = true}})
+}
+
 resolve_type_specifier :: proc(s: ^Scope, t: TypeSpecifier, allow_generic_dec := true, loc := #caller_location) -> TypeId {
     #partial switch k in t {
     case GenericSpecifier: {
@@ -722,6 +765,7 @@ resolve_type_specifier :: proc(s: ^Scope, t: TypeSpecifier, allow_generic_dec :=
             gala_panic("Unions can't be generic.")
         }
         fields := resolve_anon_fields(s, k.fields, "union", k.span)
+        if k.tagged do return anonymous_tagged_union(fields) // OPUS-5.5
         return intern_type({kind = .Union, union_fields = fields})
     }
     case EnumSpecifier: {
@@ -1125,8 +1169,11 @@ resolve_and_typecheck_generics :: proc() {
     clear(&c.pending_functions)
 }
 
-// always allocates a new TypeId, never dedupes: function types are nominal,
-// not structural (distinct decls with identical signatures stay distinct)
+// always allocates a new TypeId, never dedupes: each function type carries
+// its own default-argument expressions, so two declarations can't share one.
+// OPUS-5.5: comment corrected. They are not nominal: equal signatures are
+// equal types (types_equal compares them structurally), and type_identity
+// gives them one shared type id.
 new_fn_type :: proc(t: Type) -> TypeId {
     assert(t.kind == .Function)
     append(&get_ctx().types, t)
@@ -1217,6 +1264,11 @@ resolve_expr :: proc(s: ^Scope, id: ExprId) {
     case Binop: {
         resolve_expr(s, i.left)
         resolve_expr(s, i.right)
+    }
+    case Ternary: { // OPUS-5.5
+        resolve_expr(s, i.cond)
+        resolve_expr(s, i.then_expr)
+        resolve_expr(s, i.else_expr)
     }
     case Cast: {
         resolve_expr(s, i.target);
@@ -1637,6 +1689,11 @@ resolve_items :: proc(s: ^ModuleScope, items: []ItemId) {
         case StructDec: {
             tid, ok := ctx.item_types[id]; assert(ok);
             assert(len(i.fields) > 0);
+            // OPUS-5.5: a named C union: its own TypeId, fields resolved like a struct's
+            if i.is_union {
+                resolve_named_union(s, tid, i)
+                continue
+            }
             declared := make(map[string]struct{span:Span});
             fields := make([]Field, len(i.fields));
             // ASTRA-6.2 FIX: Explicit type parameters count even when absent from the fields,

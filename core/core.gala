@@ -69,7 +69,11 @@ CHAR_RBRACE     ::          125
 // enum TypeKind: compare with `info^.kind == .String`, or switch on it
 // (`case .Int, .UInt:`). It also works at compile time:
 // `@if(@type_info(T).kind == .Struct)`. Members: Other, Int, UInt, Float,
-// Bool, Byte, Rune, String, Pointer, Any, Struct, Union, Array, Slice, Enum, Function.
+// Bool, Byte, Rune, String, Pointer, Any, Struct, Union, Array, Slice, Enum, Function,
+// TaggedUnion.
+// OPUS-5.5: TaggedUnion is `union Name tagged`. Its `fields` are the variants
+// (offset = where the payload starts), `elem` is the tag's enum type, and the
+// tag at offset 0 holds the index of the live variant in `fields`.
 
 
 // ============================================================

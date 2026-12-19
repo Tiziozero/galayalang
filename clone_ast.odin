@@ -193,6 +193,13 @@ clone_expr :: proc(c: ^Context, id: ExprId) -> ExprId {
         n.right = clone_expr(c, e.right)
         return put_expr(c, n, id)
 
+    case Ternary: // OPUS-5.5
+        n := e
+        n.cond = clone_expr(c, e.cond)
+        n.then_expr = clone_expr(c, e.then_expr)
+        n.else_expr = clone_expr(c, e.else_expr)
+        return put_expr(c, n, id)
+
     case UnNegative:
         n := e; n.expr = clone_expr(c, e.expr)
         return put_expr(c, n, id)

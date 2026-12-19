@@ -5,6 +5,7 @@ import "core:fmt"
 import "core:path/filepath"
 import "core:strconv"
 import "core:strings"
+import "core:os" // OPUS-5.5: report_unchecked_variant_reads exits
 
 // ===========================================================================
 // IR ids
@@ -67,6 +68,7 @@ IRExprKind :: union {
     IRLocalRef, IRGlobalRef, IRFnRef,
     IRDeref, IRField, IRIndex, IRAddrOf,
     IRUnary, IRBinary, IRLogical, IRPtrOffset, IRConvert,
+    IRSelect, // OPUS-5.5: `c ? a : b`
     IRAggregate, IRCall,
     IRSeq, IRTypeInfoRef
 }
@@ -101,6 +103,8 @@ IRBinOp :: enum {
 IRBinary :: struct { op: IRBinOp, lhs, rhs: ^IRExpr }
 
 IRLogical   :: struct { is_and: bool, lhs, rhs: ^IRExpr }
+// OPUS-5.5: `cond ? then_value : else_value`; only the chosen side runs
+IRSelect    :: struct { cond, then_value, else_value: ^IRExpr }
 // result = ptr +/- index * sizeof(elem)
 IRPtrOffset :: struct { ptr, index: ^IRExpr, elem: IRTypeId, subtract: bool }
 IRConvKind :: enum {
@@ -127,6 +131,7 @@ IRSeq :: struct { stmts: []IRStmt, value: ^IRExpr }
 
 IRStmt :: union {
     IRLet, IRAssign, IRExprStmt, IRReturn, IRIf, IRLoop, IRBreak, IRContinue,
+    IRPanic, // OPUS-5.5
 }
 IRLet      :: struct { local: IRLocalId, init: Maybe(IRExpr) }
 IRAssign   :: struct { target: ^IRExpr, value: IRExpr }
@@ -137,6 +142,9 @@ IRIf       :: struct { cond: IRExpr, then_body, else_body: []IRStmt }
 IRLoop     :: struct { id: IRLoopId, cond: Maybe(IRExpr), body, step: []IRStmt }
 IRBreak    :: struct { loop: IRLoopId }
 IRContinue :: struct { loop: IRLoopId }
+// OPUS-5.5: print `message` and a newline to stderr, then exit with status 1.
+// Needs nothing from core/, so the compiler can use it for its own runtime checks.
+IRPanic    :: struct { message: string }
 
 // ===========================================================================
 // IR items
@@ -213,7 +221,16 @@ Lowerer :: struct {
     type_queue:    [dynamic]TypeId,
     init_fn:   Maybe(IRFnId),
     init_body: [dynamic]IRStmt,
+    // OPUS-5.5: every `a := u.name` lowered so far; reported at the end of lowering
+    // while ALLOW_UNCHECKED_VARIANT_READS is false
+    unchecked_variant_reads: [dynamic]Span,
 }
+
+// OPUS-5.5: `a := u.name` on a tagged union is fully lowered (tag check plus a
+// runtime panic on the wrong variant), but rejected for now: with this false,
+// lower_program reports every such read once lowering is done. Set it to true
+// to allow them.
+ALLOW_UNCHECKED_VARIANT_READS :: false
 
 get_init_fn :: proc(l: ^Lowerer) -> IRFnId {
     if id, ok := l.init_fn.?; ok do return id
@@ -269,7 +286,17 @@ lower_program :: proc(c: ^Context, units: []ModuleUnit) -> IRProgram {
     }
     if id, ok := l.init_fn.?; ok do l.prog.fns[id].body = l.init_body[:]
     build_type_table(&l)
+    report_unchecked_variant_reads(&l) // OPUS-5.5
     return l.prog
+}
+
+// OPUS-5.5: the gate described at ALLOW_UNCHECKED_VARIANT_READS.
+report_unchecked_variant_reads :: proc(l: ^Lowerer) {
+    if ALLOW_UNCHECKED_VARIANT_READS || len(l.unchecked_variant_reads) == 0 do return
+    for span in l.unchecked_variant_reads {
+        source_error(span, "Reading a tagged union variant without `ok` isn't enabled yet. Use `value, ok := u.name`, or `switch v := u.(type)`.")
+    }
+    os.exit(1)
 }
 
 init_lowerer :: proc(l: ^Lowerer, c: ^Context) {
@@ -497,7 +524,8 @@ lower_call :: proc(fb: ^FnBuilder, id: ExprId, call: FnCall, ty: IRTypeId) -> IR
 // Every runtime type id is an index into the type table. Ids only ever come
 // from box_any / type_id, so registering lazily there (plus the children of
 // each entry, see build_type_table) covers everything type_info() can reach.
-type_index :: proc(l: ^Lowerer, tid: TypeId) -> u64 {
+type_index :: proc(l: ^Lowerer, given: TypeId) -> u64 { // OPUS-5.5: was `tid: TypeId`
+    tid := type_identity(given) // OPUS-5.5: equal function types share one table entry and id
     if i, ok := l.type_index_of[tid]; ok do return i
     i := u64(len(l.type_queue))
     l.type_index_of[tid] = i
@@ -524,6 +552,15 @@ TypeInfoKind :: enum u32 {
     Slice   = 13,
     Enum     = 14,
     Function = 15,
+    TaggedUnion = 16, // OPUS-5.5: `union Name tagged`; was reported as its hidden Struct
+}
+
+// OPUS-5.5: TypeInfo.kind for a type. Same as kind_const, except that a tagged
+// union (a Struct inside the compiler) is reported as TaggedUnion.
+info_kind :: proc(tid: TypeId) -> u32 {
+    t := get_type(tid)
+    if is_tagged_union(t) do return u32(TypeInfoKind.TaggedUnion)
+    return kind_const(t.kind)
 }
 
 kind_const :: proc(k: TypeKind) -> u32 {
@@ -555,7 +592,7 @@ build_type_table :: proc(l: ^Lowerer) {
     for i := 0; i < len(l.type_queue); i += 1 {
         tid := l.type_queue[i]
         t   := get_type(tid)
-        info := IRTypeInfo{name = tts(tid), kind = kind_const(t.kind)}
+        info := IRTypeInfo{name = tts(tid), kind = info_kind(tid)} // OPUS-5.5: was kind_const(t.kind)
 
         #partial switch t.kind {
         case .Void:
@@ -579,6 +616,22 @@ build_type_table :: proc(l: ^Lowerer) {
 
         case .Struct:
             info.size = u64(type_size(tid))
+            // OPUS-5.5: a tagged union lists its variants, not $discriminant / $payload.
+            //   elem    the tag's type (an enum); the tag sits at offset 0
+            //   fields  one per variant, in declaration order; offset = where the
+            //           payload starts. The tag holds the live variant's index.
+            if is_tagged_union(t) {
+                tag, payload := t.structure.fields[0], t.structure.fields[1]
+                payload_at := u64(struct_field_offset(tid, 1))
+                variants := get_type(payload.type).union_fields
+                fields := make([]IRTypeField, len(variants))
+                for v, j in variants {
+                    fields[j] = IRTypeField{name = v.name, type = type_index(l, v.type), offset = payload_at}
+                }
+                info.elem = type_index(l, tag.type)
+                info.fields = fields
+                break
+            }
             fields := make([]IRTypeField, len(t.structure.fields))
             offset := 0
             for f, j in t.structure.fields {
@@ -1154,6 +1207,13 @@ lower_expr :: proc(fb: ^FnBuilder, id: ExprId) -> IRExpr {
     case UnNot:
         return IRExpr{ty, IRUnary{.Not, new_expr_from(lower_expr(fb, e.expr))}}
 
+    case Ternary: // OPUS-5.5: each branch keeps its own temporaries, so the other side's never run
+        return IRExpr{ty, IRSelect{
+            cond       = new_expr_from(lower_expr(fb, e.cond)),
+            then_value = new_expr_from(lower_expr_scoped(fb, e.then_expr)),
+            else_value = new_expr_from(lower_expr_scoped(fb, e.else_expr)),
+        }}
+
     case Reference:
         return IRExpr{ty, IRAddrOf{new_expr_from(lower_expr(fb, e.expr))}}
 
@@ -1161,7 +1221,7 @@ lower_expr :: proc(fb: ^FnBuilder, id: ExprId) -> IRExpr {
         return IRExpr{ty, IRDeref{new_expr_from(lower_expr(fb, e.expr))}}
 
     case FieldAccess:
-        return lower_field_access(fb, e, ty)
+        return lower_field_access(fb, id, e, ty) // OPUS-5.5: passes id for the span
 
     case Index:
         return lower_index(fb, e, ty)
@@ -1354,7 +1414,7 @@ make_binop :: proc(fb: ^FnBuilder, k: BinopKind, lhs, rhs: IRExpr, operand: Type
     return IRExpr{res_ty, IRBinary{op, new_expr_from(lhs), new_expr_from(rhs)}}
 }
 
-lower_field_access :: proc(fb: ^FnBuilder, e: FieldAccess, ty: IRTypeId) -> IRExpr {
+lower_field_access :: proc(fb: ^FnBuilder, id: ExprId, e: FieldAccess, ty: IRTypeId) -> IRExpr { // OPUS-5.5: + id
     l := fb.l
 
     // `Color.RED`: the target names an enum type, the whole thing is the variant's constant
@@ -1377,7 +1437,7 @@ lower_field_access :: proc(fb: ^FnBuilder, e: FieldAccess, ty: IRTypeId) -> IREx
     }
     
     if is_tagged_union(get_type(base_gt)) {
-        return lower_tagged_projection(fb, base, base_gt, e.field, ty)
+        return lower_tagged_projection(fb, id, base, base_gt, e, ty) // OPUS-5.5: + id, mode in e
     }
     if get_type(base_gt).kind == .Union {
         found := false
@@ -1760,32 +1820,74 @@ lower_c_vararg :: proc(fb: ^FnBuilder, id: ExprId) -> IRExpr {
     return e
 }
 
+// OPUS-5.5: rewritten for the three VariantRead modes (was the {ok, value} pair).
 // Snapshot exactly once, even for calls. The load must stay inside the branch.
 // IRSeq keeps the entire operation inside short-circuit and loop expressions.
-lower_tagged_projection :: proc(fb: ^FnBuilder, base: IRExpr, gt: TypeId, name: string, result_ty: IRTypeId) -> IRExpr {
+// OPUS-5.5: 
+// OPUS-5.5: .Known    payload, no test (the caller already tested the tag)
+// OPUS-5.5: .With_Ok  $p = zero; if tag == k { $p = {payload, true} }; $p
+// OPUS-5.5: .Assert   if tag != k { panic("file:line:col: ...") }; payload
+lower_tagged_projection :: proc(fb: ^FnBuilder, id: ExprId, base: IRExpr, gt: TypeId, e: FieldAccess, result_ty: IRTypeId) -> IRExpr { // OPUS-5.5
     l := fb.l
     fields := get_type(gt).structure.fields
     variants := get_type(fields[1].type).union_fields
-    index, found := find_field(variants, name)
-    if !found do gala_panic("Missing checked tagged union field", name)
+    index, found := find_field(variants, e.field) // OPUS-5.5
+    if !found do gala_panic("Missing checked tagged union field", e.field) // OPUS-5.5
+    value_ty := lower_type(l, variants[index].type) // OPUS-5.5
 
+    if e.variant_read == .Known { // OPUS-5.5
+        storage := IRExpr{lower_type(l, fields[1].type), IRField{new_expr_from(base), 1}} // OPUS-5.5
+        return union_field_ref(fb, storage, value_ty) // OPUS-5.5
+    } // OPUS-5.5
+
+    // OPUS-5.5: the old $projection local, its result and the tag match moved
+    // into the .With_Ok branch below; the lines here are unchanged.
     src := new_local(fb, "$tagged", base.type)
-    dst := new_local(fb, "$projection", result_ty)
     snapshot := IRExpr{base.type, IRLocalRef{src}}
-    result := IRExpr{result_ty, IRLocalRef{dst}}
     tag_ty := lower_type(l, fields[0].type)
     tag := IRExpr{tag_ty, IRField{new_expr_from(snapshot), 0}}
     expected := enum_const(tag_ty, i64(index))
-    matches := IRExpr{l.t_bool, IRBinary{.Eq, new_expr_from(tag), new_expr_from(expected)}}
     storage := IRExpr{lower_type(l, fields[1].type), IRField{new_expr_from(snapshot), 1}}
-    pair := make([]IRExpr, 2)
-    pair[0] = IRExpr{l.t_bool, IRBoolLit{true}}
-    pair[1] = union_field_ref(fb, storage, lower_type(l, variants[index].type))
-    hit := make([]IRStmt, 1)
-    hit[0] = IRAssign{target=new_expr_from(result), value=IRExpr{result_ty, IRAggregate{pair}}}
-    steps := make([]IRStmt, 3)
+    payload := union_field_ref(fb, storage, value_ty) // OPUS-5.5
+
+    if e.variant_read == .With_Ok { // OPUS-5.5
+        dst := new_local(fb, "$projection", result_ty) // OPUS-5.5
+        result := IRExpr{result_ty, IRLocalRef{dst}} // OPUS-5.5
+        matches := IRExpr{l.t_bool, IRBinary{.Eq, new_expr_from(tag), new_expr_from(expected)}} // OPUS-5.5
+        pair := make([]IRExpr, 2) // OPUS-5.5
+        pair[0] = payload // OPUS-5.5
+        pair[1] = IRExpr{l.t_bool, IRBoolLit{true}} // OPUS-5.5
+        hit := make([]IRStmt, 1) // OPUS-5.5
+        hit[0] = IRAssign{target=new_expr_from(result), value=IRExpr{result_ty, IRAggregate{pair}}} // OPUS-5.5
+        steps := make([]IRStmt, 3) // OPUS-5.5
+        steps[0] = IRLet{local=src, init=base} // OPUS-5.5
+        steps[1] = IRLet{local=dst, init=IRExpr{result_ty, IRZero{}}} // OPUS-5.5
+        steps[2] = IRIf{cond=matches, then_body=hit} // OPUS-5.5
+        return IRExpr{result_ty, IRSeq{steps, new_expr_from(result)}} // OPUS-5.5
+    } // OPUS-5.5
+
+    // OPUS-5.5: .Assert
+    span := get_span(id) // OPUS-5.5
+    line, col := span_line_col(span) // OPUS-5.5
+    message := fmt.aprintf("%s:%d:%d: panic: %s holds another variant, not .%s", // OPUS-5.5
+        span.file_name, line, col, tts(gt), e.field) // OPUS-5.5
+    wrong := IRExpr{l.t_bool, IRBinary{.Ne, new_expr_from(tag), new_expr_from(expected)}} // OPUS-5.5
+    fail := make([]IRStmt, 1) // OPUS-5.5
+    fail[0] = IRPanic{message} // OPUS-5.5
+    steps := make([]IRStmt, 2) // OPUS-5.5
     steps[0] = IRLet{local=src, init=base}
-    steps[1] = IRLet{local=dst, init=IRExpr{result_ty, IRZero{}}}
-    steps[2] = IRIf{cond=matches, then_body=hit}
-    return IRExpr{result_ty, IRSeq{steps, new_expr_from(result)}}
+    steps[1] = IRIf{cond=wrong, then_body=fail}
+    append(&l.unchecked_variant_reads, span)
+    return IRExpr{value_ty, IRSeq{steps, new_expr_from(payload)}}
+}
+
+// OPUS-5.5: one-based line and byte column of a span's start, for runtime messages.
+span_line_col :: proc(span: Span) -> (line, col: int) {
+    src := get_ctx().files[span.file_name]
+    at := clamp(span.start, 0, len(src))
+    line, col = 1, 1
+    for i in 0..<at {
+        if src[i] == '\n' { line += 1; col = 1 } else { col += 1 }
+    }
+    return
 }

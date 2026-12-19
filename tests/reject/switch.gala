@@ -1,5 +1,5 @@
 // OPUS-5.5: new file. Misused `switch` and `.(type)`.
-union Event { reading: i64, message: string }
+union Event tagged { reading: i64, message: string } // OPUS-5.5: + tagged
 alias Raw = union { a: i64, b: f64 }
 
 //--- duplicate_case
@@ -27,11 +27,13 @@ fn main(): i32 { e := Event{reading = 1}; switch e.(type) { case 1: }; return 0 
 fn main(): i32 { e := Event{reading = 1}; switch v := e.(type) { case .nope: }; return 0 }
 
 //--- raw_union
-// error: `.(type)` needs a named union
+// OPUS-5.5: message was "needs a named union"
+// error: `.(type)` needs a tagged union
 fn main(): i32 { r := Raw{a = 1}; switch r.(type) { case .a: }; return 0 }
 
 //--- integer_subject
-// error: `.(type)` needs a named union
+// OPUS-5.5: message was "needs a named union"
+// error: `.(type)` needs a tagged union
 fn main(): i32 { n := 1; switch n.(type) { case .a: }; return 0 }
 
 //--- binding_without_type

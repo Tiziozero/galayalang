@@ -42,7 +42,7 @@ fn main() {}
 // ASTRSA<GPT-6>: Reject selectors outside the declared variants.
 // CLAUDE OPUS 5.5: moved from dev_tests/regressions/reject/bad_variant.gala.
 // error: Unknown variant
-union Choice { number: i64, text: string }
+union Choice tagged { number: i64, text: string } // OPUS-5.5: + tagged
 fn main(): i32 {
     v := Choice{number = 5}
     if v == .missing { return 1 }

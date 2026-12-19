@@ -1,0 +1,51 @@
+// OPUS-5.5: new test. Values only move between types with the same type id
+// (or equal function signatures); everything else is a different type.
+struct Point { x: i64 }
+struct Point2 { x: i64 }
+enum Mode { a, b }
+struct Box::<$T> { v: T }
+alias AnonS = struct { x: i64 }
+alias AnonE = enum { a, b }
+alias F1 = fn(a: i64): i64
+alias F3 = fn(a: i64): i32
+fn plus(a: i64): i64 { return a + 1 }
+
+//--- named_structs_with_the_same_fields
+// error: don't match
+fn main(): i32 { a := Point{x = 1}; b: Point2 = a; return 0 }
+
+//--- named_struct_into_anonymous_struct
+// error: don't match
+fn main(): i32 { a := Point{x = 1}; b: AnonS = a; return 0 }
+
+//--- anonymous_struct_field_order
+// error: don't match
+fn main(): i32 { a: struct { x: i64, y: i64 } = {x = 1, y = 2}; b: struct { y: i64, x: i64 } = a; return 0 }
+
+//--- named_enum_into_anonymous_enum
+// error: don't match
+fn main(): i32 { a := Mode.a; b: AnonE = a; return 0 }
+
+//--- generic_instances_with_different_arguments
+// error: don't match
+fn main(): i32 { a := Box::<i32>{v = 1}; b: Box::<i64> = a; return 0 }
+
+//--- array_lengths
+// error: don't match
+fn main(): i32 { a := [2]i64{1, 2}; b: [3]i64 = a; return 0 }
+
+//--- pointer_targets
+// error: don't match
+fn main(): i32 { n: i32 = 1; p: ^i64 = &n; return 0 }
+
+//--- function_result_types
+// error: don't match
+fn main(): i32 { f: F3 = plus; return 0 }
+
+//--- function_values_of_different_types
+// error: are different types
+fn main(): i32 { f: F3 = fn(a: i64): i32 => 1; same := f == plus; return 0 }
+
+//--- comparing_different_structs
+// error: are different types
+fn main(): i32 { a := Point{x = 1}; b := Point2{x = 1}; same := &a == &b; return 0 }

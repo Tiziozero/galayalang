@@ -1,13 +1,15 @@
 // CLAUDE OPUS 5.5: new test.
-// Structs, enums, tagged unions and raw (anonymous) unions.
+// Structs, enums, tagged unions and C unions.
+// OPUS-5.5: updated for `union Name tagged` and `value, ok := u.name`.
 import "tests/support/check.gala"
 
 struct Reading { channel: i32, value: i64 }
 struct Sensor { name: string, last: Reading, offset: struct { x: i64, y: i64 } }
 enum Mode: u8 { idle, sampling = 4, done }
 enum Colour { red, green, blue }
-union Event { reading: Reading, message: string }
+union Event tagged { reading: Reading, message: string } // OPUS-5.5: + tagged
 alias RawWord = union { whole: u32, bits: f32 }
+union RawBits { whole: u32, bits: f32 } // OPUS-5.5: a named C union
 
 fn mode_after(m: Mode): Mode {
     if m == Mode.idle { return Mode.sampling }
@@ -15,7 +17,8 @@ fn mode_after(m: Mode): Mode {
 }
 
 fn message_length(e: Event): i64 {
-    if e == .message { return len(e.message.value) }
+    text, ok := e.message // OPUS-5.5: was len(e.message.value)
+    if ok { return len(text) }
     return -1
 }
 
@@ -38,18 +41,22 @@ fn main(): i32 {
     check(mode_after(Mode.idle) == Mode.sampling, "enum parameter and result")
     check_int(size_of(Mode), 1, "enum backing type")
 
-    // A named union is tagged. Reading a variant gives {ok, value}.
+    // OPUS-5.5: `union Name tagged` remembers its variant. `value, ok := u.name`
+    // gives the value and whether that variant is the live one.
     event := Event{reading = reading}
-    hit := event.reading
-    check(hit.ok && hit.value.channel == 2, "active variant reads ok")
-    check(!event.message.ok, "inactive variant is not ok")
+    hit, hit_ok := event.reading // OPUS-5.5
+    check(hit_ok && hit.channel == 2, "active variant reads ok") // OPUS-5.5
+    missed, missed_ok := event.message // OPUS-5.5
+    check(!missed_ok && len(missed) == 0, "inactive variant is not ok and reads zero") // OPUS-5.5
     check(event == .reading && event != .message, "variant tests")
     event = Event{message = "finished"}
     check_int(message_length(event), 8, "union passed by value")
     check(.message == event, "variant test either way round")
 
-    // An anonymous union overlays its fields with no tag.
+    // OPUS-5.5: A C union overlays its fields with no tag.
     raw := RawWord{bits = 1.0}
     check_int(cast(i64)raw.whole, 1065353216, "raw union overlays storage")
+    named := RawBits{bits = 1.0} // OPUS-5.5
+    check_int(cast(i64)named.whole, 1065353216, "named C union overlays storage")
     return finish()
 }

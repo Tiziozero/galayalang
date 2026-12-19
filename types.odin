@@ -454,6 +454,8 @@ type_equal :: proc(l, r: Type) -> bool {
                types_equal(l.fixed_size_array.type, r.fixed_size_array.type)
 
     case .Union:
+        // OPUS-5.5: named unions are nominal (TypeId already compared by types_equal)
+        if l.name != "" || r.name != "" do return false
         if len(l.union_fields) != len(r.union_fields) do return false
         for i in 0..<len(l.union_fields) {
             a, b := l.union_fields[i], r.union_fields[i]
@@ -473,13 +475,45 @@ type_equal :: proc(l, r: Type) -> bool {
     return false
 }
 
+// OPUS-5.5: the id `type_id(...)` reports for a type, at run time and at
+// compile time. Every type is its own identity, except function types: each
+// function declaration gets its own TypeId (it carries its own default
+// arguments), but equal signatures are equal types (types_equal), so they
+// must share one type id. The earliest function type with the signature is
+// used, which is the same answer whichever of the equal types is asked about.
+type_identity :: proc(t: TypeId) -> TypeId {
+    if get_type(t).kind != .Function do return t
+    for _, i in get_ctx().types {
+        candidate := TypeId(i)
+        if candidate == t do break
+        if get_type(candidate).kind == .Function && types_equal(candidate, t) do return candidate
+    }
+    return t
+}
+
+// OPUS-5.5: element-wise types_equal, for type argument lists.
+type_lists_equal :: proc(a, b: []TypeId) -> bool {
+    if len(a) != len(b) do return false
+    for t, i in a {
+        if !types_equal(t, b[i]) do return false
+    }
+    return true
+}
+
+// OPUS-5.5: types are equal only when their TypeIds are, except function
+// types, which are compared by signature (each declaration gets its own id;
+// type_identity gives them one shared type id).
+// Structural types (pointers, slices, arrays, anonymous structs/unions/enums,
+// `union tagged`) are interned by intern_type, so equal structure already
+// means an equal id. Named types (struct, enum, `union Name`, `union Name
+// tagged`) get a fresh id each. Was: a structural comparison for every kind.
 types_equal :: proc(a, b: TypeId) -> bool {
     if a == b do return true
 
     ta := get_type(a)
     tb := get_type(b)
 
-    if ta.kind != tb.kind do return false
+    if ta.kind != .Function || tb.kind != .Function do return false // OPUS-5.5
 
     return type_equal(ta^, tb^)
 }
@@ -835,6 +869,9 @@ is_concrete_type :: proc(id: TypeId) -> bool {
         return !is_generic(id)
 
     case .Union:
+        // OPUS-5.5: a named union may point at itself (`next: ^Raw`); walking its
+        // fields would never end, so ask is_generic (which tracks visits), as for structs
+        if ty.name != "" do return !is_generic(id)
         for f in ty.union_fields {
             if !is_concrete_type(f.type) do return false
         }
@@ -1013,9 +1050,13 @@ intern_type :: proc(t: Type) -> TypeId {
 
 // '$' cannot occur inside a Gala identifier. Only the parser creates this field.
 TAGGED_STORAGE :: "$payload"
+TAGGED_DISCRIMINANT :: "$discriminant" // OPUS-5.5: was spelled out in the parser
 
+// OPUS-5.5: named (`union Name tagged`) or anonymous (`union tagged { ... }`);
+// was named only. `$` can't start a field name in source, so no user struct
+// has this shape.
 is_tagged_union :: proc(t: ^Type) -> bool {
-    return t.kind == .Struct && !t.structure.is_anonymous &&
+    return t.kind == .Struct && // OPUS-5.5
            len(t.structure.fields) == 2 && t.structure.fields[1].name == TAGGED_STORAGE
 }
 

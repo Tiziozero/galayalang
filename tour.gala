@@ -7,6 +7,63 @@
     Start at main for the itinerary. Each chapter prints a result and checks
     it. If an example disagrees with its comment, main returns its chapter
     number. The examples use println for output and i64 for ordinary counts.
+
+    OPUS-5.5: added "Using the compiler" below.
+
+    Using the compiler
+    ------------------
+
+    Build galac itself from the repository root (needs the Odin compiler):
+
+        odin build . -out:galac          (galac.exe on Windows)
+
+    galac turns one .gala file, plus everything it imports, into C and then
+    calls clang or gcc to make the program. Imports are found relative to the
+    importing file, so keep core/ beside your program.
+
+        galac tour.gala                  compile and link ./tour (tour.exe)
+        galac tour.gala -o:bin/tour      choose the output path
+        galac tour.gala -release         optimised build (-O2, no debug info)
+        galac tour.gala -O0              pick the optimisation level yourself
+        galac main.gala -l:raylib        link a library: a bare name becomes
+                                         -lraylib, a path or file name such as
+                                         -l:libraylib.so.620 is passed as is
+        galac main.gala -L:lib           add a library search folder
+        galac tour.gala -target:windows  build for another platform
+                                         (linux, windows, or a 64-bit clang
+                                         target triple such as x86_64-pc-windows-gnu)
+
+    Other outputs (pick at most one):
+
+        -emit-c      stop after writing the C file
+        -c           object file, no linking
+        -S           assembly
+        -emit-llvm   LLVM bitcode, or with -S the readable LLVM IR
+                     (LLVM = the compiler toolkit clang is built on;
+                     IR = its intermediate representation)
+        -shared      shared library (.so / .dylib / .dll)
+        -static      static library (.a / .lib)
+
+    Useful extras:
+
+        -keep-c          keep the generated C file next to the build
+        -v               print the clang/gcc commands that are run
+        -cc:gcc          force a particular C compiler
+        -Xcc:<arg>       pass an argument to the C compiler (repeatable)
+        -Xlinker:<arg>   pass an argument to the linker (repeatable)
+        -help            list every flag
+        galac clean      empty .gala_build in the current folder
+
+    Intermediate files (C, objects, assembly) go to .gala_build unless -o is
+    given. Errors print the file, line and column with the line underlined.
+
+    Shortcuts in the repository:
+
+        make                     rebuild galac if needed, build main.gala, run it
+        make FILE=tour.gala      the same for another file
+        make debug               build with -debug (compiler debug output)
+        python tests/run.py      run the test suite (see tests/README.md)
+        python tests/run.py union   only tests whose path contains "union"
 */
 
 import { println } from "./core/fmt.gala"
@@ -72,7 +129,8 @@ fn iteration(): bool {
     sum := 0
     for i in bound {             // i takes 0, 1, 2, 3. The bound is read once.
         bound = 0
-        if i == 1 { continue }
+        // OPUS-5.5: an if body without braces may be one return, break or continue.
+        if i == 1 continue
         sum += i
     }
 
@@ -91,8 +149,13 @@ fn iteration(): bool {
         digits += 1
         rest /= 10
     }
-    println("3. Counter sum {}; first large value at {}; {} digits.", sum, found, digits)
-    return sum == 5 && found == 2 && digits == 3
+    // OPUS-5.5: `cond ? a : b` picks a value; only the chosen side is run.
+    // It binds looser than every operator and chains to the right:
+    // `a ? 1 : b ? 2 : 3`. Literal branches take their type from context.
+    parity := sum % 2 == 0 ? "even" : "odd"
+    size := digits > 5 ? 3 : digits > 2 ? 2 : 1
+    println("3. Counter sum {} ({}); first large value at {}; {} digits.", sum, parity, found, digits)
+    return sum == 5 && found == 2 && digits == 3 && size == 2 && parity[0] == 111
 }
 
 // 4. Calls, function values and multiple results
@@ -127,29 +190,67 @@ fn functions(): bool {
            last_digit == 3 && total(2, 3, 4) == 9
 }
 
-// 5. Structs, enums and the two forms of union
+// 5. Structs, enums and the two kinds of union
+// OPUS-5.5: rewritten for `union Name tagged` and `value, ok := u.name`.
 
 struct Reading { channel: i32, value: i64 }
 enum Mode: u8 { idle, sampling = 4, done }
-union Event { reading: Reading, message: string }
-alias RawWord = union { whole: u32, bits: f32 }
+union Event tagged { reading: Reading, message: string }
+union RawWord { whole: u32, bits: f32 }   // its own type, like a named struct (OPUS-5.5)
+
+// OPUS-5.5: four kinds of union, four different types:
+//   union Name { ... }                    named C union
+//   union Name tagged { ... }             named tagged union
+//   alias Name = union { ... }            anonymous C union
+//   alias Name = union tagged { ... }     anonymous tagged union
+// Types are equal only when their type IDs are (function types aside, which
+// compare by signature). Every named declaration gets a new ID, so two named
+// unions with the same fields are still different types. An anonymous type
+// with the same fields, in the same order, as another is the same ID.
+alias Sample = union tagged { whole: i64, part: f64 }
 
 fn records(): bool {
     reading := Reading{channel = 2, value = 42}
     mode: Mode = .sampling      // The declared type supplies the enum name.
     event := Event{reading = reading}
 
-    // A named union carries a tag. A projection gives {ok, value}.
-    hit := event.reading
-    if !hit.ok { return false }
-    println("5. Channel {} recorded {}.", hit.value.channel, hit.value.value)
-    if event != .reading || event.message.ok { return false }
+    // OPUS-5.5: `tagged` makes a union remember which variant it holds.
+    // OPUS-5.5: `value, ok := u.name` gives the value and true when `name` is the live
+    // OPUS-5.5: variant, and a zero value and false when it isn't.
+    hit, ok := event.reading // OPUS-5.5
+    if !ok { return false } // OPUS-5.5
+    println("5. Channel {} recorded {}.", hit.channel, hit.value) // OPUS-5.5
+
+    // OPUS-5.5: `u == .name` tests the variant without reading it.
+    _, is_message := event.message // OPUS-5.5
+    if event != .reading || is_message { return false } // OPUS-5.5
     event = Event{message = "finished"}
 
-    // An anonymous union overlays its fields. The caller tracks which one
-    // was written. Here the read uses the same field as the write.
+    // A switch on `u.(type)` gives each single-variant case its payload.
+    // A case listing several variants, or `case:`, gets the whole union.
+    length := 0
+    switch v := event.(type) {
+    case .message: length = len(v)
+    case .reading: length = -1
+    }
+
+    // `text := event.message` on its own (no `ok`) is planned to panic at
+    // runtime on the wrong variant. For now the compiler rejects it; use the
+    // two-value form or a switch.
+
+    // Without `tagged` it is a C union: the fields overlay the same memory
+    // and nothing records which was written. Here the read uses the same
+    // field as the write. A named C union is a type of its own (OPUS-5.5);
+    // `alias R = union { ... }` instead names an anonymous one, which equals
+    // any other anonymous union with the same fields.
     raw := RawWord{whole = 255}
-    return mode == Mode.sampling && event == .message && raw.whole == 255
+
+    // OPUS-5.5: an anonymous tagged union reads the same way as a named one.
+    sample := Sample{part = 0.5}
+    part, is_part := sample.part
+
+    return mode == Mode.sampling && event == .message && length == 8 && raw.whole == 255 &&
+           is_part && part == 0.5 && type_id(Sample) != type_id(Event)
 }
 
 // 6. Generic functions and types
@@ -192,8 +293,28 @@ fn inspection(): bool {
     // cast converts a value; transmute reinterprets equal-sized storage.
     bits := transmute(u32)(cast(f32)1)
     println("7. {} occupies {} bytes.", info^.name, size_of(Count))
+
+    // OPUS-5.5: a tagged union reports kind TaggedUnion. Its fields are the
+    // variants (each offset is where the payload starts), elem is the tag's
+    // enum type, and the tag at offset 0 holds the live variant's index.
+    // println prints one as `Event { message = "finished" }`.
+    shape := type_info(type_id(Event))
+    tagged_ok := shape^.kind == .TaggedUnion && len(shape^.fields) == 2 &&
+                 shape^.fields[1].typeid == type_id(string)
+
+    // OPUS-5.5: type identity. Two types are the same type exactly when their
+    // type IDs are. An alias shares its target's ID; anonymous types with the
+    // same shape (fields, names, order) share one ID; every named declaration
+    // gets its own. Function types are the one exception: equal signatures are
+    // the same type and report one ID, whatever the parameters are called.
+    // type_id also takes a type written inline, like struct { x: i64 }.
+    same_fn := type_id(fn(a: i64): i64) == type_id(fn(b: i64): i64)
+    same_shape := type_id(struct { x: i64 }) == type_id(struct { x: i64 })
+    named_differ := type_id(Reading) != type_id(struct { channel: i32, value: i64 })
+
     return type_id(Count) == type_id(i64) && describes_count(n) &&
-           !describes_count("42") && bits == 0x3f800000
+           !describes_count("42") && bits == 0x3f800000 && tagged_ok &&
+           same_fn && same_shape && named_differ // OPUS-5.5 // OPUS-5.5
 }
 
 // 8. Modules, target selection and C interop

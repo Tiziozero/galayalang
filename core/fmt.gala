@@ -277,6 +277,23 @@ fn fmt_union_at(b: ^Builder, data: rawptr, info: ^TypeInfo) {
     builder_push_string(b, " }")
 }
 
+// OPUS-5.5: a tagged union prints like its literal: `Name { variant = value }`.
+// The tag (type `elem`, at offset 0) is the index of the live variant.
+fn fmt_tagged_union_at(b: ^Builder, data: rawptr, info: ^TypeInfo) {
+    tag := read_int_at(data, type_info(info^.elem)^.size, false)
+    builder_push_string(b, info^.name)
+    if tag < 0 || tag >= len(info^.fields) {
+        builder_push_string(b, " { ? }")
+        return
+    }
+    live := info^.fields[tag]
+    builder_push_string(b, " { ")
+    builder_push_string(b, live.name)
+    builder_push_string(b, " = ")
+    fmt_value(b, ptr_add(data, cast(u64)live.offset), live.typeid, true)
+    builder_push_string(b, " }")
+}
+
 fn fmt_struct_at(b: ^Builder, data: rawptr, info: ^TypeInfo) {
     builder_push_string(b, info^.name)
     if len(info^.fields) == 0 {
@@ -358,6 +375,8 @@ fn fmt_value(b: ^Builder, data: rawptr, id: i64, nested: bool) {
         fmt_enum_at(b, data, info)
     } else if k == .Union { // OPUS-5.5: TypeKind member, was KIND_*
         fmt_union_at(b, data, info)
+    } else if k == .TaggedUnion { // OPUS-5.5
+        fmt_tagged_union_at(b, data, info)
     } else if k == .Function { // OPUS-5.5: TypeKind member, was KIND_*
         fn_p := cast(^u64)data
         builder_push_string(b, info^.name)

@@ -1,16 +1,20 @@
 // CLAUDE OPUS 5.5: moved from dev_tests/regressions/pass/unions.gala; semicolons removed.
 // ASTRSA<GPT-6>: Exercise both raw and tagged unions with direct variant comparisons.
+// OPUS-5.5: updated for `union Name tagged` and `value, ok := u.name`.
 alias Bits = union { integer: i64, decimal: f64 }
-union Value { number: i64, text: string }
+union Value tagged { number: i64, text: string } // OPUS-5.5
 
 fn main(): i32 {
     raw := Bits{integer=42}
     item := Value{number=raw.integer}
     if item != .number { return 1 }
-    if !item.number.ok || item.number.value != 42 { return 2 }
-    if item.text.ok { return 3 }
+    number, has_number := item.number // OPUS-5.5
+    if !has_number || number != 42 { return 2 } // OPUS-5.5
+    _, has_text := item.text // OPUS-5.5
+    if has_text { return 3 } // OPUS-5.5
     item = Value{text="Gala"}
     if item == .number { return 4 }
-    if len(item.text.value) != 4 { return 5 }
+    text, _ := item.text // OPUS-5.5
+    if len(text) != 4 { return 5 } // OPUS-5.5
     return 0
 }

@@ -31,6 +31,12 @@ Expr :: union {
     BoolLitTrue,
     BoolLitFalse,
     FnLit,
+    Ternary, // OPUS-5.5: `cond ? a : b`
+}
+
+// OPUS-5.5: `cond ? then_expr : else_expr`. Only the chosen branch is evaluated.
+Ternary :: struct {
+    cond, then_expr, else_expr: ExprId,
 }
 
 BinopKind :: enum {
@@ -106,6 +112,14 @@ FieldAccess :: struct {
     target: ExprId,
     field:  string,
     unpack_count: int, // nonzero only on compiler-generated result accesses
+    variant_read: VariantRead, // OPUS-5.5: only matters when target is a tagged union
+}
+
+// OPUS-5.5: how `u.name` reads a variant of a tagged union.
+VariantRead :: enum {
+    Assert,  // `a := u.name`: the value; panics at runtime if `name` isn't live
+    With_Ok, // `a, ok := u.name`: (value, ok); value is zero when `name` isn't live
+    Known,   // compiler-made, the tag was already tested (`switch v := u.(type)`)
 }
 // `.RED`: an enum member whose enum type comes from the context
 // (`c: Color = .RED`, `c == .RED`, `f(.RED)`). The type checker resolves it
@@ -216,6 +230,7 @@ StructSpecifier :: struct {
 UnionSpecifier :: struct {
     fields: []StructField,
     span:   Span,
+    tagged: bool, // OPUS-5.5: `union tagged { ... }`, an anonymous tagged union
 }
 // `enum { A, B = 5, C }` or `enum: u8 { A, B }`
 EnumSpecifier :: struct {
@@ -275,7 +290,7 @@ VarDec :: struct {
     // For parallel assignment temporaries, the captured destination pointer
     // provides the expected type before any stores take place.
     destination: Maybe(ExprId),
-    // OPUS-5.5: the subject temporary of `switch u.(type)`; it must be a named union.
+    // OPUS-5.5: the subject temporary of `switch u.(type)`; it must be a tagged union (named or anonymous).
     variant_switch: bool,
 }
 Assignment :: struct {
@@ -348,6 +363,7 @@ StructDec :: struct {
     name:     string,
     generics: []GenericParam, // explicit `struct Name($T, $G)`; nil when absent
     fields:   []StructField,
+    is_union: bool, // OPUS-5.5: `union Name { ... }`, a named (nominal) C union
 }
 // `enum Name { A, B }` / `enum Name: u8 { A, B = 5 }`
 EnumDec :: struct {

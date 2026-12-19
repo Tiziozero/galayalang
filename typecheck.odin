@@ -182,6 +182,17 @@ propagate_type :: proc(t: TypeId, id: ExprId) {
     case UnNegative: {
         propagate_type(t, i.expr)
     }
+    case Ternary: { // OPUS-5.5: an untyped `c ? 1 : 2` hands its final type to both branches
+        if !is_untyped(expr_ty(id)) do return
+        for side in ([2]ExprId{i.then_expr, i.else_expr}) {
+            st := expr_ty(side)
+            if get_type(st).kind == .UntypedSelector && !can_coerce_to(t, st) {
+                highlight_lines(get_span(side))
+                gala_panic(selector_mismatch(t, st))
+            }
+            propagate_type(t, side)
+        }
+    }
     case Binop: {
         own := expr_ty(id)
         if is_bool(own) do return
@@ -230,7 +241,7 @@ binop_res_ty :: proc(kind: BinopKind, r: TypeId) -> (TypeId, TypeId, bool, strin
 binop :: proc(kind: BinopKind, e1, e2: ExprId, loc:=#caller_location) -> (TypeId, bool, string) {
     t1 := expr_ty(e1)
     t2 := expr_ty(e2)
-    if t1 == t2 {
+    if types_equal(t1, t2) { // OPUS-5.5: was `t1 == t2`; equal function types have different ids
         if can_binop(t1, kind) {
             t, to, ok, msg := binop_res_ty(kind, t1)
             propagate_type(to, e1)
@@ -271,6 +282,12 @@ binop :: proc(kind: BinopKind, e1, e2: ExprId, loc:=#caller_location) -> (TypeId
         return t, ok, msg
     }
 
+    // OPUS-5.5: two typed operands of different types where at least one isn't
+    // a number (structs, pointers, functions, ...): say that, rather than
+    // "not numeric", which was misleading for e.g. two different function types.
+    if !is_untyped(t1) && !is_untyped(t2) && !(is_numeric(t1) && is_numeric(t2)) {
+        return 0, false, fmt.aprintf("{} and {} are different types.", tts(t1), tts(t2))
+    }
     if !is_numeric(t1) {
         highlight_lines(get_span(e1))
         gala_panicf("Expression is not numeric (got {})", tts(t1));
@@ -328,7 +345,8 @@ binop :: proc(kind: BinopKind, e1, e2: ExprId, loc:=#caller_location) -> (TypeId
 bindings_equal :: proc(a, b: map[TypeId]TypeId) -> bool {
     if len(a) != len(b) do return false
     for k, v in a {
-        if bv, ok := b[k]; !ok || bv != v do return false
+        // OPUS-5.5: types_equal, not `!=`: equal function types have different ids
+        if bv, ok := b[k]; !ok || !types_equal(bv, v) do return false
     }
     return true
 }
@@ -400,6 +418,7 @@ ty_has_generic :: proc(id: TypeId) -> (TypeId, bool) {
     case .String: return 0, false
     case .Struct: return id, is_generic(id)
     case .Union:
+        if t.name != "" do return 0, false // OPUS-5.5: named unions can't be generic, and may point at themselves
         for f in t.union_fields {
             if tid, ok := ty_has_generic(f.type); ok do return tid, true
         }
@@ -1199,8 +1218,11 @@ instantiate_struct :: proc(template: TypeId, args: []TypeId, span: Span) -> Type
     }
 
     // args are interned/nominal TypeIds, so id equality is enough
+    // OPUS-5.5: except function types (equal signatures, different ids), so
+    // compare with types_equal: Box::<F1> and Box::<F2> are one instance
+    // when F1 and F2 are equal function types. Was slice.equal.
     for ins in tmpl.instances {
-        if slice.equal(ins.args, args) do return ins.ty_id
+        if type_lists_equal(ins.args, args) do return ins.ty_id // OPUS-5.5
     }
 
     bindings: map[TypeId]TypeId
@@ -1267,6 +1289,11 @@ tc_expr :: proc(id: ExprId) {
             value := i.left if side == 0 else i.right
             sel := i.right if side == 0 else i.left
             union_ty := get_type(expr_ty(value))
+            // OPUS-5.5: a C union has no tag to compare
+            if union_ty.kind == .Union && get_type(expr_ty(sel)).kind == .UntypedSelector {
+                highlight_lines(span)
+                gala_panicf("`== .{}` needs a tagged union (`union Name tagged {{ ... }}`); a C union doesn't know which field it holds.", get_type(expr_ty(sel)).name)
+            }
             if !is_tagged_union(union_ty) || get_type(expr_ty(sel)).kind != .UntypedSelector do continue
             if i.kind != .Equal && i.kind != .NotEqual {
                 highlight_lines(span)
@@ -1438,11 +1465,23 @@ tc_expr :: proc(id: ExprId) {
                 highlight_lines(span)
                 gala_panicf("Tagged union {} has no variant {}.", tts(tid), i.field)
             }
+            // OPUS-5.5: was always an {ok, value} struct. Now:
+            //   a := u.name       -> the variant's type (runtime check in lowering)
+            //   a, ok := u.name   -> a two-result record (value, ok), unpacked like a call
+            if i.variant_read != .With_Ok {
+                ctx.tc_types[id] = variants[index].type
+                return
+            }
             result := make([]Field, 2)
-            result[0] = Field{"ok", bool_ty()}
-            result[1] = Field{"value", variants[index].type}
+            result[0] = Field{result_slot(2, 0), variants[index].type} // OPUS-5.5
+            result[1] = Field{result_slot(2, 1), bool_ty()} // OPUS-5.5
             ctx.tc_types[id] = intern_type({kind=.Struct, structure={is_anonymous=true, fields=result}})
             return
+        }
+        // OPUS-5.5: `a, ok := s.field` on anything but a tagged union
+        if i.variant_read == .With_Ok {
+            highlight_lines(span)
+            gala_panicf("`a, ok := x.{}` needs x to be a tagged union (`union Name tagged {{ ... }}`), got {}.", i.field, tts(tid))
         }
         fields, ok := struct_fields(tid)
         if !ok {
@@ -1628,6 +1667,16 @@ tc_expr :: proc(id: ExprId) {
         }
         get_ctx().tc_types[id] = ty_from_name("bool")
     }
+    case Ternary: { // OPUS-5.5
+        tc_expr(i.cond)
+        if !is_bool(expr_ty(i.cond)) {
+            highlight_lines(get_span(i.cond))
+            gala_panicf("The condition of `? :` must be a bool, got %s.", tts(expr_ty(i.cond)))
+        }
+        tc_expr(i.then_expr)
+        tc_expr(i.else_expr)
+        get_ctx().tc_types[id] = ternary_type(id, i)
+    }
     case FnLit: {
         tyid, has := ctx.expr_types[id]; assert(has)
         ret_ty := get_type(tyid).fn.ret_ty
@@ -1701,6 +1750,51 @@ tc_index_expr :: proc(idx: ExprId) {
 // copied from old galayalang
 // Errors on values there is no type to take from (zero initialiser, void).
 // `action` completes "Can't <action> a zero initialiser".
+// OPUS-5.5: the type of `c ? a : b`, from its two (already checked) branches.
+//   same type                    -> that type (untyped stays untyped for now)
+//   one typed, one untyped       -> the typed one; the literal takes it
+//   untyped int and untyped float -> untyped float
+//   `.x` and `.y`                -> stays a selector; the enum comes from
+//                                   context (`m: Mode = c ? .idle : .done`)
+// Anything else is an error: there is no implicit conversion between branches.
+ternary_type :: proc(id: ExprId, t: Ternary) -> TypeId {
+    a := t.then_expr
+    b := t.else_expr
+    ta := expr_ty(a)
+    tb := expr_ty(b)
+    for side in ([2]ExprId{a, b}) {
+        if is_void(expr_ty(side)) {
+            highlight_lines(get_span(side))
+            gala_panic("A branch of `? :` must produce a value.")
+        }
+    }
+    if types_equal(ta, tb) do return ta
+
+    ua := is_untyped(ta)
+    ub := is_untyped(tb)
+    if ua != ub {
+        typed   := tb if ua else ta
+        literal := a if ua else b
+        r, ok, msg := assignable(typed, expr_ty(literal))
+        if !ok {
+            highlight_lines(get_span(id))
+            gala_panicf("The branches of `? :` don't match: %s", msg)
+        }
+        propagate_type(r, literal)
+        return r
+    }
+    if ua && ub {
+        if is_numeric_untyped(ta) && is_numeric_untyped(tb) {
+            return intern_type({kind=.UntypedFloat}) // one int, one float literal
+        }
+        if get_type(ta).kind == .UntypedSelector && get_type(tb).kind == .UntypedSelector {
+            return ta // both checked against the real enum in propagate_type
+        }
+    }
+    highlight_lines(get_span(id))
+    gala_panicf("The branches of `? :` have different types: %s and %s.", tts(ta), tts(tb))
+}
+
 require_typed_value :: proc(id: ExprId, action: string) {
     #partial switch get_type(expr_ty(id)).kind {
 
@@ -1828,10 +1922,10 @@ tc_stmt :: proc(id: StmtId) {
         o := get(stmt_obj(id))
         tc_expr(i.value)
         t := expr_ty(i.value)
-        // OPUS-5.5: say plainly when `.(type)` is used on something that isn't a named union.
+        // OPUS-5.5: say plainly when `.(type)` is used on something that isn't a tagged union (named or anonymous).
         if i.variant_switch && !is_tagged_union(get_type(t)) {
             highlight_lines(get_span(i.value))
-            gala_panicf("`.(type)` needs a named union (`union Name {{ ... }}`), got {}.", tts(t))
+            gala_panicf("`.(type)` needs a tagged union (`union Name tagged {{ ... }}`), got {}.", tts(t)) // OPUS-5.5: was `union Name {{ ... }}`
         }
         ok: bool
         msg: string
@@ -2249,6 +2343,10 @@ is_known_at_comptime :: proc(id: ExprId) -> bool {
         return is_known_at_comptime(k.expr)
     case UnNot:
         return is_known_at_comptime(k.expr)
+    case Ternary: // OPUS-5.5
+        return is_known_at_comptime(k.cond) &&
+               is_known_at_comptime(k.then_expr) &&
+               is_known_at_comptime(k.else_expr)
 
     case Cast:
         return is_known_at_comptime(k.target)

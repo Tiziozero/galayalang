@@ -116,6 +116,11 @@ ct_eval :: proc(env: CtEnv, id: ExprId) -> (CtValue, CtError) {
         if err.msg != "" do return nil, err
         return !b, {}
 
+    case Ternary: // OPUS-5.5: only the chosen branch is evaluated
+        c, err := ct_eval_bool(env, e.cond)
+        if err.msg != "" do return nil, err
+        return ct_eval(env, e.then_expr if c else e.else_expr)
+
     case Len:
         v, err := ct_eval(env, e.target)
         if err.msg != "" do return nil, err
@@ -130,7 +135,7 @@ ct_eval :: proc(env: CtEnv, id: ExprId) -> (CtValue, CtError) {
     case TypeIdOf:
         t, err := ct_query_type(env, id, e.t, e.expr, "@type_id")
         if err.msg != "" do return nil, err
-        return CtType(t), {}
+        return CtType(type_identity(t)), {} // OPUS-5.5: same id as the run-time type_id
     }
     return ct_fail(id, "This isn't a compile-time value. Literals, `::` constants, operators, Enum.member and @type_id / @size_of / @type_info work here.")
 }
@@ -267,7 +272,7 @@ ct_type_info_field :: proc(at: ExprId, t: TypeId, field: string) -> (CtValue, Ct
     ty := get_type(t)
     switch field {
     case "name":  return tts(t), {}
-    case "kind":  return CtEnum{ty_from_name("TypeKind"), i64(kind_const(ty.kind))}, {} // OPUS-5.5: TypeKind member
+    case "kind":  return CtEnum{ty_from_name("TypeKind"), i64(info_kind(t))}, {} // OPUS-5.5: TypeKind member; info_kind so tagged unions say TaggedUnion
     case "size":  return i64(ct_info_size(t)), {}
     case "count":
         if ty.kind == .FixedSizeArray do return i64(ty.fixed_size_array.size), {}

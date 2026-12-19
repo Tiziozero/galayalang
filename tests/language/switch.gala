@@ -1,10 +1,11 @@
 // OPUS-5.5: new test.
-// `switch` on values and `switch v := u.(type)` on named unions.
+// `switch` on values and `switch v := u.(type)` on tagged unions.
+// OPUS-5.5: updated for `union Name tagged` and `value, ok := u.name`.
 import "tests/support/check.gala"
 
 enum Mode: u8 { idle, sampling = 4, done }
 struct Reading { channel: i32, value: i64 }
-union Event { reading: Reading, message: string, count: i64, other: i64 }
+union Event tagged { reading: Reading, message: string, count: i64, other: i64 } // OPUS-5.5: + tagged
 
 fn size_name(n: i64): string {
     switch n {
@@ -28,8 +29,10 @@ fn event_value(e: Event): i64 {
     case .message: return len(v)
     case .count, .other:
         // several variants: v is the whole union
-        if v == .count { return v.count.value }
-        return -v.other.value
+        count, is_count := v.count // OPUS-5.5: was v.count.value / v.other.value
+        if is_count { return count }
+        other, _ := v.other
+        return -other
     }
     return -100
 }

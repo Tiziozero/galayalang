@@ -109,6 +109,18 @@ tts :: proc(t: TypeId) -> string {
             strings.write_string(&sb, ")")
             return strings.to_string(sb)
         }
+        // OPUS-5.5: an anonymous tagged union prints as written, not as its hidden struct
+        if is_tagged_union(ty) {
+            strings.write_string(&sb, "union tagged { ")
+            for v, i in get_type(ty.structure.fields[1].type).union_fields {
+                if i > 0 do strings.write_string(&sb, ", ")
+                strings.write_string(&sb, v.name)
+                strings.write_string(&sb, ": ")
+                strings.write_string(&sb, tts(v.type))
+            }
+            strings.write_string(&sb, " }")
+            return strings.to_string(sb)
+        }
         strings.write_string(&sb, "struct { ")
 
         for field, i in ty.structure.fields {

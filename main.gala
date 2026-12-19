@@ -1,12 +1,16 @@
 import "core/core.gala"
 import "core/fmt.gala"
 
+union abc tagged {
+	a: int,
+	b: float,
+	c: byte,
+}
 fn mltp(a, b: $T): T, T { return a, b }
 fn main() {
-	println(@size_of(int))
-	println(@type_info(int))
-	println(@type_info(@type_id(int)))
-	a, b := mltp(1, 2)
-	println(a, b, @type_info(a).name, @type_info(b).name)
-	assert(b == 2)
+	a := abc { a = 1 }
+	v, ok := a.a
+	assert(ok)
+	v2, ok2 := a.b
+	println(a, v, ok, v2, ok2)
 }

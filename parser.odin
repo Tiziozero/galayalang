@@ -311,7 +311,27 @@ parse_expr :: proc(p: ^Parser) -> ExprId {
         s := consume_token(p)
         return add_expr(String{s=s.text}, s.span)
     }
-    return parse_binop(p, 0)
+    return parse_ternary_tail(p, parse_binop(p, 0)) // OPUS-5.5: was `return parse_binop(p, 0)`
+}
+
+// OPUS-5.5: `cond ? a : b`. Binds looser than every binary operator, so
+// `x > 0 && y > 0 ? 1 : 2` tests the whole `&&`. Nests to the right:
+// `a ? 1 : b ? 2 : 3` is `a ? 1 : (b ? 2 : 3)`. Each branch is a full
+// expression, so it can itself be a ternary, a string or a struct literal.
+parse_ternary_tail :: proc(p: ^Parser, cond: ExprId) -> ExprId {
+    if !is_symbol(current_token(p), "?") do return cond
+    consume_token(p) // "?"
+    then_expr := parse_expr(p)
+    if !is_symbol(current_token(p), ":") {
+        fail_at(p, current_token(p).span,
+            fmt.tprintf("Expected \":\" to finish `cond ? a : b`, found %s.", token_description(p)))
+    }
+    consume_token(p) // ":"
+    else_expr := parse_expr(p)
+    return add_expr(
+        Ternary{cond=cond, then_expr=then_expr, else_expr=else_expr},
+        span_between(span_of(cond), span_of(else_expr)),
+    )
 }
 
 // `Name{x=1, y=2}`, `Name{1, 2}` (not both in one literal), `Name::<T>{..}`, `{..}`
@@ -730,10 +750,13 @@ is_generic_lit_ahead :: proc(p: ^Parser) -> bool {
 }
 
 // Syntax that can only be a type, never an expression.
+// OPUS-5.5: + `struct` and `union`, so `type_id(struct { x: i64 })` and
+// `size_of(union tagged { ... })` work like `type_id(enum { a })` already did.
 starts_type_only :: proc(p: ^Parser) -> bool {
     t := current_token(p)
     return is_symbol(t, "^") || is_symbol(t, "[") || is_symbol(t, "$") ||
-           is_kw(t, .Fn) || is_kw(t, .Enum) || t.kind == .Any
+           is_kw(t, .Fn) || is_kw(t, .Enum) || t.kind == .Any ||
+           is_kw(t, .Struct) || is_kw(t, .Union) // OPUS-5.5
 }
 
 // `Box::<i32>`, `Pair::<[]i64, $T>`: `Name::<..>` that is not followed by a
@@ -920,8 +943,16 @@ parse_type :: proc(p: ^Parser) -> TypeSpecifier {
 
     case is_kw(tok, .Union):
         consume_token(p)
+        // OPUS-5.5: `union tagged { ... }` is an anonymous tagged union. In a type
+        // there is no name, so a word after `union` can only be `tagged`.
+        tagged := current_token(p).kind == .Ident && current_token(p).text == "tagged"
+        if tagged do consume_token(p)
+        if !is_symbol(current_token(p), "{") {
+            fail_at(p, current_token(p).span,
+                fmt.tprintf("Expected \"{{\" or \"tagged {{\" after `union`, found %s.", token_description(p)))
+        }
         fields, close := parse_struct_body(p)
-        return UnionSpecifier{fields=fields, span=span_between(tok.span, close.span)}
+        return UnionSpecifier{fields=fields, span=span_between(tok.span, close.span), tagged=tagged} // OPUS-5.5: + tagged
 
     case is_kw(tok, .Enum):
         consume_token(p)
@@ -1076,7 +1107,7 @@ is_type_suffix_at :: proc(p: ^Parser, n: int) -> bool {
 // `case:` is the default and may sit anywhere. The subject is evaluated once.
 // `break`/`continue` in a case refer to the enclosing loop.
 //
-// With `.(type)` the subject must be a named (tagged) union and every case
+// With `.(type)` the subject must be a tagged union (OPUS-5.5: named or anonymous; was "named (tagged)") and every case
 // names variants. With `v :=`, a case naming one variant binds v to that
 // variant's payload; a case naming several, and `case:`, bind v to the union.
 //
@@ -1133,8 +1164,9 @@ parse_switch :: proc(p: ^Parser, prefix: ^[dynamic]StmtId) -> StmtId {
             payload := add_expr(Symbol{tmp}, b.span)
             if len(values) == 1 {
                 variant := get_expr(values[0]).(ImplicitSelector).field
-                projected := add_expr(FieldAccess{target=payload, field=variant}, b.span)
-                payload = add_expr(FieldAccess{target=projected, field="value"}, b.span)
+                // OPUS-5.5: the case already tested the tag, so read the payload directly
+                // (was `$switchN.variant.value` through the old {ok, value} pair)
+                payload = add_expr(FieldAccess{target=payload, field=variant, variant_read=.Known}, b.span)
             }
             append(&stmts, add_stmt(VarDec{name=b.text, value=payload}, b.span))
         }
@@ -1226,10 +1258,14 @@ parse_var_dec :: proc(p: ^Parser) -> StmtId {
     return add_stmt(VarDec{name=name.text, type=ty, value=value}, span_between(name.span, end_stmt(p)))
 }
 
-parse_return :: proc(p: ^Parser) -> StmtId {
+// OPUS-5.5: `braceless` is set for `if c return` (no braces). There a bare
+// `return` also ends at a newline or an `else`, since no `}` follows it.
+parse_return :: proc(p: ^Parser, braceless := false) -> StmtId {
     kw := consume_token(p)
     // a bare `return` is followed by `;` or the end of the block
-    if is_symbol(current_token(p), ";") || is_symbol(current_token(p), "}") {
+    cur := current_token(p) // OPUS-5.5
+    bare_end := braceless && (cur.nl_before || is_kw(cur, .Else) || cur.kind == .EOF) // OPUS-5.5
+    if is_symbol(current_token(p), ";") || is_symbol(current_token(p), "}") || bare_end { // OPUS-5.5: `|| bare_end`
         return add_stmt(Return{expr=nil}, span_between(kw.span, end_stmt(p)))
     }
     e := parse_expr(p)
@@ -1247,23 +1283,50 @@ parse_if :: proc(p: ^Parser) -> StmtId {
     tok := consume_token(p) // "if"
     s := IfElse{}
     s.base_cond = parse_condition(p)
-    s.base_block = parse_block(p)
+    s.base_block = parse_branch_body(p) // OPUS-5.5: was parse_block
 
     alts := new_list(AltCon)
     for is_current_kw(p, .Else) && is_kw(next_token(p), .If) {
         consume_token(p) // else
         consume_token(p) // if
         cond := parse_condition(p)
-        append(&alts, AltCon{cond, parse_block(p)})
+        append(&alts, AltCon{cond, parse_branch_body(p)}) // OPUS-5.5: was parse_block
     }
     s.alt = alts[:]
 
     if is_current_kw(p, .Else) {
         consume_token(p)
-        s.else_block = parse_block(p)
+        s.else_block = parse_branch_body(p) // OPUS-5.5: was parse_block
         s.has_else_block = true
     }
     return add_stmt(s, tok.span)
+}
+
+// OPUS-5.5: the body of an if / else if / else. Either a `{ ... }` block, or a
+// single `return`, `break` or `continue` without braces:
+//
+//   if n < 0 return 0
+//   if i == skip continue
+//   if done break
+//   if a return 1 else if b return 2 else return 3
+//
+// Only these three are allowed braceless: after a condition, `-x`, `(x)` or
+// `[x]` would read as part of the condition, so other statements need braces.
+parse_branch_body :: proc(p: ^Parser) -> Block {
+    tok := current_token(p)
+    if !is_kw(tok, .Return) && !is_kw(tok, .Break) && !is_kw(tok, .Continue) {
+        return parse_block(p)
+    }
+    prev := p.ignore_struct_lit
+    p.ignore_struct_lit = false // `if c return Point{1, 2}`
+    defer p.ignore_struct_lit = prev
+    stmts := new_list(StmtId)
+    if is_kw(tok, .Return) {
+        append(&stmts, parse_return(p, braceless = true))
+    } else {
+        append(&stmts, parse_loop_jump(p))
+    }
+    return Block{stmts=stmts[:]}
 }
 
 parse_while :: proc(p: ^Parser) -> StmtId {
@@ -1521,7 +1584,7 @@ parse_module_kw :: proc(p: ^Parser) -> ItemId {
     #partial switch current_token(p).kw {
     case .Alias:  return parse_type_alias(p)
     case .Struct: return parse_struct_dec(p)
-    case .Union:  return parse_tagged_union_dec(p)
+    case .Union:  return parse_union_dec(p) // OPUS-5.5: was parse_tagged_union_dec
     case .Enum:   return parse_enum_dec(p)
     case .Fn:     return parse_fn_item(p, false)
     case .Export:
@@ -2046,14 +2109,43 @@ parse_tokens :: proc(file_name: string, tokens: []Token) -> AST {
     return AST{items=items}
 }
 
-// A named union is nominal. Anonymous 'union {...}' remains raw storage.
-// Reuse StructDec so forward declarations, imports and layout keep working.
-parse_tagged_union_dec :: proc(p: ^Parser) -> ItemId {
-    kw := consume_token(p)
+// OPUS-5.5: two kinds of named union, told apart by the word after the name.
+//
+//   union Raw { whole: u32, bits: f32 }          C union: the fields share memory,
+//                                                no tag, the caller tracks which
+//                                                field holds a value. Its own
+//                                                type, like a named struct.
+//                                                (`alias R = union { ... }` names
+//                                                an anonymous one instead.)
+//   union Event tagged { reading: Reading, ... } tagged union: remembers which
+//                                                variant it holds.
+//
+// `tagged` is only special in this position; it is still a valid name elsewhere.
+parse_union_dec :: proc(p: ^Parser) -> ItemId {
+    kw := consume_token(p) // "union"
     name := expect_ident(p)
     if turbofish_ahead(p) != 0 {
-        fail_at(p, name.span, "Generic tagged unions are not supported yet.")
+        fail_at(p, name.span, "Unions can't be generic yet.") // OPUS-5.5
     }
+    tagged := current_token(p).kind == .Ident && current_token(p).text == "tagged"
+    if tagged do consume_token(p)
+    if !is_symbol(current_token(p), "{") {
+        fail_at(p, current_token(p).span,
+            fmt.tprintf("Expected \"{{\" or \"tagged {{\" after `union %s`, found %s.", name.text, token_description(p)))
+    }
+    if !tagged {
+        fields, _ := parse_struct_body(p)
+        if len(fields) == 0 do fail_at(p, name.span, "A union needs at least one field.")
+        // was a TypeAlias of an anonymous union; now nominal, like a named struct
+        return add_item(StructDec{name=name.text, fields=fields, is_union=true}, name.span)
+    }
+    return parse_tagged_union_body(p, kw, name)
+}
+
+// OPUS-5.5: was parse_tagged_union_dec; `union Name tagged` is already consumed.
+// A tagged union is nominal. Reuse StructDec so forward declarations, imports
+// and layout keep working: struct { $discriminant: enum, $payload: union }.
+parse_tagged_union_body :: proc(p: ^Parser, kw, name: Token) -> ItemId {
     variants, close := parse_struct_body(p)
     span := span_between(kw.span, close.span)
     if len(variants) == 0 do fail_at(p, span, "A tagged union needs at least one variant.")
@@ -2063,7 +2155,7 @@ parse_tagged_union_dec :: proc(p: ^Parser) -> ItemId {
         members[i] = EnumMember{name=v.name, span=v.span}
     }
     fields := make([]StructField, 2)
-    fields[0] = StructField{name="$discriminant", t=EnumSpecifier{members=members, span=span}, span=span}
+    fields[0] = StructField{name=TAGGED_DISCRIMINANT, t=EnumSpecifier{members=members, span=span}, span=span} // OPUS-5.5: was "$discriminant"
     fields[1] = StructField{name=TAGGED_STORAGE, t=UnionSpecifier{fields=variants, span=span}, span=span}
     return add_item(StructDec{name=name.text, fields=fields}, name.span)
 }
@@ -2114,6 +2206,15 @@ parse_parallel :: proc(p: ^Parser, prefix: ^[dynamic]StmtId, first: ExprId) -> S
     initial := parse_expr(p)
     rhs := parse_value_tail(p, initial)
     span := span_between(span_of(first), end_stmt(p))
+    // OPUS-5.5: `a, ok := u.name` asks a tagged union for (value, ok) instead of
+    // the single value that panics on the wrong variant. The checker decides
+    // whether `u` really is a tagged union.
+    if len(lhs) == 2 && len(rhs) == 1 {
+        if fa, is_field := get_expr(rhs[0]).(FieldAccess); is_field && fa.unpack_count == 0 {
+            fa.variant_read = .With_Ok
+            get_ctx().exprs[rhs[0]] = fa
+        }
+    }
     if len(rhs) != 1 && len(rhs) != len(lhs) {
         fail_at(p, span, "Different numbers of targets and values.")
     }

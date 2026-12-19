@@ -13,8 +13,6 @@ Parser :: struct {
     i:      int,
 
     ignore_struct_lit: bool,
-    // OPUS-5.5: set while parsing a switch subject, so `u.(type)` may end it.
-    switch_header: bool,
     // OPUS-5.5: what top-level @if / @switch / @link conditions can see while
     // the file is being read: `::` constants declared above in this file, and
     // the names brought in by imports above (ct_scope, whose parent holds the
@@ -382,9 +380,16 @@ parse_aggregate_lit :: proc(p: ^Parser) -> ExprId {
 
 // `[N]T{}` (zeroed) or `[N]T{a, b, c}` (trailing comma ok). N is a number
 // or a constant expression.
+// OPUS-5.5: also `[?]T{a, b, c}`, a fixed size array as long as its element
+// list, and `[]T{a, b, c}` / `[]T{}`, a slice (see SliceLit).
 parse_array_lit :: proc(p: ^Parser) -> ExprId {
     open_b := consume_token(p) // "["
-    size, size_expr := parse_array_size(p)
+    size: int
+    size_expr: Maybe(ExprId)
+    is_slice   := is_symbol(current_token(p), "]")                                        // OPUS-5.5
+    infer_size := is_symbol(current_token(p), "?") && is_symbol(next_token(p), "]")       // OPUS-5.5
+    if infer_size do consume_token(p) // "?"
+    if !is_slice && !infer_size do size, size_expr = parse_array_size(p)
     expect_symbol(p, "]")
     t := parse_type(p)
     expect_symbol(p, "{")
@@ -397,13 +402,23 @@ parse_array_lit :: proc(p: ^Parser) -> ExprId {
     end := expect_symbol(p, "}")
     span := span_between(open_b.span, end.span)
 
+    init: []ExprId // nil for `{}`
+    if len(elems) > 0 do init = elems[:]
+
+    if is_slice do return add_expr(SliceLit{ty=t, initialiser=init}, span) // OPUS-5.5
+
+    // OPUS-5.5
+    if infer_size {
+        if len(elems) == 0 {
+            fail_at(p, span, "`[?]` takes its size from the elements, and a fixed size array can't be empty. Give at least one element, or write `[]T{}` for an empty slice.")
+        }
+        size = len(elems)
+    }
+
     // with a constant-expression size the resolver does this check
     if size_expr == nil && len(elems) > size {
         fail_at(p, span, "too many elements in array initialiser")
     }
-
-    init: []ExprId // nil for `{}`
-    if len(elems) > 0 do init = elems[:]
 
     return add_expr(FixedSizeArray{size=size, size_expr=size_expr, ty=t, initialiser=init}, span)
 }
@@ -520,13 +535,10 @@ parse_postfix :: proc(p: ^Parser) -> ExprId {
         } else if is_symbol(current_token(p), "(") && !current_token(p).nl_before {
             t = parse_call(p, t)
         } else if is_symbol(current_token(p), ".") {
-            // OPUS-5.5: `u.(type)` ends the subject of a variant switch; parse_switch eats it.
+            // OPUS-5.5: `.(type)` was the old variant switch subject; `switch v := u` replaced it.
             if is_type_suffix_at(p, 0) {
-                if !p.switch_header {
-                    fail_at(p, current_token(p).span,
-                        "`.(type)` only works as a switch subject: `switch v := u.(type) { case .name: ... }`.")
-                }
-                break
+                fail_at(p, current_token(p).span,
+                    "`.(type)` isn't used any more: write `switch v := u { case .name: ... }` to get each variant's payload, or `switch u { ... }` without one.")
             }
             consume_token(p)
             ident := expect_ident(p)
@@ -923,6 +935,10 @@ parse_type :: proc(p: ^Parser) -> TypeSpecifier {
             base := parse_boxed_type(p)
             return SliceSpecifier{base=base, span=Span{file_name=current_file, start=tok.span.start, end=type_specifier_span(base^).end}}
         }
+        // OPUS-5.5: a type has no elements to count
+        if is_symbol(current_token(p), "?") {
+            fail_at(p, current_token(p).span, "`[?]` only works in an array literal like `[?]i64{1, 2, 3}`, where the elements give the size. Write the size in a type.")
+        }
         size, size_expr := parse_array_size(p)
         expect_symbol(p, "]")
         base := parse_boxed_type(p)
@@ -1090,7 +1106,8 @@ parse_stmt :: proc(p: ^Parser, prefix: ^[dynamic]StmtId) -> StmtId {
     return parse_expr_stmt(p, prefix)
 }
 
-// OPUS-5.5: is the token n ahead the start of `.(type)`?
+// OPUS-5.5: is the token n ahead the start of `.(type)`? Only used to point
+// old code at `switch v := u`.
 is_type_suffix_at :: proc(p: ^Parser, n: int) -> bool {
     return is_symbol(peek_token(p, n), ".") &&
            is_symbol(peek_token(p, n + 1), "(") &&
@@ -1101,15 +1118,17 @@ is_type_suffix_at :: proc(p: ^Parser, n: int) -> bool {
 // OPUS-5.5: the `switch` statement.
 //
 //   switch x { case 1, 2: a(); case .idle: b(); case: c() }
-//   switch v := event.(type) { case .reading: use(v.channel); case: other() }
+//   switch v := event { case .reading: use(v.channel); case: other() }
 //
 // No fallthrough: the first matching case runs, then the switch is done.
 // `case:` is the default and may sit anywhere. The subject is evaluated once.
 // `break`/`continue` in a case refer to the enclosing loop.
 //
-// With `.(type)` the subject must be a tagged union (OPUS-5.5: named or anonymous; was "named (tagged)") and every case
-// names variants. With `v :=`, a case naming one variant binds v to that
-// variant's payload; a case naming several, and `case:`, bind v to the union.
+// OPUS-5.5: `v :=` makes it a variant switch (was `v := u.(type)`): the
+// subject must be a tagged union (named or anonymous) and every case names
+// variants. A case naming one variant binds v to that variant's payload; a
+// case naming several, and `case:`, bind v to the union. Without `v :=`, a
+// tagged union subject still works: `case .name:` compares the tag.
 //
 // It is lowered here into what already exists:
 //   $switchN := subject
@@ -1125,17 +1144,10 @@ parse_switch :: proc(p: ^Parser, prefix: ^[dynamic]StmtId) -> StmtId {
         consume_token(p) // ":="
     }
 
-    prev_header := p.switch_header
-    p.switch_header = true
     subject := parse_condition(p)
-    p.switch_header = prev_header
 
-    by_variant := is_type_suffix_at(p, 0)
-    if by_variant {
-        for _ in 0..<4 do consume_token(p) // . ( type )
-    } else if b, ok := bind.?; ok {
-        fail_at(p, b.span, "`v :=` in a switch needs a union subject with `.(type)`: `switch v := u.(type) { ... }`.")
-    }
+    // OPUS-5.5: the binding marks a variant switch (was the `.(type)` suffix)
+    by_variant := bind != nil
 
     tmp := fmt.aprintf("$switch%d", kw.span.start)
     append(prefix, add_stmt(VarDec{name=tmp, value=subject, variant_switch=by_variant}, span_of(subject)))
@@ -1238,7 +1250,7 @@ check_case_value :: proc(p: ^Parser, v: ExprId, by_variant: bool, seen: ^map[str
     case BoolLitFalse:     key = "false"
     }
     if by_variant && !strings.has_prefix(key, ".") {
-        fail_at(p, span_of(v), "In a `.(type)` switch each case names a variant: `case .name:`.")
+        fail_at(p, span_of(v), "In a `switch v := u` each case names a variant of u: `case .name:`.") // OPUS-5.5: was "In a `.(type)` switch"
     }
     if key == "" do return
     if key in seen do fail_at(p, span_of(v), fmt.tprintf("Duplicate case `%s` in switch.", key))
@@ -1615,6 +1627,8 @@ parse_struct_dec :: proc(p: ^Parser) -> ItemId {
     name := expect_ident(p)
     generics := parse_generic_params(p)
     fields, _ := parse_struct_body(p)
+    // OPUS-5.5: no type takes 0 bytes (was an assertion in the resolver)
+    if len(fields) == 0 do fail_at(p, name.span, "A struct needs at least one field.")
     return add_item(StructDec{name=name.text, generics=generics, fields=fields}, name.span)
 }
 

@@ -294,7 +294,7 @@ lower_program :: proc(c: ^Context, units: []ModuleUnit) -> IRProgram {
 report_unchecked_variant_reads :: proc(l: ^Lowerer) {
     if ALLOW_UNCHECKED_VARIANT_READS || len(l.unchecked_variant_reads) == 0 do return
     for span in l.unchecked_variant_reads {
-        source_error(span, "Reading a tagged union variant without `ok` isn't enabled yet. Use `value, ok := u.name`, or `switch v := u.(type)`.")
+        source_error(span, "Reading a tagged union variant without `ok` isn't enabled yet. Use `value, ok := u.name`, or `switch v := u`.")
     }
     os.exit(1)
 }
@@ -1244,6 +1244,9 @@ lower_expr :: proc(fb: ^FnBuilder, id: ExprId) -> IRExpr {
     case FixedSizeArray:
         return lower_array_lit(fb, e, gt, ty)
 
+    case SliceLit: // OPUS-5.5
+        return lower_slice_lit(fb, e, gt, ty)
+
     case FnLit:
         return lower_fn_lit(fb, e, gt, ty)
     case GenericInst:
@@ -1666,6 +1669,38 @@ lower_array_lit :: proc(fb: ^FnBuilder, e: FixedSizeArray, gt: TypeId, ty: IRTyp
             elems[i] = IRExpr{elem_ty, IRZero{}}
         }
     }
+    return IRExpr{ty, IRAggregate{elems}}
+}
+
+// OPUS-5.5: `[]T{a, b, c}` => the elements go into a backing [3]T (a local, or
+// static storage when initialising a global, as for slicing an array
+// temporary), and the slice is { &backing, 3 }. `[]T{}` is { nil, 0 }: there
+// is no backing array, since a fixed size array can't be empty.
+lower_slice_lit :: proc(fb: ^FnBuilder, e: SliceLit, gt: TypeId, ty: IRTypeId) -> IRExpr {
+    l := fb.l
+    if len(e.initialiser) == 0 do return IRExpr{ty, IRZero{}}
+
+    elem_gt := get_type(gt).slice.type
+    n := len(e.initialiser)
+    arr_ty := lower_type(l, intern_type(Type{kind=.FixedSizeArray, fixed_size_array={type=elem_gt, size=n}}))
+
+    values := make([]IRExpr, n)
+    for el, i in e.initialiser do values[i] = lower_expr_to(fb, el, elem_gt)
+    backing := IRExpr{arr_ty, IRAggregate{values}}
+
+    place: IRExpr
+    if fb.is_global {
+        place = global_backing(fb, arr_ty)
+        emit(fb, IRAssign{target = new_expr_from(place), value = backing})
+    } else {
+        tmp := new_local(fb, "$arr", arr_ty)
+        emit(fb, IRLet{local = tmp, init = backing})
+        place = IRExpr{arr_ty, IRLocalRef{tmp}}
+    }
+
+    elems := make([]IRExpr, 2)
+    elems[0] = IRExpr{l.t_ptr, IRAddrOf{new_expr_from(place)}}
+    elems[1] = int_lit(l.t_i64, u64(n))
     return IRExpr{ty, IRAggregate{elems}}
 }
 

@@ -46,7 +46,7 @@ fn main(): i32 {
 // error: needs a tagged union
 fn main(): i32 {
     b := Bits{whole = 1}
-    switch b.(type) { case .whole: }
+    switch v := b { case .whole: }
     return 0
 }
 

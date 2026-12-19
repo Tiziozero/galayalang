@@ -226,10 +226,10 @@ fn records(): bool {
     if event != .reading || is_message { return false } // OPUS-5.5
     event = Event{message = "finished"}
 
-    // A switch on `u.(type)` gives each single-variant case its payload.
+    // `switch v := u` gives each single-variant case its payload.
     // A case listing several variants, or `case:`, gets the whole union.
     length := 0
-    switch v := event.(type) {
+    switch v := event {
     case .message: length = len(v)
     case .reading: length = -1
     }

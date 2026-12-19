@@ -437,6 +437,7 @@ resolve_named_union :: proc(s: ^Scope, tid: TypeId, i: StructDec) {
         }
         declared[f.name] = f.span
         fields[index] = {f.name, resolve_type_specifier(s, f.t, allow_generic_dec=false)}
+        check_member_type(fields[index].type, f.span, fmt.tprintf("Field \"%s\" of union %s", f.name, i.name)) // OPUS-5.5
     }
     ut := Type{kind = .Union, name = i.name, union_fields = fields}
     get_type(tid)^ = ut
@@ -606,6 +607,7 @@ resolve_anon_fields :: proc(s: ^Scope, fields: []StructField, what: string, span
         }
         declared[f.name] = f.span
         out[i] = {f.name, resolve_type_specifier(s, f.t, false)}
+        check_member_type(out[i].type, f.span, fmt.tprintf("\"%s\" in a %s", f.name, what)) // OPUS-5.5
     }
     return out
 }
@@ -670,6 +672,7 @@ resolve_type_specifier :: proc(s: ^Scope, t: TypeSpecifier, allow_generic_dec :=
     }
     case FixedArreySpecifier: {
         id := resolve_type_specifier(s, k.base^)
+        check_member_type(id, type_specifier_span(k.base^), "An array element") // OPUS-5.5
         // plain size from the parser, or a constant expression folded here
         size := resolve_array_size(s, k.size, k.size_expr, type_specifier_span(t))
         return intern_type({kind=.FixedSizeArray,
@@ -1394,6 +1397,16 @@ resolve_expr :: proc(s: ^Scope, id: ExprId) {
         }
         get_expr(id)^ = node
         get_ctx().expr_types[id] = resolve_type_specifier(s, i.ty, false)
+        check_member_type(get_ctx().expr_types[id], type_specifier_span(i.ty), "An array element") // OPUS-5.5
+        for el in i.initialiser do resolve_expr(s, el)
+    }
+    // OPUS-5.5: like FixedSizeArray, expr_types holds the element type; the
+    // type checker makes the slice type. Its elements live in a fixed size
+    // backing array, so they can't be void either.
+    case SliceLit: {
+        elem := resolve_type_specifier(s, i.ty, false)
+        check_member_type(elem, type_specifier_span(i.ty), "A slice literal's element")
+        get_ctx().expr_types[id] = elem
         for el in i.initialiser do resolve_expr(s, el)
     }
     // copied from old galayalang
@@ -1573,6 +1586,16 @@ resolve_array_size :: proc(s: ^Scope, size: int, size_expr: Maybe(ExprId), span:
     return n
 }
 
+// OPUS-5.5: no type takes 0 bytes in memory. Structs, unions and fixed size
+// arrays can't be empty (checked where each is written), which leaves `void`
+// as the one type a field, variant or array element could have that takes no
+// memory, so it's rejected wherever one of those is declared.
+check_member_type :: proc(t: TypeId, span: Span, what: string) {
+    if !is_void(t) do return
+    highlight_lines(span)
+    gala_panicf("%s can't have type void: it takes no memory, and every field, variant and array element must.", what)
+}
+
 // Shared by `enum Name {..}` items and anonymous `enum {..}` specifiers.
 // Returns the base type and the folded variants.
 resolve_enum_body :: proc(
@@ -1712,6 +1735,7 @@ resolve_items :: proc(s: ^ModuleScope, items: []ItemId) {
                 params = params,
                 instances = make([dynamic]StructInstance),
             }
+            struct_name := i.name // OPUS-5.5: the loop below shadows `i`
             for a, i in i.fields {
                 if loc, ok := declared[a.name]; ok {
                     highlight_lines(a.span);
@@ -1721,6 +1745,7 @@ resolve_items :: proc(s: ^ModuleScope, items: []ItemId) {
                 declared[a.name] = {a.span}
                 if ts_is_generic(a.t) do is_generic = true
                 ty := resolve_type_specifier(&ns, a.t, allow_generic_dec=false);
+                check_member_type(ty, a.span, fmt.tprintf("Field \"%s\" of struct %s", a.name, struct_name)) // OPUS-5.5
                 fields[i] = { a.name, ty }
             }
             st := Type{}

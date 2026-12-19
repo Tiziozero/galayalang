@@ -19,7 +19,7 @@ alias OtherNames = union tagged { a: i32, c: f32 }
 alias OtherOrder = union tagged { b: f32, a: i32 }
 
 fn pick(v: AnonTag): i32 {
-    switch x := v.(type) {
+    switch x := v {
     case .a: return x
     case .b: return cast(i32)x
     }

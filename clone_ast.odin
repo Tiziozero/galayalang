@@ -295,6 +295,12 @@ clone_expr :: proc(c: ^Context, id: ExprId) -> ExprId {
         n.initialiser = clone_exprs(c, e.initialiser)
         return put_expr(c, n, id)
 
+    case SliceLit: // OPUS-5.5
+        n := e
+        n.ty = clone_type_spec(c, e.ty)
+        n.initialiser = clone_exprs(c, e.initialiser)
+        return put_expr(c, n, id)
+
     case FnLit:
         n := e
         n.signature = clone_signature(c, e.signature)

@@ -100,9 +100,9 @@ fn os_free(p: rawptr, size: u64) {
 // Constants and raw helpers
 // ============================================================
 
-KB: u64 = 1024
-MB: u64 = 1048576
-GB: u64 = 1073741824
+KB:: 1024
+MB:: 1048576
+GB:: 1073741824
 
 fn addr(p: rawptr): u64 {
     return transmute(u64)p

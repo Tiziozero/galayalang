@@ -84,6 +84,63 @@ fn open_file(path: string, a: Allocator): []byte {
 
 
 // ============================================================
+// STANDARD INPUT
+// ============================================================
+
+// Reads one line from standard input into `out`, without the line ending
+// ("\n" or "\r\n"). The text is a fresh allocation from `a`: free it with
+// free_string(out^, a). A last line with no newline still counts, and an
+// empty line gives "" and true.
+// Returns false (and sets `out` to "") at end of input with nothing read,
+// on a read error, or if allocation fails.
+// Blocks until a full line arrives. It reads a byte at a time, so nothing
+// past the newline is consumed.
+//   line: string
+//   if read_line(&line, a) { println("hi ", line) free_string(line, a) }
+fn read_line(out: ^string, a: Allocator): bool {
+    out^ = ""
+    sb := sb_make(a)
+    got_any := false
+    c: byte = 0
+    while true {
+        n := libc_read_once(FD_STDIN, &c, 1)
+        if n < 0 {
+            sb_free(&sb)
+            return false
+        }
+        if n == 0 { break }
+        got_any = true
+        if c == CHAR_LF { break }
+        if !sb_append_byte(&sb, c) {
+            sb_free(&sb)
+            return false
+        }
+    }
+    if !got_any {
+        sb_free(&sb)
+        return false
+    }
+    // drop the CR of a "\r\n" ending
+    if sb_len(&sb) > 0 && sb_bytes(&sb)[sb_len(&sb) - 1] == CHAR_CR {
+        sb_truncate(&sb, sb_len(&sb) - 1)
+    }
+    out^ = sb_to_string(&sb, a)
+    sb_free(&sb)
+    return true
+}
+
+// Prints `prompt` (no newline added), then reads a line like read_line.
+//   name: string
+//   if input("Name: ", &name, a) { ... free_string(name, a) }
+fn input(prompt: string, out: ^string, a: Allocator): bool {
+    if len(prompt) > 0 {
+        libc_write_once(FD_STDOUT, str_data(prompt), len(prompt))
+    }
+    return read_line(out, a)
+}
+
+
+// ============================================================
 // DIRECTORIES
 // ============================================================
 

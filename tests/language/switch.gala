@@ -1,5 +1,5 @@
 // OPUS-5.5: new test.
-// `switch` on values and `switch v := u.(type)` on tagged unions.
+// `switch` on values and `switch v := u` on tagged unions (OPUS-5.5: was `u.(type)`).
 // OPUS-5.5: updated for `union Name tagged` and `value, ok := u.name`.
 import "tests/support/check.gala"
 
@@ -24,7 +24,7 @@ fn pick::<$T>(n: i64, a: T, b: T): T {
 }
 
 fn event_value(e: Event): i64 {
-    switch v := e.(type) {
+    switch v := e {
     case .reading: return v.value + cast(i64)v.channel
     case .message: return len(v)
     case .count, .other:
@@ -38,7 +38,7 @@ fn event_value(e: Event): i64 {
 }
 
 fn without_binding(e: Event): i64 {
-    switch e.(type) { case .message: return 1; case: return 2 }
+    switch e { case .message: return 1; case: return 2 }
 }
 
 calls := 0
@@ -92,7 +92,7 @@ fn main(): i32 {
     }
     check_int(total, 4, "continue and break inside a switch")
 
-    switch e := (Event{count = 3}).(type) { case .count: total = e; case: total = 0 }
+    switch e := (Event{count = 3}) { case .count: total = e; case: total = 0 }
     check_int(total, 3, "struct literal subject in brackets")
     return finish()
 }

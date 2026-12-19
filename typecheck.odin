@@ -2,6 +2,7 @@ package main
 
 import "core:slice"
 import "core:fmt"
+import "core:reflect"
 // try global context
 TcContext :: struct {
     in_function: bool,
@@ -166,7 +167,7 @@ coerce_lit_value :: proc(e: ExprId, want: TypeId) {
 propagate_type :: proc(t: TypeId, id: ExprId) {
     #partial switch i in get_expr(id) {
     case UnNot, BoolLitFalse, BoolLitTrue, String, Reference, Deref, TakeSlice,
-         Index, FixedSizeArray, Cast, Transmute,
+         Index, FixedSizeArray, SliceLit, Cast, Transmute, // OPUS-5.5: + SliceLit
          Symbol, FnCall, FnLit, FieldAccess, TypeInfoOf, TypeIdOf,
          GenericInst: // "type_id" returns i64 or "int_type"; GenericInst is always concrete
         return
@@ -1627,6 +1628,21 @@ tc_expr :: proc(id: ExprId) {
         get_ctx().tc_types[id] = intern_type(t)
 
     }
+    // OPUS-5.5: `[]T{a, b}`, checked like an array literal's elements
+    case SliceLit: {
+        elem_ty := expr_res_ty(id)
+        for el in i.initialiser {
+            tc_expr(el)
+            r, ok, err := assignable(elem_ty, expr_ty(el))
+            if !ok {
+                highlight_lines(get_span(el))
+                gala_panicf("Slice element type mismatch: %s (expected %s, got %s).",
+                    err, tts(elem_ty), tts(expr_ty(el)))
+            }
+            propagate_type(r, el)
+        }
+        get_ctx().tc_types[id] = intern_type(Type{kind=.Slice, slice={type=elem_ty}})
+    }
     // copied from old galayalang
     case TakeSlice: {
         tc_expr(i.target)
@@ -1922,10 +1938,10 @@ tc_stmt :: proc(id: StmtId) {
         o := get(stmt_obj(id))
         tc_expr(i.value)
         t := expr_ty(i.value)
-        // OPUS-5.5: say plainly when `.(type)` is used on something that isn't a tagged union (named or anonymous).
+        // OPUS-5.5: say plainly when `switch v := x` is used on something that isn't a tagged union (named or anonymous).
         if i.variant_switch && !is_tagged_union(get_type(t)) {
             highlight_lines(get_span(i.value))
-            gala_panicf("`.(type)` needs a tagged union (`union Name tagged {{ ... }}`), got {}.", tts(t)) // OPUS-5.5: was `union Name {{ ... }}`
+            gala_panicf("`switch v := ...` binds a variant's payload, so it needs a tagged union (`union Name tagged {{ ... }}`), got {}.", tts(t)) // OPUS-5.5: was "`.(type)` needs a tagged union"
         }
         ok: bool
         msg: string
@@ -2313,6 +2329,16 @@ tc_items :: proc(items: []ItemId) {
 
 
 is_known_at_comptime :: proc(id: ExprId) -> bool {
+    r := is_known_at_comptime_inner(id)
+    if !r {
+        fmt.println("comptime FALSE:", id,
+                    "kind", reflect.union_variant_typeid(get_expr(id)^),
+                    "type", expr_ty(id),
+                    "span", get_span(id))
+    }
+    return r
+}
+is_known_at_comptime_inner :: proc(id: ExprId) -> bool {
     // Every expression must have a concrete, non-generic type.
     if is_generic(expr_ty(id)) {
         debugln("comptime: generic expression type -> false")
@@ -2333,6 +2359,12 @@ is_known_at_comptime :: proc(id: ExprId) -> bool {
         return true
 
     case Number, String, BoolLitTrue, BoolLitFalse:
+        return true
+
+    case ImplicitSelector:
+        // `.fire`: the enclosing typed literal has already settled it on its
+        // enum (tc_lit_value -> propagate_type), so it's a plain constant.
+        // One that never settles is reported later by assignable()/the vardec.
         return true
 
     case Binop:
@@ -2367,16 +2399,31 @@ is_known_at_comptime :: proc(id: ExprId) -> bool {
     case FixedSizeArray:
         // The resolver normally folds size_expr into size.
         if size_expr, has := k.size_expr.(ExprId); has {
-            if !is_known_at_comptime(size_expr) do return false
+            v := is_known_at_comptime(size_expr)
+            if !v do return false
         }
 
         for e in k.initialiser {
-            if !is_known_at_comptime(e) do return false
+            v := is_known_at_comptime(e)
+            if !v do return false
         }
 
         return true
 
+    case SliceLit: // OPUS-5.5
+        for e in k.initialiser {
+            if !is_known_at_comptime(e) do return false
+        }
+        return true
+
     case FieldAccess:
+        // `Element.fire`: the target names the enum type, so there is no value
+        // (and no object) to walk. Same test as tc_expr.
+        if _, is_sym := get_expr(k.target).(Symbol); is_sym {
+            if _, names_type := get_ctx().expr_types[k.target]; names_type {
+                return true
+            }
+        }
         return is_known_at_comptime(k.target)
 
     case Index:

@@ -12,5 +12,6 @@ fn main() {
 	v, ok := a.a
 	assert(ok)
 	v2, ok2 := a.b
+	assert(!ok2)
 	println(a, v, ok, v2, ok2)
 }

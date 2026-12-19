@@ -14,6 +14,7 @@ extern fn strtoul(str: ^byte, end: ^^byte, base: i32): u64
 extern fn time(timer: rawptr): i64
 
 extern fn write(fd: i32, buf: ^byte, count: i64): i64
+extern fn read(fd: i32, buf: ^byte, count: i64): i64
 
 struct Timespec {
     tv_sec: i64,
@@ -51,6 +52,15 @@ fn libc_write_once(fd: i32, buf: ^byte, count: i64): i64 {
         written = write(fd, buf, count)
     }
     return written
+}
+
+// One read(2). Bytes read, 0 at end of input, -1 on error.
+fn libc_read_once(fd: i32, buf: ^byte, count: i64): i64 {
+    got := read(fd, buf, count)
+    while got < 0 && libc_errno() == 4 { // EINTR
+        got = read(fd, buf, count)
+    }
+    return got
 }
 
 fn libc_sleep_ms(ms: i64) {

@@ -25,6 +25,7 @@ Expr :: union {
     UnNot,
     UnNegative,
     FixedSizeArray,
+    SliceLit, // OPUS-5.5: `[]T{a, b}`
     String,
     Len,
     SizeOf,
@@ -119,7 +120,7 @@ FieldAccess :: struct {
 VariantRead :: enum {
     Assert,  // `a := u.name`: the value; panics at runtime if `name` isn't live
     With_Ok, // `a, ok := u.name`: (value, ok); value is zero when `name` isn't live
-    Known,   // compiler-made, the tag was already tested (`switch v := u.(type)`)
+    Known,   // compiler-made, the tag was already tested (`switch v := u`)
 }
 // `.RED`: an enum member whose enum type comes from the context
 // (`c: Color = .RED`, `c == .RED`, `f(.RED)`). The type checker resolves it
@@ -167,6 +168,8 @@ AggregateLit :: struct {
     positional: []FieldInit,
 }
 
+// `[N]T{..}`, and `[?]T{a, b, c}` (OPUS-5.5), where the parser sets `size`
+// to the element count.
 FixedSizeArray :: struct {
     size: int,
     // set when the size is a constant expression (`[MAX_COUNT]byte{}`);
@@ -174,6 +177,15 @@ FixedSizeArray :: struct {
     size_expr:   Maybe(ExprId),
     ty:          TypeSpecifier,
     initialiser: []ExprId,
+}
+
+// OPUS-5.5: `[]T{a, b, c}`, a slice over a new backing array that holds the
+// elements: a local in a function (lives as long as one would), static storage
+// at the top level. `[]T{}` is the empty slice and has no backing array, since
+// a fixed size array can't be empty.
+SliceLit :: struct {
+    ty:          TypeSpecifier, // the element type
+    initialiser: []ExprId,      // nil for `{}`
 }
 
 // Anonymous function. Both forms produce this node:
@@ -290,7 +302,7 @@ VarDec :: struct {
     // For parallel assignment temporaries, the captured destination pointer
     // provides the expected type before any stores take place.
     destination: Maybe(ExprId),
-    // OPUS-5.5: the subject temporary of `switch u.(type)`; it must be a tagged union (named or anonymous).
+    // OPUS-5.5: the subject temporary of `switch v := u`; it must be a tagged union (named or anonymous).
     variant_switch: bool,
 }
 Assignment :: struct {

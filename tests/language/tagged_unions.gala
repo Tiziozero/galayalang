@@ -10,7 +10,7 @@ calls := 0
 fn make(n: i64): Event { calls += 1; return Event{count = n} }
 
 fn describe(e: Event): i64 {
-    switch v := e.(type) {
+    switch v := e {
     case .reading: return v.value
     case .message: return len(v)
     case .count:   return v * 10

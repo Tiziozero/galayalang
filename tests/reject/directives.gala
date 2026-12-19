@@ -2,7 +2,8 @@
 // @if and @link.
 
 //--- unknown_condition
-// error: Unknown compile-time condition
+// OPUS-5.5: conditions go through the compile-time evaluator now, new wording.
+// error: "MACOS" isn't known here
 @if(MACOS) {
     NAME :: "mac"
 }

@@ -1828,6 +1828,11 @@ tc_stmt :: proc(id: StmtId) {
         o := get(stmt_obj(id))
         tc_expr(i.value)
         t := expr_ty(i.value)
+        // OPUS-5.5: say plainly when `.(type)` is used on something that isn't a named union.
+        if i.variant_switch && !is_tagged_union(get_type(t)) {
+            highlight_lines(get_span(i.value))
+            gala_panicf("`.(type)` needs a named union (`union Name {{ ... }}`), got {}.", tts(t))
+        }
         ok: bool
         msg: string
         if vt, tok := o.type.(TypeId); tok {
@@ -1963,6 +1968,12 @@ tc_stmt :: proc(id: StmtId) {
         }
     }
     case ExprId: tc_expr(i)
+    // OPUS-5.5: only the branch the resolver picked is checked
+    case ComptimeIf: {
+        if !i.decided do panic("compiler bug: @if/@switch reached the checker undecided")
+        if i.chosen >= 0 do for st in i.branches[i.chosen].block.stmts do tc_stmt(st)
+    }
+    case ComptimeAssert: {} // OPUS-5.5: already checked by the resolver
     case: debugln(i); panic("impl")
     }
 }
@@ -1985,6 +1996,8 @@ tc_stmts_return :: proc(stmts: []StmtId) -> bool {
                    tc_stmts_return(s.else_block.stmts)
             for a in s.alt do all &&= tc_stmts_return(a.block.stmts)
             if all do return true
+        case ComptimeIf: // OPUS-5.5: the taken branch is inlined, so its return counts
+            if s.chosen >= 0 && tc_stmts_return(s.branches[s.chosen].block.stmts) do return true
         case WhileLoop:
             // `while true` only exits through a return, unless a `break` targets it
             // NEW: breaks are tracked now, so `while true { break }` doesn't count
@@ -2197,6 +2210,7 @@ tc_items :: proc(items: []ItemId) {
         case TypeAlias, Import, Forward: {}
         case ConstDec: {} // ignore, will be replaced
         case EnumDec: {}
+        case ComptimeAssert: {} // OPUS-5.5: checked by the resolver
         case: debugln(i); panic("impl")
         }
     }

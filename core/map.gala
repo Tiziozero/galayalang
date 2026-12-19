@@ -7,6 +7,9 @@
 //   CLAUDE OPUS 5.5: map_make now takes (capacity, allocator) and picks hash_item and
 //   hash_compare_items itself: map_make::<string, i64>(0, a). Replace
 //   m.hash / m.eq afterwards for other key types.
+// OPUS-5.5: hash_item and hash_compare_items pick their code at compile time
+//   (@switch on @type_info(K).kind, a TypeKind): integer, byte and string keys work out of
+//   the box; any other key type panics when used, unless m.hash / m.eq are replaced.
 // K and V are given explicitly with ::<K, V> on map_make; every other
 // function infers them from the map argument.
 // Slot states live in a separate byte array; deleted slots are tombstones.
@@ -34,21 +37,22 @@ struct Map::<$K, $V> {
 
 HASH_BASE :: (cast(u64)14695981039346656037)
 // CLAUDE OPUS 5.5: renamed `_p` to `key`.
+// OPUS-5.5: the key kind is chosen at compile time with @switch instead of
+// reading type_info at run time; each instance only contains its own case.
+// The string case uses `key` as a string directly, no pointer casts.
 fn hash_item::<$T>(key: T): u64 {
-    ty := type_info(type_id(T))^ // copy of type info
-    copy := key
-    p := &copy
     h := HASH_BASE
-    if ty.kind == KIND_INT || ty.kind == KIND_UINT || ty.kind == KIND_BYTE {
-        data := slice_from(cast(^byte)p, ty.size)
-        hash_bytes(&h, data)
-    } else if ty.kind == KIND_STRING {
-        data := cast([]byte)((cast(^string)p)^)
+    @switch @type_info(T).kind {
+    case .Int, .UInt, .Byte:
+        copy := key
+        hash_bytes(&h, slice_from(cast(^byte)&copy, @size_of(T)))
+    case .String:
+        data := cast([]byte)key
         hash_bytes(&h, data)
         count := len(data)
-        hash_bytes(&h, cast([]byte)slice_from(&count, type_info(type_id(count))^.size))
-    } else {
-        panic("Can't hash map keys of type", ty.name) // CLAUDE OPUS 5.5: name the type
+        hash_bytes(&h, slice_from(cast(^byte)&count, @size_of(i64)))
+    case:
+        panic("Can't hash map keys of type", @type_info(T).name) // CLAUDE OPUS 5.5: name the type
     }
     return h
 }
@@ -61,22 +65,15 @@ fn slice_cmp(d1, d2: []$T): bool {
     return true
 }
 // CLAUDE OPUS 5.5: renamed i, j, _i, _j to left, right, left_copy, right_copy.
+// OPUS-5.5: chosen at compile time like hash_item. Every supported kind has
+// `==` (strings compare length and bytes), so the byte-by-byte copies are gone.
 fn hash_compare_items::<$T>(left, right: T): bool {
-    ty := type_info(type_id(T))^ // copy of type info
-    left_copy := left
-    right_copy := right
-    if ty.kind == KIND_INT || ty.kind == KIND_UINT || ty.kind == KIND_BYTE {
-        d1 := cast([]byte)slice_from(&left_copy, ty.size)
-        d2 := cast([]byte)slice_from(&right_copy, ty.size)
-        return slice_cmp(d1, d2)
-    } else if ty.kind == KIND_STRING {
-        d1 := (cast(^[]byte)&left_copy)^
-        d2 := (cast(^[]byte)&right_copy)^
-        return slice_cmp(cast([]byte)d1, cast([]byte)d2)
-    } else {
-        panic("Can't compare map keys of type", ty.name) // CLAUDE OPUS 5.5: name the type
+    @switch @type_info(T).kind {
+    case .Int, .UInt, .Byte, .String:
+        return left == right
+    case:
+        panic("Can't compare map keys of type", @type_info(T).name) // CLAUDE OPUS 5.5: name the type
     }
-    // println("Hashed type", ty)
     return false
 }
 fn hash_bytes(h: ^u64, bytes: []byte) {
@@ -192,7 +189,7 @@ fn map_put(m: ^Map::<$K, $V>, k: K, v: V): bool {
     return true
 }
 
-fn map_has(m: ^Map::<$K, $V>, k: K): bool { return map_find(m, k) >= 0 }
+fn map_has(m: ^Map::<$K, $V>, k: K): bool => map_find(m, k) >= 0; // OPUS-5.5: `=>` body
 
 // Pointer to the stored value (valid until the next put), or 0 if missing.
 fn map_get_ptr(m: ^Map::<$K, $V>, k: K): ^V {
@@ -251,8 +248,8 @@ fn map_free(m: ^Map::<$K, $V>) {
 //       if map_slot_full(&m, i) { use(m.keys[i], m.vals[i]); }
 //       i += 1;
 //   }
-fn map_slots(m: ^Map::<$K, $V>): i64 { return len(m^.state) }
-fn map_slot_full(m: ^Map::<$K, $V>, i: i64): bool { return m^.state[i] == SLOT_FULL }
+fn map_slots(m: ^Map::<$K, $V>): i64 => len(m^.state); // OPUS-5.5: `=>` body
+fn map_slot_full(m: ^Map::<$K, $V>, i: i64): bool => m^.state[i] == SLOT_FULL; // OPUS-5.5: `=>` body
 
 fn map_keys(m: Map::<$K, $V>, a: Allocator): []K {
     result := make_slice::<K>(m.count, a)

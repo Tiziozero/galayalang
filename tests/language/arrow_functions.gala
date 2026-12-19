@@ -1,0 +1,30 @@
+// OPUS-5.5: new test.
+// Named functions with an `=> expr` body.
+import "tests/support/check.gala"
+
+struct Box::<$T> { v: T }
+
+fn smth(o: i64): i64 => 123 * o;
+fn tight(o: i64): i64=>o*2
+fn same::<$T>(x: T): T => x;
+fn boxed::<$T>(x: T): Box::<T>=> Box::<T>{v=x};
+fn split(n: i64): i64, i64 => n / 10, n % 10;
+export fn exported_arrow(x: i64): i64 => x + 1;
+
+counter := 0
+fn bump(by: i64) => add_to_counter(by);
+fn add_to_counter(by: i64) { counter += by }
+
+fn main(): i32 {
+    check_int(smth(2), 246, "expression body")
+    check_int(tight(4), 8, "no spaces around =>")
+    check_int(same(7), 7, "generic")
+    check_int(boxed(3).v, 3, "generic result type closed by >=>")
+    tens, ones := split(42)
+    check_int(tens, 4, "first of several results")
+    check_int(ones, 2, "second of several results")
+    check_int(exported_arrow(1), 2, "export")
+    bump(5)
+    check_int(counter, 5, "no result type runs the expression")
+    return finish()
+}

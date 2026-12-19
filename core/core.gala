@@ -65,23 +65,11 @@ CHAR_RBRACE     ::          125
 // TYPE INFO KINDS
 // ============================================================
 
-KIND_OTHER:   i64 = 0
-KIND_INT:     i64 = 1
-KIND_UINT:    i64 = 2
-KIND_FLOAT:   i64 = 3
-KIND_BOOL:    i64 = 4
-KIND_BYTE:    i64 = 5
-KIND_RUNE:    i64 = 6
-KIND_STRING:  i64 = 7
-KIND_POINTER: i64 = 8
-KIND_ANY:     i64 = 9
-// keep in sync with TypeInfoKind in lower.odin
-KIND_STRUCT:   i64 = 10
-KIND_UNION:    i64 = 11
-KIND_ARRAY:    i64 = 12
-KIND_SLICE:    i64 = 13
-KIND_ENUM:     i64 = 14
-KIND_FUNCTION: i64 = 15
+// OPUS-5.5: the KIND_* numbers are gone. TypeInfo.kind is now the built-in
+// enum TypeKind: compare with `info^.kind == .String`, or switch on it
+// (`case .Int, .UInt:`). It also works at compile time:
+// `@if(@type_info(T).kind == .Struct)`. Members: Other, Int, UInt, Float,
+// Bool, Byte, Rune, String, Pointer, Any, Struct, Union, Array, Slice, Enum, Function.
 
 
 // ============================================================

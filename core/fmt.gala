@@ -248,7 +248,7 @@ fn read_int_at(data: rawptr, size: i64, signed: bool): i64 {
 // value stored in `offset`. Prints Name.Variant, or Name(value) if unknown.
 fn fmt_enum_at(b: ^Builder, data: rawptr, info: ^TypeInfo) {
     base := type_info(info^.elem)
-    v := read_int_at(data, base^.size, base^.kind == KIND_INT)
+    v := read_int_at(data, base^.size, base^.kind == .Int) // OPUS-5.5: TypeKind member, was KIND_*
     builder_push_string(b, info^.name)
     for f in info^.fields {
         if f.offset == v {
@@ -298,7 +298,7 @@ fn fmt_struct_at(b: ^Builder, data: rawptr, info: ^TypeInfo) {
 fn fmt_list_at(b: ^Builder, data: rawptr, info: ^TypeInfo) {
     elems: rawptr = data
     n: i64 = info^.count
-    if info^.kind == KIND_SLICE {
+    if info^.kind == .Slice { // OPUS-5.5: TypeKind member, was KIND_*
         // slice layout is { ptr, i64 }
         slice_ptr := cast(^rawptr)data
         slice_count := cast(^i64)ptr_add(data, cast(u64)8)
@@ -322,43 +322,43 @@ fn fmt_value(b: ^Builder, data: rawptr, id: i64, nested: bool) {
     info := type_info(id)
     k := info^.kind
 
-    if k == KIND_INT {
+    if k == .Int { // OPUS-5.5: TypeKind member, was KIND_*
         fmt_int_at(b, data, info^.size)
-    } else if k == KIND_UINT || k == KIND_BYTE || k == KIND_RUNE {
+    } else if k == .UInt || k == .Byte || k == .Rune { // OPUS-5.5: TypeKind member, was KIND_*
         fmt_uint_at(b, data, info^.size)
-    } else if k == KIND_FLOAT {
+    } else if k == .Float { // OPUS-5.5: TypeKind member, was KIND_*
         fmt_float_at(b, data, info^.size)
-    } else if k == KIND_BOOL {
+    } else if k == .Bool { // OPUS-5.5: TypeKind member, was KIND_*
         bool_p := cast(^bool)data
         if bool_p^ {
             builder_push_string(b, "true")
         } else {
             builder_push_string(b, "false")
         }
-    } else if k == KIND_STRING {
+    } else if k == .String { // OPUS-5.5: TypeKind member, was KIND_*
         str_p := cast(^string)data
         if nested { builder_push_byte(b, CHAR_QUOTE) }
         builder_push_string(b, str_p^)
         if nested { builder_push_byte(b, CHAR_QUOTE) }
-    } else if k == KIND_POINTER {
+    } else if k == .Pointer { // OPUS-5.5: TypeKind member, was KIND_*
         addr_p := cast(^u64)data
         if addr_p^ == 0 {
             builder_push_string(b, "nil")
         } else {
             fmt_hex(b, addr_p^)
         }
-    } else if k == KIND_ANY {
+    } else if k == .Any { // OPUS-5.5: TypeKind member, was KIND_*
         any_p := cast(^any)data
         fmt_value(b, any_p^.data, any_p^.id, nested)
-    } else if k == KIND_STRUCT {
+    } else if k == .Struct { // OPUS-5.5: TypeKind member, was KIND_*
         fmt_struct_at(b, data, info)
-    } else if k == KIND_ARRAY || k == KIND_SLICE {
+    } else if k == .Array || k == .Slice { // OPUS-5.5: TypeKind member, was KIND_*
         fmt_list_at(b, data, info)
-    } else if k == KIND_ENUM {
+    } else if k == .Enum { // OPUS-5.5: TypeKind member, was KIND_*
         fmt_enum_at(b, data, info)
-    } else if k == KIND_UNION {
+    } else if k == .Union { // OPUS-5.5: TypeKind member, was KIND_*
         fmt_union_at(b, data, info)
-    } else if k == KIND_FUNCTION {
+    } else if k == .Function { // OPUS-5.5: TypeKind member, was KIND_*
         fn_p := cast(^u64)data
         builder_push_string(b, info^.name)
         builder_push_string(b, "@")

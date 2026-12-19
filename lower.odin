@@ -505,7 +505,8 @@ type_index :: proc(l: ^Lowerer, tid: TypeId) -> u64 {
     return i
 }
 
-// the numbers gala sees as KIND_*. keep in sync with the constants.odin entries
+// OPUS-5.5: Gala sees these as the built-in enum TypeKind (TypeInfo.kind),
+// built from this list in main.odin, so there is nothing to keep in sync.
 TypeInfoKind :: enum u32 {
     Other   = 0,
     Int     = 1,
@@ -915,6 +916,12 @@ lower_stmt :: proc(fb: ^FnBuilder, id: StmtId) {
 
     case ContinueStmt:
         emit(fb, IRContinue{loop = innermost_loop(fb)})
+
+    // OPUS-5.5: the taken branch is emitted in place; the others never exist
+    case ComptimeIf:
+        if s.chosen >= 0 do for sid in s.branches[s.chosen].block.stmts do lower_stmt(fb, sid)
+
+    case ComptimeAssert: // OPUS-5.5: nothing at run time
     }
 }
 

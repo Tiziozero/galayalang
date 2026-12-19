@@ -366,6 +366,29 @@ clone_stmt :: proc(c: ^Context, id: StmtId) -> StmtId {
 
     case BreakStmt, ContinueStmt:
         return put_stmt(c, s, id)
+
+    // OPUS-5.5: every branch is copied and left undecided, so each generic
+    // instance picks its own branch
+    case ComptimeIf:
+        n := s
+        n.subject = clone_maybe_expr(c, s.subject)
+        n.branches = make([]ComptimeBranch, len(s.branches))
+        for b, i in s.branches {
+            nb := b
+            nb.cond = clone_maybe_expr(c, b.cond)
+            nb.values = make([]ExprId, len(b.values))
+            for v, j in b.values do nb.values[j] = clone_expr(c, v)
+            nb.block = clone_block(c, b.block)
+            n.branches[i] = nb
+        }
+        n.chosen = -1
+        n.decided = false
+        return put_stmt(c, n, id)
+
+    case ComptimeAssert: // OPUS-5.5
+        n := s
+        n.cond = clone_expr(c, s.cond)
+        return put_stmt(c, n, id)
     }
     panic("clone_stmt: unhandled variant")
 }

@@ -24,6 +24,8 @@ ModuleUnit :: struct {
 CgBackend :: enum { C }
 
 Context :: struct {
+    // ASTRA-6.2 Count front-end diagnostics and cap output on badly damaged files.
+    source_errors: int,
     program_name:       string,
     debug:              bool,
     backend:            CgBackend,
@@ -118,103 +120,53 @@ StructInstance :: struct {
     args: []TypeId,
     ty_id: TypeId,
 }
-FileLine :: struct {
-    line_number: int,
-    line:        string,
-    start:       int, // byte offset of this line's first char in the source
-    end:         int, // byte offset one past this line's last char (exclusive, no \n)
-}
-
-get_file_lines :: proc(file_name: string, span: Span, loc:=#caller_location) -> []FileLine {
-    allocator := context.allocator
-    src, ok := get_ctx().files[file_name]
+// ASTRA-6.2 Print one source line with a one-based byte column and a caret,
+// including at EOF. Keep literal tabs in the prefix so tab stops line up.
+source_excerpt :: proc(file: string, span: Span, message: string) {
+    src, ok := get_ctx().files[file]
     if !ok {
-        debugln(loc)
-        debugln("get_file_lines: unknown file:", file_name, span)
-        panic(fmt.tprintf("get_file_lines: unknown file %q", file_name))
+        fmt.eprintfln("%s: %s", file, message)
+        return
     }
-    if span.start < 0 || span.end > len(src) || span.start > span.end {
-        debugln(loc)
-        panic(fmt.tprintf("get_file_lines: invalid span %v for file %q (len %d)", span, file_name, len(src)))
+    at := clamp(span.start, 0, len(src))
+    line, start := 1, 0
+    for i in 0..<at {
+        if src[i] == '\n' { line += 1; start = i + 1 }
     }
-
-    lines := make([dynamic]FileLine, allocator)
-    line_no := 1
-    line_start := 0
-
-    for i := 0; i <= len(src); i += 1 {
-        at_end := i == len(src)
-        is_newline := !at_end && src[i] == '\n'
-
-        if is_newline || at_end {
-            line_end := i
-            byte_range_hits_span := line_start <= span.end && line_end >= span.start
-            if byte_range_hits_span {
-                append(&lines, FileLine{line_no, src[line_start:line_end], line_start, line_end})
-            }
-            if at_end do break
-            line_no += 1
-            line_start = i + 1
-        }
+    end := at
+    for end < len(src) && src[end] != '\n' do end += 1
+    if end > start && src[end-1] == '\r' do end -= 1
+    fmt.eprintfln("%s:%d:%d: %s", file, line, at-start+1, message)
+    fmt.eprintfln(" %5d | %s", line, src[start:end])
+    fmt.eprint("       | ")
+    for i in start..<min(at, end) {
+        if src[i] == '\t' { fmt.eprint("\t") } else { fmt.eprint(" ") }
     }
-
-    return lines[:]
+    fmt.eprint("^")
+    for _ in 1..<max(1, min(span.end, end)-at) do fmt.eprint("~")
+    fmt.eprintln()
 }
 
-highlight_lines_file_name :: proc(file_name:string, span:Span, loc := #caller_location) {
-    f := file_name
-    fmt.println(loc)
-    fmt.printfln("in \"%s\":", f);
-    lines := get_file_lines(f, span);
-    print_lines(lines, span);
+source_error :: proc(span: Span, message: string) {
+    source_excerpt(span.file_name, span, fmt.tprintf("error: %s", message))
+    get_ctx().source_errors += 1
+    if get_ctx().source_errors >= 20 {
+        fmt.eprintln("Stopping after 20 errors.")
+        os.exit(1)
+    }
 }
-highlight_lines_span :: proc(span:Span, loc := #caller_location) {
-    f := current_file
-    fmt.println(loc)
-    fmt.printfln("in \"%s\":", f);
-    lines := get_file_lines(f, span);
-    print_lines(lines, span);
+
+// ASTRA-6.2 Preserve existing highlight call sites while using Gala locations.
+highlight_lines_file_name :: proc(file_name: string, span: Span, loc := #caller_location) {
+    file := span.file_name if span.file_name != "" else file_name
+    source_excerpt(file, span, "")
 }
-highlight_lines_struct :: proc(span:Span, loc := #caller_location) {
-    f := span.file_name
-    fmt.println(loc)
-    fmt.printfln("in \"%s\":", span.file_name);
-    lines := get_file_lines(f, span, loc);
-    print_lines(lines, span);
+highlight_lines_struct :: proc(span: Span, loc := #caller_location) {
+    highlight_lines_file_name(current_file, span, loc)
 }
 highlight_lines :: proc {
     highlight_lines_file_name,
     highlight_lines_struct,
-}
-print_lines :: proc(lines: []FileLine, highlight: Span ) {
-    has_highlight := highlight.start != highlight.end
-
-    for l in lines {
-        fmt.printfln(" %5d | %s", l.line_number, l.line)
-        if !has_highlight do continue
-
-        // does the highlight span touch this line at all?
-        overlaps := highlight.start < l.end && highlight.end > l.start
-        if !overlaps do continue
-
-        // clip the span to this line's bounds, then convert to column offsets
-        col_start := max(highlight.start, l.start) - l.start
-        col_end   := min(highlight.end, l.end) - l.start
-        if col_end <= col_start {
-            col_end = col_start + 1 // guarantee at least one caret
-        }
-
-        gutter := "       | " // 5 digits + " | " prefix width, matches "%5d | "
-        builder := strings.builder_make(context.allocator)
-        strings.write_string(&builder, gutter)
-        for _ in 0..<col_start {
-            strings.write_rune(&builder, ' ')
-        }
-        for _ in 0..<(col_end - col_start) {
-            strings.write_rune(&builder, '^')
-        }
-        fmt.println(strings.to_string(builder))
-    }
 }
 new_stmt :: proc(stmt:=Stmt{}) -> StmtId {
     get_ctx := cast(^Context)context.user_ptr

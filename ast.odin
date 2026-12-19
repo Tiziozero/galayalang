@@ -245,9 +245,28 @@ Stmt :: union {
     ForLoop,
     BreakStmt,
     ContinueStmt,
+    ComptimeIf,     // OPUS-5.5: @if / @switch inside a function
+    ComptimeAssert, // OPUS-5.5: @assert inside a function
 }
 
 Block :: struct { stmts: []StmtId }
+
+// OPUS-5.5: @if / @switch inside a function body. Every branch is parsed;
+// the resolver picks one, and only that one is resolved, checked and lowered.
+// Names declared in it stay visible after it (no new scope).
+ComptimeBranch :: struct {
+    cond:   Maybe(ExprId), // @if / else if; nil for `else` and in a @switch
+    values: []ExprId,      // @switch `case a, b:`; empty for `case:`
+    block:  Block,
+}
+ComptimeIf :: struct {
+    subject:  Maybe(ExprId), // set for @switch
+    branches: []ComptimeBranch,
+    chosen:   int,           // resolver: index of the taken branch, -1 for none
+    decided:  bool,          // resolver: chosen is set
+}
+// OPUS-5.5: `@assert(cond)` / `@assert(cond, "message")`, in a body or at the top level.
+ComptimeAssert :: struct { cond: ExprId, message: string }
 
 VarDec :: struct {
     name:  string,
@@ -256,6 +275,8 @@ VarDec :: struct {
     // For parallel assignment temporaries, the captured destination pointer
     // provides the expected type before any stores take place.
     destination: Maybe(ExprId),
+    // OPUS-5.5: the subject temporary of `switch u.(type)`; it must be a named union.
+    variant_switch: bool,
 }
 Assignment :: struct {
     kind:         BinopKind,
@@ -319,6 +340,7 @@ Item :: union {
     ExternFnDec,
     GlobalVarDec,
     ConstDec,
+    ComptimeAssert, // OPUS-5.5: top-level @assert, checked once the module is resolved
 }
 
 StructField :: struct { name: string, t: TypeSpecifier, span: Span }

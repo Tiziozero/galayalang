@@ -1,0 +1,101 @@
+// OPUS-5.5: new file. Misused @if / @switch / @assert and the compile-time evaluator.
+
+//--- assert_with_message
+// error: Compile-time assertion failed: Pair must be 4 bytes
+struct Pair { a: i64 }
+@assert(@size_of(Pair) == 4, "Pair must be 4 bytes")
+fn main(): i32 { return 0 }
+
+//--- assert_without_message
+// error: Compile-time assertion failed.
+@assert(1 > 2)
+fn main(): i32 { return 0 }
+
+//--- assert_in_generic_instance
+// error: Compile-time assertion failed: T too big
+fn small::<$T>(x: T): T { @assert(@size_of(T) <= 4, "T too big"); return x }
+fn main(): i32 { a := small(1); return 0 }
+
+//--- toplevel_if_on_type_from_this_file
+// error: Type "Local" isn't known here
+struct Local { a: i64 }
+@if(@size_of(Local) == 8) { X :: 1 }
+fn main(): i32 { return 0 }
+
+//--- toplevel_if_on_constant_declared_below
+// error: "LATER" isn't known here
+@if(LATER) { X :: 1 }
+LATER :: true
+fn main(): i32 { return 0 }
+
+//--- size_of_a_value
+// error: needs a type, not a value
+fn main(): i32 { x := 1; @if(@size_of(x) == 8) { return 1 }; return 0 }
+
+//--- condition_not_bool
+// error: Expected a true/false condition, got an integer
+fn main(): i32 { @if(1) { return 1 }; return 0 }
+
+//--- variable_in_condition
+// error: "x" is a variable, not a compile-time constant
+fn main(): i32 { x := true; @if(x) { return 1 }; return 0 }
+
+//--- division_by_zero
+// error: Division by zero
+N :: 10 / 0
+fn main(): i32 { a := [N]i64{}; return 0 }
+
+//--- link_inside_function
+// error: @link only works between declarations
+fn main(): i32 { @link("m"); return 0 }
+
+//--- duplicate_case
+// error: Duplicate case `1`
+fn main(): i32 { @switch 1 { case 1: case 1: }; return 0 }
+
+//--- two_defaults
+// error: A @switch can only have one `case:`
+@switch 1 { case: case: }
+fn main(): i32 { return 0 }
+
+//--- unknown_directive_expression
+// error: Expected @type_id, @size_of or @type_info
+fn main(): i32 { x := @nope(1); return 0 }
+
+//--- unknown_directive
+// error: Expected @if, @switch, @assert or @link
+@size_of(i64)
+fn main(): i32 { return 0 }
+
+//--- constant_cycle
+// error: defined in terms of itself
+A :: B + 1
+B :: A + 1
+fn main(): i32 { @if(A == 1) { return 1 }; return 0 }
+
+//--- type_info_elem
+// error: only numbered when the program is built
+fn main(): i32 { @if(@type_info(i64).elem == 0) { return 1 }; return 0 }
+
+//--- different_enums
+// error: Can't compare a member of First with a member of Second
+enum First { x, y }
+enum Second { x, y }
+fn main(): i32 { @if(First.x == Second.x) { return 1 }; return 0 }
+
+//--- unknown_enum_member
+// error: Enum First has no member "z"
+enum First { x, y }
+fn main(): i32 { @switch First.x { case .z: return 1 }; return 0 }
+
+//--- mixed_types
+// error: Can't use == on an integer and a bool
+fn main(): i32 { @if(1 == true) { return 1 }; return 0 }
+
+//--- shift_out_of_range
+// error: Shift count 70 is out of range
+fn main(): i32 { @if(1 << 70 == 0) { return 1 }; return 0 }
+
+//--- taken_branch_is_checked
+// error: doesn't exist
+fn main(): i32 { @if(true) { this_does_not_exist() }; return 0 }

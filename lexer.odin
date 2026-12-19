@@ -1,5 +1,8 @@
 package main
 
+import "core:fmt"          // OPUS-5.5: character literal values
+import "core:unicode/utf8" // OPUS-5.5: non-ASCII character literals
+
 Span :: struct {
     file_name: string,
     start, end: int,
@@ -42,6 +45,8 @@ Keyword :: enum {
     Continue,
     Import,
     From,
+    Switch, // OPUS-5.5: `switch` statement
+    Case,   // OPUS-5.5: `case` label inside a switch
 }
 
 Token :: struct {
@@ -116,6 +121,8 @@ keyword_token :: proc(ident: string, span: Span) -> (tok: Token, ok: bool) {
     case "continue":  return Token{span=span, kind=.Keyword, kw=.Continue}, true
     case "import":    return Token{span=span, kind=.Keyword, kw=.Import}, true
     case "from":    return Token{span=span, kind=.Keyword, kw=.From}, true
+    case "switch":    return Token{span=span, kind=.Keyword, kw=.Switch}, true // OPUS-5.5: switch keyword
+    case "case":      return Token{span=span, kind=.Keyword, kw=.Case}, true   // OPUS-5.5: case keyword
     case "cast":      return Token{span=span, kind=.Cast, kw=.Invalid}, true
     case "transmute": return Token{span=span, kind=.Transmute, kw=.Invalid}, true
     case "len":       return Token{span=span, kind=.Len, kw=.Invalid}, true
@@ -154,15 +161,18 @@ lex_file :: proc(buf: []byte) -> [dynamic]Token {
         } else if c == '/' && byte_at(buf, i+1) == '*' {
             // block comment: skip to closing */
             start := i
-            i += 3
+            // ASTRA-6.2 Scan immediately after the opener, including empty comments.
+            i += 2
             for i + 1 < len(buf) && !(buf[i] == '*' && buf[i+1] == '/') {
+                if buf[i] == '\n' do pending_nl = true
                 i += 1
             }
             if i + 1 < len(buf) {
                 i += 2 // consume the closing */
             } else {
-                highlight_lines(current_file, Span{current_file, start, start + 2})
-                gala_panic("unterminated block comment")
+                // ASTRA-6.2 Report the opener and finish at EOF.
+                source_error(Span{current_file, start, start + 2}, "unterminated block comment")
+                i = len(buf)
             }
         } else if is_num(c) {
             start := i
@@ -174,13 +184,13 @@ lex_file :: proc(buf: []byte) -> [dynamic]Token {
                 for i < len(buf) && hex_digit_val(buf[i]) >= 0 {
                     i += 1
                 }
-                if i == digits_start {
-                    highlight_lines(current_file, Span{current_file, start, i})
-                    gala_panic("expected hexadecimal digits after 0x")
-                }
-                if i < len(buf) && is_alnum(buf[i]) {
-                    highlight_lines(current_file, Span{current_file, start, i + 1})
-                    gala_panic("invalid digit in hexadecimal literal")
+                // ASTRA-6.2 Consume the whole malformed literal and diagnose it once.
+                digits_end := i
+                for i < len(buf) && is_alnum(buf[i]) do i += 1
+                if digits_end == digits_start {
+                    source_error(Span{current_file, start, i}, "expected hexadecimal digits after 0x")
+                } else if digits_end < i {
+                    source_error(Span{current_file, start, i}, "invalid digit in hexadecimal literal")
                 }
             } else if c == '0' && (prefix == 'b' || prefix == 'B') {
                 i += 2
@@ -188,13 +198,13 @@ lex_file :: proc(buf: []byte) -> [dynamic]Token {
                 for i < len(buf) && (buf[i] == '0' || buf[i] == '1') {
                     i += 1
                 }
-                if i == digits_start {
-                    highlight_lines(current_file, Span{current_file, start, i})
-                    gala_panic("expected binary digits after 0b")
-                }
-                if i < len(buf) && is_alnum(buf[i]) {
-                    highlight_lines(current_file, Span{current_file, start, i + 1})
-                    gala_panic("invalid digit in binary literal")
+                // ASTRA-6.2 Consume the whole malformed literal and diagnose it once.
+                digits_end := i
+                for i < len(buf) && is_alnum(buf[i]) do i += 1
+                if digits_end == digits_start {
+                    source_error(Span{current_file, start, i}, "expected binary digits after 0b")
+                } else if digits_end < i {
+                    source_error(Span{current_file, start, i}, "invalid digit in binary literal")
                 }
             } else {
                 // decimal integer / floating-point literal
@@ -237,24 +247,105 @@ lex_file :: proc(buf: []byte) -> [dynamic]Token {
             } else {
                 append(&tokens, Token{span=span, kind=.Ident, text=ident})
             }
+        } else if c == '\'' {
+            // OPUS-5.5: character literal. 'a' is the number 97, an untyped
+            // integer like in C and Odin, so it works anywhere a number does:
+            // `s[i] == 'a'`, `c: byte = 'a'`, switch cases, @if conditions.
+            // Same escapes as strings, plus \'. A non-ASCII character gives its
+            // Unicode code point ('é' is 233). The token is a Number holding the
+            // value, so nothing after the lexer needs to know about chars.
+            start := i
+            i += 1 // opening quote
+            value, count := 0, 0
+            bad := false
+            for i < len(buf) && buf[i] != '\'' && buf[i] != '\n' {
+                ch := buf[i]
+                v := 0
+                if ch == '\\' {
+                    if i + 1 >= len(buf) || buf[i+1] == '\n' {
+                        source_error(Span{current_file, i, i + 1}, "unterminated escape sequence")
+                        i += 1
+                        bad = true
+                        break
+                    }
+                    switch buf[i+1] {
+                    case 'n':  v = '\n'
+                    case 't':  v = '\t'
+                    case 'r':  v = '\r'
+                    case '0':  v = 0
+                    case '\\': v = '\\'
+                    case '\'': v = '\''
+                    case '"':  v = '"'
+                    case 'x':
+                        if i + 3 >= len(buf) || hex_digit_val(buf[i+2]) < 0 || hex_digit_val(buf[i+3]) < 0 {
+                            source_error(Span{current_file, i, i + 2}, "expected two hex digits after \\x")
+                            bad = true
+                        } else {
+                            v = hex_digit_val(buf[i+2]) * 16 + hex_digit_val(buf[i+3])
+                            i += 2
+                        }
+                    case:
+                        source_error(Span{current_file, i, i + 2}, "unknown escape sequence")
+                        bad = true
+                    }
+                    i += 2
+                } else if ch < 0x80 {
+                    v = int(ch)
+                    i += 1
+                } else {
+                    r, size := utf8.decode_rune(buf[i:])
+                    if r == utf8.RUNE_ERROR && size <= 1 {
+                        source_error(Span{current_file, i, i + 1}, "invalid UTF-8 in character literal")
+                        bad = true
+                    }
+                    v = int(r)
+                    i += max(size, 1)
+                }
+                if count == 0 do value = v
+                count += 1
+            }
+            span := Span{current_file, start, i}
+            if i >= len(buf) || buf[i] == '\n' {
+                // leave the newline for the outer scanner
+                if !bad do source_error(span, "unterminated character literal")
+                bad = true
+            } else {
+                i += 1 // closing quote
+                span.end = i
+                if !bad && count == 0 {
+                    source_error(span, "empty character literal")
+                    bad = true
+                } else if !bad && count > 1 {
+                    source_error(span, "a character literal holds one character; use \"...\" for a string")
+                    bad = true
+                }
+            }
+            if bad do value = 0
+            append(&tokens, Token{span = span, kind = .Number, text = fmt.aprintf("%d", value)})
         } else if c == '"' {
             start := i
             i += 1 // consume opening quote
 
             out := make([dynamic]byte, context.allocator)
 
+            // ASTRA-6.2 Distinguish an ordinary EOF from an already reported escape.
+            boundary_error := false
             for i < len(buf) && buf[i] != '"' {
                 ch := buf[i]
 
                 if ch == '\n' {
-                    highlight_lines(current_file, Span{current_file, start, i})
-                    gala_panic("unterminated string literal (hit newline)")
+                    // ASTRA-6.2 Leave the newline for the outer scanner.
+                    source_error(Span{current_file, start, i}, "unterminated string literal (hit newline)")
+                    break
                 }
 
                 if ch == '\\' {
-                    if i + 1 >= len(buf) {
-                        highlight_lines(current_file, Span{current_file, i, i + 1})
-                        gala_panic("unterminated escape sequence")
+                    // ASTRA-6.2 Preserve string boundaries while recovering from bad escapes.
+                    if i + 1 >= len(buf) || buf[i+1] == '\n' {
+                        source_error(Span{current_file, i, i + 1}, "unterminated escape sequence")
+                        i += 1
+                        boundary_error = true
+                        break
                     }
                     esc := buf[i+1]
                     switch esc {
@@ -278,21 +369,18 @@ lex_file :: proc(buf: []byte) -> [dynamic]Token {
                         i += 2
                     case 'x':
                         // \xNN: exactly two hex digits
-                        if i + 3 >= len(buf) {
-                            highlight_lines(current_file, Span{current_file, i, len(buf)})
-                            gala_panic("truncated \\x escape sequence")
+                        if i + 3 >= len(buf) || hex_digit_val(buf[i+2]) < 0 || hex_digit_val(buf[i+3]) < 0 {
+                            source_error(Span{current_file, i, i + 2}, "expected two hex digits after \\x")
+                            i += 2
+                            continue
                         }
                         hi := hex_digit_val(buf[i+2])
                         lo := hex_digit_val(buf[i+3])
-                        if hi < 0 || lo < 0 {
-                            highlight_lines(current_file, Span{current_file, i, i + 4})
-                            gala_panic("invalid hex digits in \\x escape")
-                        }
                         append(&out, byte(hi * 16 + lo))
                         i += 4
                     case:
-                        highlight_lines(current_file, Span{current_file, i, i + 2})
-                        gala_panic("unknown escape sequence")
+                        source_error(Span{current_file, i, i + 2}, "unknown escape sequence")
+                        i += 2
                     }
                 } else {
                     append(&out, ch)
@@ -301,9 +389,8 @@ lex_file :: proc(buf: []byte) -> [dynamic]Token {
             }
 
             if i >= len(buf) {
-                highlight_lines(current_file, Span{current_file, start, i})
-                gala_panic("unterminated string literal (hit EOF)")
-            } else {
+                if !boundary_error do source_error(Span{current_file, start, i}, "unterminated string literal (hit EOF)")
+            } else if buf[i] == '"' {
                 i += 1 // consume closing quote
             }
 

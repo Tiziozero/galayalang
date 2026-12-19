@@ -2,6 +2,7 @@ package main
 
 import "core:fmt"
 import "core:slice"
+import "core:strings" // OPUS-5.5: fold_const_int trims messages
 
 v := 0
 
@@ -415,6 +416,7 @@ forward_items :: proc(s: ^ModuleScope, items: []ItemId) {
             check_undeclared(s, i.new_name, get_span(id))
             s.ty_pending[i.new_name] = id
         }
+        case ComptimeAssert: {} // OPUS-5.5: declares nothing; checked in resolve_module_ast
         case: debugln(i); panic("impl")
         }
     }
@@ -1468,63 +1470,34 @@ resolve_stmt :: proc(s: ^Scope, id: StmtId) {
     }
     case ExprId: resolve_expr(s, i)
     case BreakStmt, ContinueStmt: {}
+    // OPUS-5.5: decide a body @if / @switch now and resolve only the taken
+    // branch. It shares the enclosing scope, so its names stay visible after it.
+    // In a generic function this runs once per instance, with T known.
+    case ComptimeIf: {
+        node := i
+        chosen, err := ct_choose(CtEnv{scope = s}, node)
+        if err.msg != "" do ct_report(err)
+        node.chosen = chosen
+        node.decided = true
+        get_stmt(id)^ = node
+        if chosen >= 0 {
+            for st in node.branches[chosen].block.stmts do resolve_stmt(s, st)
+        }
+    }
+    case ComptimeAssert: ct_check_assert(CtEnv{scope = s}, i, get_span(id)) // OPUS-5.5
     case: debugln(i); panic("Impl")
     }
 }
 
-// Evaluates an integer constant expression: literals, unary `-`, and
-// + - * / % & | ^ << >>. Named constants are already inlined by resolve_expr,
-// so resolve first, then fold the tree. `why` explains a failure.
+// OPUS-5.5: integer constants (array sizes, enum values) now go through the
+// compile-time evaluator in comptime.odin, so they can use @size_of,
+// comparisons, casts and the rest. It replaces the integer-only fold_int_node.
+// `why` explains a failure.
 fold_const_int :: proc(s: ^Scope, id: ExprId) -> (v: i64, ok: bool, why: string) {
-    resolve_expr(s, id)
-    return fold_int_node(id)
-}
-
-fold_int_node :: proc(id: ExprId) -> (v: i64, ok: bool, why: string) {
-    #partial switch e in get_expr(id) {
-    case Number:
-        n, good := parse_integer_literal(e.text) // floats like 0.5 fail here
-        if !good do return 0, false, "not an integer literal"
-        return n, true, ""
-
-    case UnNegative:
-        x, xok, xwhy := fold_int_node(e.expr)
-        if !xok do return 0, false, xwhy
-        if x == min(i64) do return 0, false, "overflow"
-        return -x, true, ""
-
-    case Binop:
-        l, lok, lwhy := fold_int_node(e.left)
-        if !lok do return 0, false, lwhy
-        r, rok, rwhy := fold_int_node(e.right)
-        if !rok do return 0, false, rwhy
-
-        #partial switch e.kind {
-        case .Addition:
-            if (r > 0 && l > max(i64) - r) || (r < 0 && l < min(i64) - r) do return 0, false, "overflow"
-            return l + r, true, ""
-        case .Subtraction:
-            if (r < 0 && l > max(i64) + r) || (r > 0 && l < min(i64) + r) do return 0, false, "overflow"
-            return l - r, true, ""
-        case .Multiply:
-            if (l == -1 && r == min(i64)) || (r == -1 && l == min(i64)) do return 0, false, "overflow"
-            p := l * r
-            if l != 0 && p / l != r do return 0, false, "overflow"
-            return p, true, ""
-        case .Divide, .Modulo:
-            if r == 0 do return 0, false, "division by zero"
-            if l == min(i64) && r == -1 do return 0, false, "overflow"
-            return (l / r if e.kind == .Divide else l % r), true, ""
-        case .BitAnd: return l & r, true, ""
-        case .BitOr:  return l | r, true, ""
-        case .BitXor: return l ~ r, true, ""
-        case .ShiftLeft, .ShiftRight:
-            if r < 0 || r >= 64 do return 0, false, "shift count out of range"
-            return (l << u64(r) if e.kind == .ShiftLeft else l >> u64(r)), true, ""
-        }
-        return 0, false, "operator not allowed in a constant integer"
-    }
-    return 0, false, "not a constant integer expression"
+    value, err := ct_eval(CtEnv{scope = s}, id)
+    if err.msg != "" do return 0, false, strings.trim_suffix(err.msg, ".") // callers add their own full stop
+    if n, is_int := value.(i64); is_int do return n, true, ""
+    return 0, false, fmt.aprintf("expected an integer, got %s", ct_kind_name(value))
 }
 
 // The size of `[N]T` / `[N]T{...}`. `size` is what the parser already set (a
@@ -1615,6 +1588,11 @@ resolve_enum_body :: proc(
 }
 resolve_items :: proc(s: ^ModuleScope, items: []ItemId) {
     ctx := get_ctx();
+    // OPUS-5.5: function bodies are resolved after every other item in the
+    // module, so @size_of, @if and @assert in a body see every type, even
+    // one declared below the function.
+    PendingBody :: struct { id: ItemId, oid: ObjId, scope: Scope }
+    bodies := make([dynamic]PendingBody)
     for id in items {
         item := get_item(id)
         #partial switch i in item {
@@ -1632,11 +1610,7 @@ resolve_items :: proc(s: ^ModuleScope, items: []ItemId) {
                 // resolve and typecheck again after everything
                 continue;
             }
-            for stmt in i.block.stmts {
-                resolve_stmt(&fn_scope, stmt)
-            }
-            delete_key(&s.obj_forward, i.name)
-            s.objects[i.name] = oid
+            append(&bodies, PendingBody{id, oid, fn_scope}) // OPUS-5.5: body resolved below
         }
         case ExternFnDec: {
             // resolve args, first, resolve return type, resolve body
@@ -1715,6 +1689,7 @@ resolve_items :: proc(s: ^ModuleScope, items: []ItemId) {
         case TypeAlias: {
             s.ty_exports[i.new_name] = resolve_alias(s, id)
         }
+        case ComptimeAssert: {} // OPUS-5.5: checked in resolve_module_ast, once every type is complete
         case EnumDec: {
             tid, ok := ctx.item_types[id]; assert(ok)
             base, variants := resolve_enum_body(s, i.backing, i.members, get_span(id), i.name)
@@ -1734,6 +1709,13 @@ resolve_items :: proc(s: ^ModuleScope, items: []ItemId) {
         }
         case: panic("impl")
         }
+    }
+    // OPUS-5.5: second pass, see the top of this procedure
+    for &b in bodies {
+        f := get_item(b.id).(FnDec)
+        for stmt in f.block.stmts do resolve_stmt(&b.scope, stmt)
+        delete_key(&s.obj_forward, f.name)
+        s.objects[f.name] = b.oid
     }
 }
 resolve_module_ast :: proc(ast: ^AST, path: string) -> ModId {
@@ -1768,6 +1750,13 @@ resolve_module_ast :: proc(ast: ^AST, path: string) -> ModId {
                 highlight_lines(get_span(id))
                 gala_panicf("Variant {} needs a sized payload. Use a pointer for recursion.", variant.name)
             }
+        }
+    }
+
+    // OPUS-5.5: top-level @assert, now that every declaration is complete
+    for id in ast.items {
+        if a, is_assert := get_item(id).(ComptimeAssert); is_assert {
+            ct_check_assert(CtEnv{scope = &decs.scope}, a, get_span(id))
         }
     }
 

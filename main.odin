@@ -91,9 +91,13 @@ handle_file :: proc(from, file_name: string) -> string {
     p := current_file;
     current_file = resolved;
 
+    // ASTRA-6.2 A recovered file is diagnostic-only. Never resolve a partial AST.
+    before := get_ctx().source_errors
     tokens := lex_file(data)
+    if get_ctx().source_errors != before do os.exit(1)
     ast := new(AST)
     ast^ = parse_tokens(resolved, tokens[:])
+    if get_ctx().source_errors != before do os.exit(1)
     mid := resolve_module_ast(ast, resolved)
     typecheck_module(ast, mid, resolved)
     // append(&get_ctx().units, ModuleUnit{ast = ast, mod = mid, file = resolved})
@@ -653,9 +657,21 @@ main :: proc() {
     new_builtin_type(&ctx, Type{name="TypeField", kind=.Struct, structure={fields=tf_fields}})
     type_field_ty, _ := scope_find_type(&ctx.base_mod, "TypeField")
 
+    // OPUS-5.5: TypeInfo.kind is the built-in enum TypeKind (base i64, so the
+    // table layout is unchanged). Its members come from TypeInfoKind in
+    // lower.odin, so the two can't drift apart: TypeKind.Int, .String, ...
+    kind_variants := make([]EnumVariant, len(TypeInfoKind))
+    for k, index in TypeInfoKind {
+        kind_variants[index] = EnumVariant{name = fmt.aprintf("%v", k), value = i64(k)}
+    }
+    kind_ty := Type{name = "TypeKind", kind = .Enum}
+    kind_ty.enumeration = {is_anonymous = false, base = i64_ty, variants = kind_variants}
+    new_builtin_type(&ctx, kind_ty)
+    type_kind_ty, _ := scope_find_type(&ctx.base_mod, "TypeKind")
+
     ti_fields := make([]Field, 6)
     ti_fields[0] = Field{"name",   string_ty}
-    ti_fields[1] = Field{"kind",   i64_ty}
+    ti_fields[1] = Field{"kind",   type_kind_ty} // OPUS-5.5: was i64
     ti_fields[2] = Field{"size",   i64_ty}
     ti_fields[3] = Field{"elem",   i64_ty}
     ti_fields[4] = Field{"count",  i64_ty}

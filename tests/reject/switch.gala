@@ -1,0 +1,56 @@
+// OPUS-5.5: new file. Misused `switch` and `.(type)`.
+union Event { reading: i64, message: string }
+alias Raw = union { a: i64, b: f64 }
+
+//--- duplicate_case
+// error: Duplicate case `1`
+fn main(): i32 { n := 1; switch n { case 1: case 1: }; return 0 }
+
+//--- duplicate_variant
+// error: Duplicate case `.reading`
+fn main(): i32 { e := Event{reading = 1}; switch e.(type) { case .reading: case .reading: }; return 0 }
+
+//--- two_defaults
+// error: only have one `case:`
+fn main(): i32 { n := 1; switch n { case: case: }; return 0 }
+
+//--- type_outside_switch
+// error: `.(type)` only works as a switch subject
+fn main(): i32 { e := Event{reading = 1}; x := e.(type); return 0 }
+
+//--- value_in_variant_switch
+// error: each case names a variant
+fn main(): i32 { e := Event{reading = 1}; switch e.(type) { case 1: }; return 0 }
+
+//--- unknown_variant
+// error: Unknown variant
+fn main(): i32 { e := Event{reading = 1}; switch v := e.(type) { case .nope: }; return 0 }
+
+//--- raw_union
+// error: `.(type)` needs a named union
+fn main(): i32 { r := Raw{a = 1}; switch r.(type) { case .a: }; return 0 }
+
+//--- integer_subject
+// error: `.(type)` needs a named union
+fn main(): i32 { n := 1; switch n.(type) { case .a: }; return 0 }
+
+//--- binding_without_type
+// error: needs a union subject with `.(type)`
+fn main(): i32 { n := 1; switch v := n { case 1: }; return 0 }
+
+//--- binding_shadows
+// error: shadowing
+fn main(): i32 { e := Event{reading = 1}; v := 0; switch v := e.(type) { case .reading: }; return 0 }
+
+//--- stray_case
+// error: `case` is only valid inside a `switch
+fn main(): i32 { case 1: return 0 }
+
+//--- not_a_case
+// error: Expected `case` or `}`
+fn main(): i32 { n := 1; switch n { n = 2 }; return 0 }
+
+//--- missing_return_without_default
+// error: not every path returns
+fn f(n: i64): i64 { switch n { case 1: return 1 } }
+fn main(): i32 { return 0 }

@@ -1,6 +1,8 @@
 package main
 
 import "core:path/filepath"
+// ASTRA-6.2 Use the platform C runtime for parser-local recovery checkpoints.
+import "core:c/libc"
 
 import "core:strings"
 import "core:fmt"
@@ -11,6 +13,16 @@ Parser :: struct {
     i:      int,
 
     ignore_struct_lit: bool,
+    // OPUS-5.5: set while parsing a switch subject, so `u.(type)` may end it.
+    switch_header: bool,
+    // OPUS-5.5: what top-level @if / @switch / @link conditions can see while
+    // the file is being read: `::` constants declared above in this file, and
+    // the names brought in by imports above (ct_scope, whose parent holds the
+    // built-in types).
+    consts:   map[string]ExprId,
+    ct_scope: Scope,
+    // ASTRA-6.2 Nested statements and imports each use their own recovery target.
+    recovery: ^libc.jmp_buf,
 }
 
 // ===========================================================================
@@ -41,10 +53,10 @@ span_between :: proc(a, b: Span) -> Span {
     return Span{file_name=a.file_name, start=a.start, end=b.end}
 }
 
-// Highlight `span` and abort.
-fail_at :: proc(span: Span, msg: string) -> ! {
-    highlight_lines(cur_file(), span)
-    gala_panic(msg)
+// ASTRA-6.2 Abandon only the current syntax rule and resume in its enclosing list.
+fail_at :: proc(p: ^Parser, span: Span, msg: string) -> ! {
+    source_error(span, msg)
+    libc.longjmp(p.recovery, 1)
 }
 
 new_list :: proc($T: typeid) -> [dynamic]T {
@@ -135,24 +147,24 @@ accept_symbol :: proc(p: ^Parser, s: string) -> bool {
     return false
 }
 
-expect_symbol :: proc(p: ^Parser, str: string, loc:=#caller_location) -> Token {
-    c := current_token(p)
-    if c.kind != .Symbol {
-        highlight_lines(cur_file(), c.span, loc)
-        gala_panicf("Expected symbol \"{}\", got: {}", str, c)
-    }
-    if c.text != str {
-        highlight_lines(cur_file(), c.span, loc)
-        gala_panic("Expected", str, "got:", c.text)
+// ASTRA-6.2 Describe the spelling in the source, including a readable EOF.
+token_description :: proc(p: ^Parser) -> string {
+    t := current_token(p)
+    if t.kind == .EOF do return "end of file"
+    src := get_ctx().files[p.file]
+    return fmt.tprintf("%q", src[t.span.start:t.span.end])
+}
+
+expect_symbol :: proc(p: ^Parser, str: string) -> Token {
+    if !is_symbol(current_token(p), str) {
+        fail_at(p, current_token(p).span, fmt.tprintf("Expected %q, found %s.", str, token_description(p)))
     }
     return consume_token(p)
 }
 
 expect_ident :: proc(p: ^Parser) -> Token {
-    c := current_token(p)
-    if c.kind != .Ident {
-        highlight_lines(cur_file(), c.span)
-        gala_panic("Expected ident got:", c)
+    if current_token(p).kind != .Ident {
+        fail_at(p, current_token(p).span, fmt.tprintf("Expected an identifier, found %s.", token_description(p)))
     }
     return consume_token(p)
 }
@@ -275,6 +287,14 @@ parse_nested_expr :: proc(p: ^Parser) -> ExprId {
 // start of an expression (so `a == Foo{}` and `"abc"[0]` don't parse).
 parse_expr :: proc(p: ^Parser) -> ExprId {
     cur := current_token(p)
+    // ASTRA-6.2 A fresh declaration on the next line cannot supply a missing RHS.
+    prev := peek_token(p, -1)
+    if cur.nl_before && cur.kind == .Ident && is_symbol(next_token(p), ":=") &&
+       (is_symbol(prev, ":=") || is_symbol(prev, "=")) {
+        end := prev_token_span(p)
+        end.start = end.end
+        fail_at(p, end, "Expected an expression before the next declaration.")
+    }
     aggregate_lit_ok := !p.ignore_struct_lit
 
     switch {
@@ -286,7 +306,7 @@ parse_expr :: proc(p: ^Parser) -> ExprId {
     case is_symbol(cur, "["):
         return parse_array_lit(p)
     case is_symbol(cur, "{"):
-        fail_at(cur.span, "`{}` zero-initialiser isn't implemented yet.")
+        fail_at(p, cur.span, "`{}` zero-initialiser isn't implemented yet.")
     case cur.kind == .String:
         s := consume_token(p)
         return add_expr(String{s=s.text}, s.span)
@@ -319,14 +339,14 @@ parse_aggregate_lit :: proc(p: ^Parser) -> ExprId {
     for !is_symbol(current_token(p), "}") {
         cur := current_token(p)
         if cur.kind == .Ident && is_symbol(next_token(p), "=") {
-            if len(positional) > 0 do fail_at(cur.span, MIXED_FIELDS_MSG)
+            if len(positional) > 0 do fail_at(p, cur.span, MIXED_FIELDS_MSG)
             fname := expect_ident(p)
             consume_token(p) // "="
             expr := parse_nested_expr(p)
-            if fname.text in fields do fail_at(fname.span, "duplicate fields.")
+            if fname.text in fields do fail_at(p, fname.span, "duplicate fields.")
             fields[fname.text] = {expr, fname.span}
         } else {
-            if len(fields) > 0 do fail_at(cur.span, MIXED_FIELDS_MSG)
+            if len(fields) > 0 do fail_at(p, cur.span, MIXED_FIELDS_MSG)
             expr := parse_nested_expr(p)
             append(&positional, FieldInit{expr, span_of(expr)})
         }
@@ -359,7 +379,7 @@ parse_array_lit :: proc(p: ^Parser) -> ExprId {
 
     // with a constant-expression size the resolver does this check
     if size_expr == nil && len(elems) > size {
-        fail_at(span, "too many elements in array initialiser")
+        fail_at(p, span, "too many elements in array initialiser")
     }
 
     init: []ExprId // nil for `{}`
@@ -398,7 +418,7 @@ parse_array_size :: proc(p: ^Parser) -> (size: int, expr: Maybe(ExprId)) {
     if n.kind == .Number && is_symbol(next_token(p), "]") {
         consume_token(p)
         size64, ok := parse_integer_literal(n.text)
-        if !ok do fail_at(n.span, "Invalid array size.")
+        if !ok do fail_at(p, n.span, "Invalid array size.")
         return int(size64), nil
     }
     return 0, parse_binop(p, 0)
@@ -480,6 +500,14 @@ parse_postfix :: proc(p: ^Parser) -> ExprId {
         } else if is_symbol(current_token(p), "(") && !current_token(p).nl_before {
             t = parse_call(p, t)
         } else if is_symbol(current_token(p), ".") {
+            // OPUS-5.5: `u.(type)` ends the subject of a variant switch; parse_switch eats it.
+            if is_type_suffix_at(p, 0) {
+                if !p.switch_header {
+                    fail_at(p, current_token(p).span,
+                        "`.(type)` only works as a switch subject: `switch v := u.(type) { case .name: ... }`.")
+                }
+                break
+            }
             consume_token(p)
             ident := expect_ident(p)
             t = add_expr(
@@ -505,6 +533,7 @@ parse_primary :: proc(p: ^Parser) -> ExprId {
     case .Symbol:
         if tok.text == "(" do return parse_paren_expr(p)
         if tok.text == "." do return parse_implicit_selector(p)
+        if tok.text == "@" do return parse_comptime_expr(p) // OPUS-5.5: @type_id / @size_of / @type_info
     case .Ident:
         consume_token(p)
         return add_expr(Symbol{tok.text}, tok.span)
@@ -543,7 +572,7 @@ parse_primary :: proc(p: ^Parser) -> ExprId {
         close := expect_symbol(p, ")")
         return add_expr(SizeOf{t=t, expr=ex}, span_between(tok.span, close.span))
     }
-    fail_at(tok.span, "invalid primary token")
+    fail_at(p, tok.span, fmt.tprintf("Expected an expression, found %s (invalid primary token).", token_description(p)))
 }
 
 // `.RED`: an enum member, the enum type comes from the expected type.
@@ -552,7 +581,7 @@ parse_primary :: proc(p: ^Parser) -> ExprId {
 parse_implicit_selector :: proc(p: ^Parser) -> ExprId {
     dot := consume_token(p) // "."
     if current_token(p).kind != .Ident {
-        fail_at(current_token(p).span, "Expected an enum member name after `.`.")
+        fail_at(p, current_token(p).span, "Expected an enum member name after `.`.")
     }
     ident := consume_token(p)
     return add_expr(ImplicitSelector{field=ident.text}, span_between(dot.span, ident.span))
@@ -581,7 +610,7 @@ parse_call :: proc(p: ^Parser, target: ExprId) -> ExprId {
             arg.name_span = n.span
             seen_named = true
         } else if seen_named {
-            fail_at(current_token(p).span, "Positional arguments can't come after named arguments.")
+            fail_at(p, current_token(p).span, "Positional arguments can't come after named arguments.")
         }
         arg.expr = parse_nested_expr(p)
         append(&args, arg)
@@ -634,23 +663,42 @@ parse_fn_lit :: proc(p: ^Parser) -> ExprId {
 
     end_pos: int
     if is_fat_arrow(p) {
-        consume_fat_arrow(p)
-        e := parse_expr(p)
-        end_pos = span_of(e).end
-
-        ret_id := add_stmt(Return{expr=e}, span_of(e))
-        stmts := new_list(StmtId)
-        append(&stmts, ret_id)
-        lit.block = Block{stmts=stmts[:]}
+        // OPUS-5.5: shared with named functions, see parse_arrow_body
+        lit.block, end_pos = parse_arrow_body(p, lit.signature)
     } else if is_symbol(current_token(p), "{") {
         lit.block = parse_block(p)
         end_pos = prev_token_span(p).end // the closing "}"
     } else {
-        fail_at(current_token(p).span, "Expected '{' or '=>' after function literal signature.")
+        fail_at(p, current_token(p).span, "Expected '{' or '=>' after function literal signature.")
     }
 
     lit.span = {start=kw.span.start, end=end_pos}
     return add_expr(lit, lit.span)
+}
+
+// OPUS-5.5: `=> expr` body, shared by `fn name(..)` and `fn(..)` literals. The current
+// token is the arrow. With a result type the expression is returned
+// (`=> a, b` returns several values); without one it is run as a statement,
+// so `fn log(x: int) => println(x)` works. Returns the body and where it ends.
+parse_arrow_body :: proc(p: ^Parser, sig: FnDecSignature) -> (Block, int) {
+    consume_fat_arrow(p)
+    e := parse_expr(p)
+    stmts := new_list(StmtId)
+
+    if sig.ret_ty == nil {
+        append(&stmts, add_stmt(Stmt(e), span_of(e)))
+        return Block{stmts=stmts[:]}, span_of(e).end
+    }
+
+    multiple := is_symbol(current_token(p), ",")
+    if multiple {
+        values := parse_value_tail(p, e)
+        parts := make([]FieldInit, len(values))
+        for value, i in values do parts[i] = FieldInit{value, span_of(value)}
+        e = add_expr(AggregateLit{positional=parts}, span_between(span_of(e), prev_token_span(p)))
+    }
+    append(&stmts, add_stmt(Return{expr=e, multiple=multiple}, span_of(e)))
+    return Block{stmts=stmts[:]}, span_of(e).end
 }
 
 // Current token is an ident followed by `::<`: how many tokens ahead is the
@@ -735,7 +783,7 @@ parse_type_args :: proc(p: ^Parser) -> ([]TypeSpecifier, Span) {
         if !accept_symbol(p, ",") do break
     }
     close := current_token(p)
-    if len(list) == 0 do fail_at(close.span, "Expected at least one type argument.")
+    if len(list) == 0 do fail_at(p, close.span, "Expected at least one type argument.")
     expect_close_angle(p)
     return list[:], Span{file_name=current_file, start=start, end=close.span.end}
 }
@@ -754,7 +802,7 @@ parse_generic_params :: proc(p: ^Parser) -> []GenericParam {
         append(&list, GenericParam{name=n.text, span=n.span})
         if !accept_symbol(p, ",") do break
     }
-    if len(list) == 0 do fail_at(current_token(p).span, "Expected at least one type parameter name.")
+    if len(list) == 0 do fail_at(p, current_token(p).span, "Expected at least one type parameter name.")
     expect_close_angle(p)
     return list[:]
 }
@@ -884,7 +932,7 @@ parse_type :: proc(p: ^Parser) -> TypeSpecifier {
         consume_token(p)
         return AnySpecifier{span=tok.span}
     }
-    fail_at(tok.span, "Invalid token in type specifier.")
+    fail_at(p, tok.span, "Invalid token in type specifier.")
 }
 
 // `Name` or `Name::<args>` (generic struct instance)
@@ -897,7 +945,7 @@ parse_named_type :: proc(p: ^Parser) -> TypeSpecifier {
     for _ in 0..<tb do consume_token(p) // "::<"
 
     if is_symbol(current_token(p), ">") {
-        fail_at(current_token(p).span, "Expected at least one generic argument.")
+        fail_at(p, current_token(p).span, "Expected at least one generic argument.")
     }
     args := new_list(TypeSpecifier)
     for {
@@ -952,7 +1000,7 @@ parse_enum_body :: proc(p: ^Parser) -> (backing: ^TypeSpecifier, members: []Enum
     for !is_symbol(current_token(p), "}") {
         n := expect_ident(p)
         for m in out {
-            if m.name == n.text do fail_at(n.span, "Duplicate enum member.")
+            if m.name == n.text do fail_at(p, n.span, "Duplicate enum member.")
         }
         value: Maybe(ExprId)
         if accept_symbol(p, "=") {
@@ -964,7 +1012,7 @@ parse_enum_body :: proc(p: ^Parser) -> (backing: ^TypeSpecifier, members: []Enum
     close = current_token(p)
     expect_symbol(p, "}")
     if len(out) == 0 {
-        fail_at(span_between(open.span, close.span), "An enum needs at least one member.")
+        fail_at(p, span_between(open.span, close.span), "An enum needs at least one member.")
     }
     return backing, out[:], close
 }
@@ -980,8 +1028,8 @@ parse_block :: proc(p: ^Parser) -> Block {
     stmts := new_list(StmtId)
     for !is_symbol(current_token(p), "}") && current_token(p).kind != .EOF {
         if accept_symbol(p, ";") do continue // stray `;`
-        last := parse_stmt(p, &stmts)
-        append(&stmts, last)
+        // ASTRA-6.2 Resume at the next statement after malformed input.
+        parse_list_entry(p, nil, &stmts, true)
     }
     expect_symbol(p, "}")
     p.ignore_struct_lit = prev
@@ -1003,8 +1051,166 @@ parse_stmt :: proc(p: ^Parser, prefix: ^[dynamic]StmtId) -> StmtId {
     case is_kw(tok, .For):      return parse_for(p)
     case is_kw(tok, .Break), is_kw(tok, .Continue):
         return parse_loop_jump(p)
+    case is_kw(tok, .Switch):   return parse_switch(p, prefix) // OPUS-5.5: switch statement
+    case is_symbol(tok, "@"):   return parse_comptime_stmt(p)  // OPUS-5.5: @if / @switch / @assert in a body
+    case is_kw(tok, .Case):                                    // OPUS-5.5: clear error for a stray case
+        fail_at(p, tok.span, "`case` is only valid inside a `switch { ... }`.")
     }
     return parse_expr_stmt(p, prefix)
+}
+
+// OPUS-5.5: is the token n ahead the start of `.(type)`?
+is_type_suffix_at :: proc(p: ^Parser, n: int) -> bool {
+    return is_symbol(peek_token(p, n), ".") &&
+           is_symbol(peek_token(p, n + 1), "(") &&
+           peek_token(p, n + 2).kind == .Ident && peek_token(p, n + 2).text == "type" &&
+           is_symbol(peek_token(p, n + 3), ")")
+}
+
+// OPUS-5.5: the `switch` statement.
+//
+//   switch x { case 1, 2: a(); case .idle: b(); case: c() }
+//   switch v := event.(type) { case .reading: use(v.channel); case: other() }
+//
+// No fallthrough: the first matching case runs, then the switch is done.
+// `case:` is the default and may sit anywhere. The subject is evaluated once.
+// `break`/`continue` in a case refer to the enclosing loop.
+//
+// With `.(type)` the subject must be a named (tagged) union and every case
+// names variants. With `v :=`, a case naming one variant binds v to that
+// variant's payload; a case naming several, and `case:`, bind v to the union.
+//
+// It is lowered here into what already exists:
+//   $switchN := subject
+//   if $switchN == 1 || $switchN == 2 { a() } else if ... else { c() }
+// The temporary goes into `prefix`, the statement list being parsed.
+parse_switch :: proc(p: ^Parser, prefix: ^[dynamic]StmtId) -> StmtId {
+    kw := consume_token(p) // "switch"
+    if prefix == nil do fail_at(p, kw.span, "A switch can only appear inside a function body.")
+
+    bind: Maybe(Token)
+    if current_token(p).kind == .Ident && is_symbol(next_token(p), ":=") {
+        bind = consume_token(p)
+        consume_token(p) // ":="
+    }
+
+    prev_header := p.switch_header
+    p.switch_header = true
+    subject := parse_condition(p)
+    p.switch_header = prev_header
+
+    by_variant := is_type_suffix_at(p, 0)
+    if by_variant {
+        for _ in 0..<4 do consume_token(p) // . ( type )
+    } else if b, ok := bind.?; ok {
+        fail_at(p, b.span, "`v :=` in a switch needs a union subject with `.(type)`: `switch v := u.(type) { ... }`.")
+    }
+
+    tmp := fmt.aprintf("$switch%d", kw.span.start)
+    append(prefix, add_stmt(VarDec{name=tmp, value=subject, variant_switch=by_variant}, span_of(subject)))
+
+    expect_symbol(p, "{")
+    prev_ignore := p.ignore_struct_lit
+    p.ignore_struct_lit = false
+    defer p.ignore_struct_lit = prev_ignore
+
+    alts := new_list(AltCon)
+    default_block: Maybe(Block)
+    seen := make(map[string]bool)
+
+    for accept_symbol(p, ";") {}
+    for !is_symbol(current_token(p), "}") {
+        if !is_current_kw(p, .Case) {
+            fail_at(p, current_token(p).span, fmt.tprintf("Expected `case` or `}` in a switch, found %s.", token_description(p)))
+        }
+        case_kw := consume_token(p)
+
+        values := parse_case_values(p, by_variant, &seen) // OPUS-5.5: shared with @switch
+        expect_symbol(p, ":")
+
+        stmts := new_list(StmtId)
+        if b, ok := bind.?; ok {
+            payload := add_expr(Symbol{tmp}, b.span)
+            if len(values) == 1 {
+                variant := get_expr(values[0]).(ImplicitSelector).field
+                projected := add_expr(FieldAccess{target=payload, field=variant}, b.span)
+                payload = add_expr(FieldAccess{target=projected, field="value"}, b.span)
+            }
+            append(&stmts, add_stmt(VarDec{name=b.text, value=payload}, b.span))
+        }
+        parse_case_stmts(p, &stmts) // OPUS-5.5: shared with @switch
+        block := Block{stmts=stmts[:]}
+
+        if len(values) == 0 {
+            if default_block != nil do fail_at(p, case_kw.span, "A switch can only have one `case:`.")
+            default_block = block
+            continue
+        }
+
+        // $switchN == a || $switchN == b ...
+        cond: ExprId
+        for v, i in values {
+            cmp := add_expr(Binop{kind=.Equal, left=add_expr(Symbol{tmp}, span_of(v)), right=v}, span_of(v))
+            cond = cmp if i == 0 else add_expr(Binop{kind=.LogicalOr, left=cond, right=cmp}, span_between(span_of(values[0]), span_of(v)))
+        }
+        append(&alts, AltCon{cond, block})
+    }
+    expect_symbol(p, "}")
+
+    s := IfElse{}
+    if len(alts) == 0 {
+        // only `case:` (or nothing): it always runs
+        s.base_cond = add_expr(BoolLitTrue{}, kw.span)
+        s.base_block = default_block.? or_else Block{}
+    } else {
+        s.base_cond = alts[0].cond
+        s.base_block = alts[0].block
+        s.alt = alts[1:]
+        if d, ok := default_block.?; ok {
+            s.has_else_block = true
+            s.else_block = d
+        }
+    }
+    return add_stmt(s, kw.span)
+}
+
+// OPUS-5.5: `a, b, c` before a case's `:` (nothing for `case:`).
+parse_case_values :: proc(p: ^Parser, by_variant: bool, seen: ^map[string]bool) -> []ExprId {
+    values := new_list(ExprId)
+    if is_symbol(current_token(p), ":") do return values[:]
+    for {
+        v := parse_nested_expr(p)
+        check_case_value(p, v, by_variant, seen)
+        append(&values, v)
+        if !accept_symbol(p, ",") do break
+    }
+    return values[:]
+}
+
+// OPUS-5.5: a case's statements, up to the next `case` or the closing `}`.
+parse_case_stmts :: proc(p: ^Parser, stmts: ^[dynamic]StmtId) {
+    for !is_current_kw(p, .Case) && !is_symbol(current_token(p), "}") && current_token(p).kind != .EOF {
+        if accept_symbol(p, ";") do continue
+        parse_list_entry(p, nil, stmts, true)
+    }
+}
+
+// OPUS-5.5: variant switches only take `.name`; literal values may not repeat.
+check_case_value :: proc(p: ^Parser, v: ExprId, by_variant: bool, seen: ^map[string]bool) {
+    key: string
+    #partial switch e in get_expr(v) {
+    case ImplicitSelector: key = fmt.aprintf(".%s", e.field)
+    case Number:           key = e.text
+    case String:           key = fmt.aprintf("%q", e.s)
+    case BoolLitTrue:      key = "true"
+    case BoolLitFalse:     key = "false"
+    }
+    if by_variant && !strings.has_prefix(key, ".") {
+        fail_at(p, span_of(v), "In a `.(type)` switch each case names a variant: `case .name:`.")
+    }
+    if key == "" do return
+    if key in seen do fail_at(p, span_of(v), fmt.tprintf("Duplicate case `%s` in switch.", key))
+    seen[key] = true
 }
 
 // `name := expr` or `name: type = expr`
@@ -1081,7 +1287,7 @@ parse_for :: proc(p: ^Parser) -> StmtId {
     }
 
     if !is_current_kw(p, .In) {
-        fail_at(current_token(p).span, "Expected \"in\".")
+        fail_at(p, current_token(p).span, "Expected \"in\".")
     }
     consume_token(p) // "in"
 
@@ -1119,7 +1325,7 @@ parse_expr_stmt :: proc(p: ^Parser, prefix: ^[dynamic]StmtId) -> StmtId {
     }
     if discard {
         if !accept_symbol(p, "=") && !accept_symbol(p, ":=") {
-            fail_at(start, "A discard is only valid as an assignment target.")
+            fail_at(p, start, "A discard is only valid as an assignment target.")
         }
         value := parse_expr(p)
         return add_stmt(VarDec{name=fmt.aprintf("$discard%d", start.start), value=value},
@@ -1182,7 +1388,7 @@ parse_params_dec :: proc(p: ^Parser, allow_bare_results := true) -> FnDecSignatu
         inferred := false
 
         if is_symbol(current_token(p), ":=") {
-            if grouped do fail_at(current_token(p).span, GROUPED_DEFAULT_MSG)
+            if grouped do fail_at(p, current_token(p).span, GROUPED_DEFAULT_MSG)
             consume_token(p)
             inferred = true
             ty = BaseType{ident="", span=name.span} // placeholder
@@ -1190,7 +1396,7 @@ parse_params_dec :: proc(p: ^Parser, allow_bare_results := true) -> FnDecSignatu
         } else {
             expect_symbol(p, ":")
             if is_symbol(current_token(p), ".") && is_symbol(next_token(p), ".") {
-                if grouped do fail_at(name.span, "A variadic parameter can't be part of a grouped declaration.")
+                if grouped do fail_at(p, name.span, "A variadic parameter can't be part of a grouped declaration.")
                 consume_token(p)
                 consume_token(p)
                 f.is_variadic = true
@@ -1198,11 +1404,11 @@ parse_params_dec :: proc(p: ^Parser, allow_bare_results := true) -> FnDecSignatu
                 f.variadic_param_name = name.text
                 f.variadic_param_span = name.span
                 if seen_variadic {
-                    fail_at(name.span, "Only one variadic parameter is allowed.")
+                    fail_at(p, name.span, "Only one variadic parameter is allowed.")
                 }
 
                 if seen_default {
-                    fail_at(name.span, "A variadic parameter must come before parameters with default values.")
+                    fail_at(p, name.span, "A variadic parameter must come before parameters with default values.")
                 }
 
                 seen_variadic = true
@@ -1212,10 +1418,10 @@ parse_params_dec :: proc(p: ^Parser, allow_bare_results := true) -> FnDecSignatu
             ty = parse_type(p)
 
             if is_symbol(current_token(p), "=") {
-                if grouped do fail_at(current_token(p).span, GROUPED_DEFAULT_MSG)
+                if grouped do fail_at(p, current_token(p).span, GROUPED_DEFAULT_MSG)
                 consume_token(p)
                 if _, is_any := ty.(AnySpecifier); is_any {
-                    fail_at(name.span, "Default values aren't supported for `any` parameters.")
+                    fail_at(p, name.span, "Default values aren't supported for `any` parameters.")
                 }
                 default = parse_nested_expr(p)
             }
@@ -1224,7 +1430,7 @@ parse_params_dec :: proc(p: ^Parser, allow_bare_results := true) -> FnDecSignatu
         if default != nil {
             seen_default = true
         } else if seen_default {
-            fail_at(names[0].span, "A parameter without a default value can't come after one with a default.")
+            fail_at(p, names[0].span, "A parameter without a default value can't come after one with a default.")
         }
 
         for n, i in names {
@@ -1247,7 +1453,7 @@ parse_params_dec :: proc(p: ^Parser, allow_bare_results := true) -> FnDecSignatu
 // `fn name(..)` or `fn name::<$K, $V>(..)`
 parse_fn_signature :: proc(p: ^Parser) -> FnDec {
     kw := consume_token(p) // "fn"
-    if !is_kw(kw, .Fn) do fail_at(kw.span, "Expected \"fn\".")
+    if !is_kw(kw, .Fn) do fail_at(p, kw.span, "Expected \"fn\".")
     name := expect_ident(p)
     generics := parse_generic_params(p)
 
@@ -1285,16 +1491,16 @@ parse_global_var_dec :: proc(p: ^Parser) -> ItemId {
             }
         }
     } else {
-        fail_at(current_token(p).span,
+        fail_at(p, current_token(p).span,
             "Expected \":=\", \":\" or \"::\" after a top-level name (only declarations are allowed at the top level).")
     }
 
     if is_const && is_current_kw(p, .Struct) {
-        fail_at(current_token(p).span,
+        fail_at(p, current_token(p).span,
             "`::` only declares constant values for now (use `struct Name {...}` for structs).")
     }
     if is_const && is_current_kw(p, .Enum) {
-        fail_at(current_token(p).span,
+        fail_at(p, current_token(p).span,
             "`::` only declares constant values for now (use `enum Name {...}` for enums).")
     }
 
@@ -1303,6 +1509,7 @@ parse_global_var_dec :: proc(p: ^Parser) -> ItemId {
 
     item: Item
     if is_const {
+        p.consts[name.text] = value // OPUS-5.5: visible to later top-level @if / @switch
         item = ConstDec{name=name.text, type=ty, value=value}
     } else {
         item = GlobalVarDec{name=name.text, type=ty, value=value}
@@ -1327,7 +1534,7 @@ parse_module_kw :: proc(p: ^Parser) -> ItemId {
     case .Extern: return parse_extern_fn(p)
     case .Import: return parse_import(p)
     }
-    fail_at(current_token(p).span, "Unexpected keyword at top level.")
+    fail_at(p, current_token(p).span, "Unexpected keyword at top level.")
 }
 
 // `alias Name = type`
@@ -1356,10 +1563,16 @@ parse_enum_dec :: proc(p: ^Parser) -> ItemId {
     return add_item(EnumDec{name=name.text, backing=backing, members=members}, name.span)
 }
 
-// `fn ... { }`; the optional `export` is already consumed
+// OPUS-5.5: named functions accept `=> expr;` as well as a block.
+// `fn ... { }` or `fn ... => expr;`; the optional `export` is already consumed
 parse_fn_item :: proc(p: ^Parser, exported: bool) -> ItemId {
     f := parse_fn_signature(p)
-    f.block = parse_block(p)
+    if is_fat_arrow(p) {
+        f.block, _ = parse_arrow_body(p, f.signature)
+        end_stmt(p)
+    } else {
+        f.block = parse_block(p)
+    }
     f.export_name = exported
     return add_item(f, f.span)
 }
@@ -1389,19 +1602,34 @@ parse_import :: proc(p: ^Parser) -> ItemId {
         }
         expect_symbol(p, "}")
         if !is_current_kw(p, .From) {
-            fail_at(current_token(p).span, "Expected keyword \"from\".")
+            fail_at(p, current_token(p).span, "Expected keyword \"from\".")
         }
         consume_token(p) // "from"
     } else if current_token(p).kind != .String {
-        fail_at(current_token(p).span, "Invalid token after \"import\".")
+        fail_at(p, current_token(p).span, "Invalid token after \"import\".")
     }
 
     fname := consume_token(p)
-    if fname.kind != .String do fail_at(fname.span, "Expected string.")
+    if fname.kind != .String do fail_at(p, fname.span, "Expected string.")
     end := end_stmt(p)
 
-    handle_file(p.file, fname.text)
+    resolved := handle_file(p.file, fname.text) // OPUS-5.5: keep the path, see below
     current_file = importer // handle_file switches to the imported file
+
+    // OPUS-5.5: what this import brings in is visible to later top-level
+    // @if / @switch / @link conditions (the module is fully resolved by now).
+    if mid, loaded := get_ctx().modules[resolved]; loaded {
+        decs := get_ctx().mods[mid].declarations
+        if imports_all {
+            for n, oid in decs.obj_exports do p.ct_scope.objects[n] = oid
+            for n, tid in decs.ty_exports  do p.ct_scope.types[n] = tid
+        } else {
+            for n in symbols {
+                if oid, ok := decs.obj_exports[n]; ok do p.ct_scope.objects[n] = oid
+                if tid, ok := decs.ty_exports[n];  ok do p.ct_scope.types[n] = tid
+            }
+        }
+    }
 
     return add_item(
         Import{fname=fname.text, symbols=symbols[:], imports_all=imports_all},
@@ -1410,57 +1638,24 @@ parse_import :: proc(p: ^Parser) -> ItemId {
 }
 
 // ---- compile-time conditions ----------------------------------------------
-// cond := or ; or := and ("||" and)* ; and := not ("&&" not)*
-// not  := "!" not | "(" cond ")" | WINDOWS | POSIX
-//
-// ASTRA 6.2 FIX: evaluate conditions against the compilation target.
+// OPUS-5.5: the old WINDOWS / LINUX / POSIX-only condition parser is replaced by
+// the compile-time evaluator in comptime.odin. Conditions are now ordinary
+// expressions: constants, comparisons, @size_of(T) and so on.
 
-comptime_name :: proc(t: Token) -> bool {
-    switch t.text {
-    case "WINDOWS": return compilation_target_os == .Windows
-    case "POSIX":   return compilation_target_os != .Windows
-    case "LINUX":   return compilation_target_os == .Linux
-    }
-    highlight_lines(cur_file(), t.span)
-    gala_panic("Unknown compile-time condition:", t.text, "(expected WINDOWS, LINUX or POSIX)")
+// What a top-level condition can see: see Parser.consts and Parser.ct_scope.
+ct_parse_env :: proc(p: ^Parser) -> CtEnv {
+    return CtEnv{scope = &p.ct_scope, consts = &p.consts, parse_time = true}
 }
 
-parse_comptime_not :: proc(p: ^Parser) -> bool {
-    if accept_symbol(p, "!") {
-        return !parse_comptime_not(p)
-    }
-    if accept_symbol(p, "(") {
-        v := parse_comptime_cond(p)
-        expect_symbol(p, ")")
-        return v
-    }
-    return comptime_name(expect_ident(p))
-}
-
-parse_comptime_and :: proc(p: ^Parser) -> bool {
-    v := parse_comptime_not(p)
-    for accept_symbol(p, "&&") {
-        r := parse_comptime_not(p) // no short circuit: always consume the tokens
-        v = v && r
-    }
+// OPUS-5.5: condition of a top-level @if / else if, decided while the file is
+// read. Once a branch is taken, later conditions are read but not evaluated
+// (they may name things this platform doesn't have).
+parse_toplevel_cond :: proc(p: ^Parser, evaluate: bool) -> bool {
+    e := parse_condition(p)
+    if !evaluate do return false
+    v, err := ct_eval_bool(ct_parse_env(p), e)
+    if err.msg != "" do fail_at(p, span_of(err.at), err.msg)
     return v
-}
-
-parse_comptime_cond :: proc(p: ^Parser) -> bool {
-    v := parse_comptime_and(p)
-    for accept_symbol(p, "||") {
-        r := parse_comptime_and(p)
-        v = v || r
-    }
-    return v
-}
-
-// `(cond)`
-parse_comptime_paren_cond :: proc(p: ^Parser) -> bool {
-    expect_symbol(p, "(")
-    cond := parse_comptime_cond(p)
-    expect_symbol(p, ")")
-    return cond
 }
 
 // Skips a `{ ... }` token-wise. The skipped code is never parsed, so
@@ -1470,7 +1665,7 @@ skip_braced_block :: proc(p: ^Parser) {
     depth := 1
     for depth > 0 {
         t := consume_token(p)
-        if t.kind == .EOF do fail_at(open.span, "Unterminated `{` in compile-time if.")
+        if t.kind == .EOF do fail_at(p, open.span, "Unterminated `{` in compile-time if.")
         if is_symbol(t, "{") {
             depth += 1
         } else if is_symbol(t, "}") {
@@ -1497,14 +1692,14 @@ parse_comptime_if :: proc(p: ^Parser, items: ^[dynamic]ItemId) {
     consume_token(p) // "if"
     taken := false
 
-    first := parse_comptime_paren_cond(p)
+    first := parse_toplevel_cond(p, true) // OPUS-5.5: any constant expression
     parse_comptime_branch(p, items, first, &taken)
 
     for is_current_kw(p, .Else) {
         consume_token(p)
         if is_current_kw(p, .If) {
             consume_token(p)
-            c := parse_comptime_paren_cond(p)
+            c := parse_toplevel_cond(p, !taken) // OPUS-5.5: not evaluated after a taken branch
             parse_comptime_branch(p, items, c, &taken)
         } else {
             parse_comptime_branch(p, items, true, &taken)
@@ -1533,12 +1728,16 @@ parse_link_directive :: proc(p: ^Parser) {
     expect_symbol(p, "(")
     active := true
     if current_token(p).kind != .String {
-        active = parse_comptime_cond(p)
+        // OPUS-5.5: the condition is any compile-time expression
+        cond := parse_nested_expr(p)
+        v, err := ct_eval_bool(ct_parse_env(p), cond)
+        if err.msg != "" do fail_at(p, span_of(err.at), err.msg)
+        active = v
         expect_symbol(p, ",")
     }
     for {
         if current_token(p).kind != .String {
-            fail_at(current_token(p).span, "Expected a string for the @link path.")
+            fail_at(p, current_token(p).span, "Expected a string for the @link path.")
         }
         s := consume_token(p)
         if active {
@@ -1549,16 +1748,273 @@ parse_link_directive :: proc(p: ^Parser) {
     expect_symbol(p, ")")
 }
 
-// `@if ...` or `@link ...`
+// `@if ...`, `@switch ...`, `@assert(...)` or `@link ...` between declarations
 parse_directive :: proc(p: ^Parser, items: ^[dynamic]ItemId) {
-    consume_token(p) // "@"
+    at := consume_token(p) // "@"
     cur := current_token(p)
     if is_kw(cur, .If) {
         parse_comptime_if(p, items)
+    } else if is_kw(cur, .Switch) { // OPUS-5.5: top-level @switch
+        parse_comptime_switch_items(p, items)
+    } else if cur.kind == .Ident && cur.text == "assert" { // OPUS-5.5: top-level @assert
+        a := parse_assert_args(p)
+        append(items, add_item(a, span_between(at.span, end_stmt(p))))
     } else if cur.kind == .Link {
         parse_link_directive(p)
     } else {
-        fail_at(cur.span, "Unexpected token. want compiler directive")
+        // OPUS-5.5: list what is allowed
+        fail_at(p, cur.span, "Expected @if, @switch, @assert or @link here.")
+    }
+}
+
+// OPUS-5.5: `@switch value { case a, b: items; case: items }` between
+// declarations. Decided while the file is read, like @if: only the chosen
+// case is parsed, the others are skipped unread.
+parse_comptime_switch_items :: proc(p: ^Parser, items: ^[dynamic]ItemId) {
+    kw := consume_token(p) // "switch"
+    env := ct_parse_env(p)
+    subject := parse_condition(p)
+    sv, err := ct_eval(env, subject)
+    if err.msg != "" do fail_at(p, span_of(err.at), err.msg)
+    expect_symbol(p, "{")
+
+    taken := false
+    default_at := -1
+    seen := make(map[string]bool)
+    for !is_symbol(current_token(p), "}") {
+        if current_token(p).kind == .EOF do fail_at(p, kw.span, "Unterminated @switch.")
+        if !is_current_kw(p, .Case) {
+            fail_at(p, current_token(p).span, fmt.tprintf("Expected `case` or `}` in a @switch, found %s.", token_description(p)))
+        }
+        case_kw := consume_token(p)
+        values := parse_case_values(p, false, &seen)
+        expect_symbol(p, ":")
+
+        if len(values) == 0 {
+            if default_at >= 0 do fail_at(p, case_kw.span, "A @switch can only have one `case:`.")
+            default_at = p.i
+            skip_case_body(p)
+            continue
+        }
+        hit := false
+        if !taken {
+            hit, err = ct_case_matches(env, sv, values)
+            if err.msg != "" do fail_at(p, span_of(err.at), err.msg)
+        }
+        if hit {
+            taken = true
+            parse_case_items(p, items)
+        } else {
+            skip_case_body(p)
+        }
+    }
+    // no case matched: go back and read the default
+    if !taken && default_at >= 0 {
+        end := p.i
+        p.i = default_at
+        parse_case_items(p, items)
+        p.i = end
+    }
+    expect_symbol(p, "}")
+}
+
+// OPUS-5.5: declarations up to the next `case` or the closing `}`.
+parse_case_items :: proc(p: ^Parser, items: ^[dynamic]ItemId) {
+    for current_token(p).kind != .EOF && !is_symbol(current_token(p), "}") && !is_current_kw(p, .Case) {
+        parse_list_entry(p, items, nil, true)
+    }
+}
+
+// OPUS-5.5: skips a case body token-wise, up to the next `case` or `}` at its level.
+skip_case_body :: proc(p: ^Parser) {
+    depth := 0
+    for {
+        t := current_token(p)
+        if t.kind == .EOF do return
+        if depth == 0 && (is_symbol(t, "}") || is_kw(t, .Case)) do return
+        if is_symbol(t, "{") do depth += 1
+        if is_symbol(t, "}") do depth -= 1
+        consume_token(p)
+    }
+}
+
+// OPUS-5.5: `assert(cond)` or `assert(cond, "message")`; the "@" is already consumed.
+parse_assert_args :: proc(p: ^Parser) -> ComptimeAssert {
+    consume_token(p) // "assert"
+    expect_symbol(p, "(")
+    a := ComptimeAssert{cond = parse_nested_expr(p)}
+    if accept_symbol(p, ",") {
+        t := current_token(p)
+        if t.kind != .String do fail_at(p, t.span, "The @assert message must be a string.")
+        consume_token(p)
+        a.message = t.text
+    }
+    expect_symbol(p, ")")
+    return a
+}
+
+// OPUS-5.5: `@if`, `@switch` or `@assert` inside a function body. Every branch
+// is parsed here; the resolver decides which one counts (see ComptimeIf).
+parse_comptime_stmt :: proc(p: ^Parser) -> StmtId {
+    at := consume_token(p) // "@"
+    t := current_token(p)
+    switch {
+    case is_kw(t, .If):     return parse_comptime_if_stmt(p)
+    case is_kw(t, .Switch): return parse_comptime_switch_stmt(p)
+    case t.kind == .Ident && t.text == "assert":
+        a := parse_assert_args(p)
+        return add_stmt(a, span_between(at.span, end_stmt(p)))
+    case t.kind == .Link:
+        fail_at(p, t.span, "@link only works between declarations, not inside a function.")
+    }
+    fail_at(p, t.span, "Expected @if, @switch or @assert here.")
+}
+
+// OPUS-5.5: `@if cond { } else if cond { } else { }` inside a function.
+parse_comptime_if_stmt :: proc(p: ^Parser) -> StmtId {
+    kw := consume_token(p) // "if"
+    branches := new_list(ComptimeBranch)
+    cond := parse_condition(p)
+    append(&branches, ComptimeBranch{cond = cond, block = parse_block(p)})
+    for is_current_kw(p, .Else) {
+        consume_token(p)
+        if is_current_kw(p, .If) {
+            consume_token(p)
+            c := parse_condition(p)
+            append(&branches, ComptimeBranch{cond = c, block = parse_block(p)})
+        } else {
+            append(&branches, ComptimeBranch{block = parse_block(p)})
+            break
+        }
+    }
+    return add_stmt(ComptimeIf{branches = branches[:], chosen = -1}, kw.span)
+}
+
+// OPUS-5.5: `@switch value { case a, b: ...; case: ... }` inside a function.
+parse_comptime_switch_stmt :: proc(p: ^Parser) -> StmtId {
+    kw := consume_token(p) // "switch"
+    subject := parse_condition(p)
+    expect_symbol(p, "{")
+    prev_ignore := p.ignore_struct_lit
+    p.ignore_struct_lit = false
+    defer p.ignore_struct_lit = prev_ignore
+
+    branches := new_list(ComptimeBranch)
+    seen := make(map[string]bool)
+    has_default := false
+    for accept_symbol(p, ";") {}
+    for !is_symbol(current_token(p), "}") {
+        if current_token(p).kind == .EOF do fail_at(p, kw.span, "Unterminated @switch.")
+        if !is_current_kw(p, .Case) {
+            fail_at(p, current_token(p).span, fmt.tprintf("Expected `case` or `}` in a @switch, found %s.", token_description(p)))
+        }
+        case_kw := consume_token(p)
+        values := parse_case_values(p, false, &seen)
+        expect_symbol(p, ":")
+        if len(values) == 0 {
+            if has_default do fail_at(p, case_kw.span, "A @switch can only have one `case:`.")
+            has_default = true
+        }
+        stmts := new_list(StmtId)
+        parse_case_stmts(p, &stmts)
+        append(&branches, ComptimeBranch{values = values, block = Block{stmts = stmts[:]}})
+    }
+    expect_symbol(p, "}")
+    return add_stmt(ComptimeIf{subject = subject, branches = branches[:], chosen = -1}, kw.span)
+}
+
+// OPUS-5.5: `@type_id(T)`, `@size_of(T)` and `@type_info(T)` in an expression.
+// @type_id and @size_of are type_id / size_of that also work wherever a
+// compile-time value is needed. @type_info(T) is type_info(type_id(T))^.
+parse_comptime_expr :: proc(p: ^Parser) -> ExprId {
+    at := consume_token(p) // "@"
+    t := current_token(p)
+    switch {
+    case t.kind == .TypeIdOf:
+        consume_token(p)
+        expect_symbol(p, "(")
+        node := TypeIdOf{}
+        node.t, node.expr = parse_type_or_expr(p)
+        close := expect_symbol(p, ")")
+        return add_expr(node, span_between(at.span, close.span))
+    case t.kind == .SizeOf: // `size_of` is a keyword token
+        consume_token(p)
+        expect_symbol(p, "(")
+        ty, ex := parse_type_or_expr(p)
+        close := expect_symbol(p, ")")
+        return add_expr(SizeOf{t = ty, expr = ex}, span_between(at.span, close.span))
+    case t.kind == .TypeInfoOf:
+        consume_token(p)
+        expect_symbol(p, "(")
+        node := TypeIdOf{}
+        node.t, node.expr = parse_type_or_expr(p)
+        close := expect_symbol(p, ")")
+        span := span_between(at.span, close.span)
+        // the TypeInfo value, not the pointer type_info returns, so
+        // `@type_info(T).name` works at run time as well as at compile time
+        info := add_expr(TypeInfoOf{add_expr(node, span)}, span)
+        return add_expr(Deref{info}, span)
+    }
+    fail_at(p, t.span, "Expected @type_id, @size_of or @type_info here.")
+}
+
+// ASTRA-6.2 Restart at a semicolon or line boundary outside a braced body.
+// Leave an enclosing brace for its owner. Always skip at least the failed
+// entry's first token, even when its parser rejected it without advancing.
+sync_after_error :: proc(p: ^Parser, start: int, nested: bool) {
+    failed := p.i
+    depth := 0
+    p.i = start
+    for current_token(p).kind != .EOF {
+        t := current_token(p)
+        if depth == 0 {
+            if nested && is_symbol(t, "}") do return
+            if p.i > start && p.i >= failed && t.nl_before do return
+            if is_symbol(t, ";") && p.i >= failed {
+                consume_token(p)
+                return
+            }
+        }
+        consume_token(p)
+        if is_symbol(t, "{") do depth += 1
+        if is_symbol(t, "}") && depth > 0 {
+            depth -= 1
+            if depth == 0 && p.i >= failed do return
+        }
+    }
+}
+
+// ASTRA-6.2 Each active entry owns its checkpoint. Restore parser mode
+// explicitly because aborting a rule bypasses that rule's deferred cleanup.
+parse_list_entry :: proc(p: ^Parser, items: ^[dynamic]ItemId, stmts: ^[dynamic]StmtId, nested: bool) {
+    checkpoint: libc.jmp_buf = ---
+    outer := p.recovery
+    p.recovery = &checkpoint
+    defer p.recovery = outer
+    start := p.i
+    ignore := p.ignore_struct_lit
+    if libc.setjmp(&checkpoint) != 0 {
+        p.ignore_struct_lit = ignore
+        sync_after_error(p, start, nested)
+        return
+    }
+    if stmts != nil {
+        stmt := parse_stmt(p, stmts)
+        append(stmts, stmt)
+        return
+    }
+    tok := current_token(p)
+    switch {
+    case tok.kind == .Keyword:
+        append(items, parse_module_kw(p))
+    case tok.kind == .Ident:
+        append(items, parse_global_var_dec(p))
+    case is_symbol(tok, "@"):
+        parse_directive(p, items)
+    case is_symbol(tok, ";"):
+        consume_token(p) // stray `;`
+    case:
+        fail_at(p, tok.span, "Expected a declaration, import or directive.")
     }
 }
 
@@ -1568,21 +2024,11 @@ parse_item_list :: proc(p: ^Parser, items: ^[dynamic]ItemId, nested: bool) {
         tok := current_token(p)
         if nested && is_symbol(tok, "}") do return
 
-        switch {
-        case tok.kind == .Keyword:
-            append(items, parse_module_kw(p))
-        case tok.kind == .Ident:
-            append(items, parse_global_var_dec(p))
-        case is_symbol(tok, "@"):
-            parse_directive(p, items)
-        case is_symbol(tok, ";"):
-            consume_token(p) // stray `;`
-        case:
-            fail_at(tok.span, "Expected a declaration, import or directive.")
-        }
+        // ASTRA-6.2 Catch errors from one top-level or conditional declaration.
+        parse_list_entry(p, items, nil, nested)
     }
     if nested {
-        fail_at(prev_token_span(p), "Expected \"}\" to close the compile-time block.")
+        fail_at(p, prev_token_span(p), "Expected \"}\" to close the compile-time block.")
     }
 }
 
@@ -1593,6 +2039,8 @@ parse_tokens :: proc(file_name: string, tokens: []Token) -> AST {
     defer current_file = prev_file
 
     p := Parser{file=file_name, tokens=tokens}
+    p.consts = make(map[string]ExprId)        // OPUS-5.5: for top-level @if / @switch
+    p.ct_scope = new_scope(&get_ctx().base_mod) // OPUS-5.5: imported names, see parse_import
     items := new_list(ItemId)
     parse_item_list(&p, &items, false)
     return AST{items=items}
@@ -1604,14 +2052,14 @@ parse_tagged_union_dec :: proc(p: ^Parser) -> ItemId {
     kw := consume_token(p)
     name := expect_ident(p)
     if turbofish_ahead(p) != 0 {
-        fail_at(name.span, "Generic tagged unions are not supported yet.")
+        fail_at(p, name.span, "Generic tagged unions are not supported yet.")
     }
     variants, close := parse_struct_body(p)
     span := span_between(kw.span, close.span)
-    if len(variants) == 0 do fail_at(span, "A tagged union needs at least one variant.")
+    if len(variants) == 0 do fail_at(p, span, "A tagged union needs at least one variant.")
     members := make([]EnumMember, len(variants))
     for v, i in variants {
-        if ts_is_generic(v.t) do fail_at(v.span, "Expected a concrete variant type.")
+        if ts_is_generic(v.t) do fail_at(p, v.span, "Expected a concrete variant type.")
         members[i] = EnumMember{name=v.name, span=v.span}
     }
     fields := make([]StructField, 2)
@@ -1643,7 +2091,7 @@ parse_result_type :: proc(p: ^Parser, allow_bare_results: bool) -> TypeSpecifier
         append(&fields, StructField{t=t, span=type_specifier_span(t)})
     }
     if grouped do expect_symbol(p, ")")
-    if len(fields) < 2 do fail_at(start, "Expected at least two result types.")
+    if len(fields) < 2 do fail_at(p, start, "Expected at least two result types.")
     for &field, i in fields do field.name = result_slot(len(fields), i)
     return StructSpecifier{fields=fields[:], span=span_between(start, prev_token_span(p))}
 }
@@ -1667,7 +2115,7 @@ parse_parallel :: proc(p: ^Parser, prefix: ^[dynamic]StmtId, first: ExprId) -> S
     rhs := parse_value_tail(p, initial)
     span := span_between(span_of(first), end_stmt(p))
     if len(rhs) != 1 && len(rhs) != len(lhs) {
-        fail_at(span, "Different numbers of targets and values.")
+        fail_at(p, span, "Different numbers of targets and values.")
     }
 
     targets := make([]ExprId, len(lhs))
@@ -1677,7 +2125,7 @@ parse_parallel :: proc(p: ^Parser, prefix: ^[dynamic]StmtId, first: ExprId) -> S
         sym, ident := get_expr(dst).(Symbol)
         if ident && sym.name == "_" do continue
         if declare {
-            if !ident do fail_at(at, "A declaration needs names on the left.")
+            if !ident do fail_at(p, at, "A declaration needs names on the left.")
             names[i] = sym.name
         } else {
             name := fmt.aprintf("$dest%d_%d", span.start, i)

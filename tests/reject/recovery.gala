@@ -1,0 +1,36 @@
+// ASTRA-6.2 Require independent errors from one invocation, including a later declaration.
+
+//--- nested_statements_and_declarations
+// error: Expected an expression, found ";"
+// error: Invalid token in type specifier
+// error: Expected ")", found ";"
+// error: Expected an identifier, found "{"
+fn broken(): i32 {
+    x := ;
+    if true {
+        y: = 1
+    }
+    z := (3;
+}
+struct { value: i32 }
+
+//--- independent_lexer_errors
+// error: invalid digit in binary literal
+// error: unknown escape sequence
+// error: unterminated string literal
+// error: expected hexadecimal digits
+fn broken(): i32 {
+    x := 0b102
+    y := "\q"
+    z := "unfinished
+    w := 0x
+}
+
+//--- newline_before_declaration
+// error: Expected an expression before the next declaration.
+// error: Invalid token in type specifier.
+fn broken(): i32 {
+    missing :=
+    next := 2
+    another: = 3
+}

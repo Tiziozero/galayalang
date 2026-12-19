@@ -1,6 +1,6 @@
 // CLAUDE OPUS 5.5: new test.
-// Compile-time branches with @if (between declarations; @if inside a
-// function body isn't supported yet), and @link. Only the chosen branch is
+// Compile-time branches with @if between declarations, and @link.
+// OPUS-5.5: @if inside a function body works now, see comptime_eval.gala. Only the chosen branch is
 // parsed, so the other one may use names that don't exist on this target.
 import "tests/support/check.gala"
 

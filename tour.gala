@@ -54,6 +54,14 @@
         -help            list every flag
         galac clean      empty .gala_build in the current folder
 
+    OPUS-5.5: editor support. `galac lsp` is a language server: editors start
+    it to show errors as you type, types on hover, go to definition, find
+    references, an outline and completion. It checks files with the
+    compiler's own front end (`galac check file.gala`, which prints the
+    result as JSON), so a rebuilt galac is all it needs to keep up with the
+    language. LSP.md explains how it works and how to set up VS Code
+    (gala-vscode/) and Neovim.
+
     Intermediate files (C, objects, assembly) go to .gala_build unless -o is
     given. Errors print the file, line and column with the line underlined.
 

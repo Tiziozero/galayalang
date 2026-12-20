@@ -81,9 +81,14 @@ handle_file :: proc(from, file_name: string) -> string {
         return resolved
     }
 
-    data, err := os.read_entire_file(resolved, context.allocator)
-    if err != io.Error.None {
-        gala_panic("Failed to read file:", resolved)
+    // OPUS-5.5: `galac check` reads unsaved editor text for open files
+    data, from_editor := lsp_overlay_text(resolved) // OPUS-5.5
+    if !from_editor { // OPUS-5.5: the disk read below only when the editor has no text for it
+        err: os.Error
+        data, err = os.read_entire_file(resolved, context.allocator)
+        if err != io.Error.None {
+            gala_panic("Failed to read file:", resolved)
+        }
     }
 
     get_ctx().files[resolved] = string(data)
@@ -94,10 +99,11 @@ handle_file :: proc(from, file_name: string) -> string {
     // ASTRA-6.2 A recovered file is diagnostic-only. Never resolve a partial AST.
     before := get_ctx().source_errors
     tokens := lex_file(data)
-    if get_ctx().source_errors != before do os.exit(1)
+    if get_ctx().source_errors != before do gala_exit(1) // OPUS-5.5: was os.exit
     ast := new(AST)
     ast^ = parse_tokens(resolved, tokens[:])
-    if get_ctx().source_errors != before do os.exit(1)
+    lsp_note_ast(resolved, ast) // OPUS-5.5: the language server's outline and import links read it
+    if get_ctx().source_errors != before do gala_exit(1) // OPUS-5.5: was os.exit
     mid := resolve_module_ast(ast, resolved)
     typecheck_module(ast, mid, resolved)
     // append(&get_ctx().units, ModuleUnit{ast = ast, mod = mid, file = resolved})
@@ -118,6 +124,8 @@ print_usage :: proc() {
     gala_infof("Gala Version {}", VERSION)
     gala_infof("usage: galac <file.gala> [options]")
     gala_infof("       galac clean     empty .gala_build in the current directory")
+    gala_infof("       galac lsp       run the language server (editors start this, see LSP.md)") // OPUS-5.5
+    gala_infof("       galac check <file.gala>  check a file and print what the language server needs as JSON") // OPUS-5.5
     gala_infof("C, object, assembly and LLVM outputs default to .gala_build unless -o is set.")
     gala_infof("")
     gala_infof("output kind (pick at most one):")
@@ -533,8 +541,80 @@ clean_build_dir :: proc() {
     }
 }
 
+// OPUS-5.5: the base scope and builtin types, moved out of main so
+// `galac check` (the language server) sets up exactly the same ones.
+register_builtin_types :: proc(ctx: ^Context) { // OPUS-5.5: body moved unchanged from main (&ctx -> ctx)
+    // ASTRA 6.2 FIX: initialise the base scope only once.
+    ctx.base_mod = new_module_scope()
+    builtin_src = strings.builder_make(context.allocator)
+
+    // integer types
+    new_builtin_type(ctx, Type{name="i8",  kind=.Int_8})
+    new_builtin_type(ctx, Type{name="i16", kind=.Int16})
+    new_builtin_type(ctx, Type{name="i32", kind=.Int32})
+    new_builtin_type(ctx, Type{name="i64", kind=.Int64})
+
+    new_builtin_type(ctx, Type{name="u8",  kind=.UInt_8})
+    new_builtin_type(ctx, Type{name="u16", kind=.UInt16})
+    new_builtin_type(ctx, Type{name="u32", kind=.UInt32})
+    new_builtin_type(ctx, Type{name="u64", kind=.UInt64})
+
+    // OPUS-5.5: f8 and f16 removed for now; they were never lowered to C
+    new_builtin_type(ctx, Type{name="f32", kind=.Flt32})
+    new_builtin_type(ctx, Type{name="f64", kind=.Flt64})
+    new_builtin_type(ctx, Type{name="void", kind=.Void})
+    new_builtin_type(ctx, Type{name="any",  kind=.Any})
+
+    new_builtin_type(ctx, Type{name="bool", kind=.Bool})
+    new_builtin_type(ctx, Type{name="byte", kind=.Byte})
+    void_ty, _ := scope_find_type(&ctx.base_mod, "void")
+    new_builtin_type(ctx, Type{name="rawptr", kind=.Pointer, ptr=void_ty})
+    new_builtin_type(ctx, Type{name="string", kind=.String})
+
+    // runtime type table layout. The compiler owns it (build_type_table in
+    // lower.odin fills it, the C backend emits it). Keep the field order in
+    // sync with the TI_* / TF_* constants in the backend
+    i64_ty, _    := scope_find_type(&ctx.base_mod, "i64")
+    string_ty, _ := scope_find_type(&ctx.base_mod, "string")
+
+    // slice literals would live on this stack frame, so allocate the fields
+    tf_fields := make([]Field, 3)
+    tf_fields[0] = Field{"name",   string_ty}
+    tf_fields[1] = Field{"typeid", i64_ty}
+    tf_fields[2] = Field{"offset", i64_ty}
+    new_builtin_type(ctx, Type{name="TypeField", kind=.Struct, structure={fields=tf_fields}})
+    type_field_ty, _ := scope_find_type(&ctx.base_mod, "TypeField")
+
+    // OPUS-5.5: TypeInfo.kind is the built-in enum TypeKind (base i64, so the
+    // table layout is unchanged). Its members come from TypeInfoKind in
+    // lower.odin, so the two can't drift apart: TypeKind.Int, .String, ...
+    kind_variants := make([]EnumVariant, len(TypeInfoKind))
+    for k, index in TypeInfoKind {
+        kind_variants[index] = EnumVariant{name = fmt.aprintf("%v", k), value = i64(k)}
+    }
+    kind_ty := Type{name = "TypeKind", kind = .Enum}
+    kind_ty.enumeration = {is_anonymous = false, base = i64_ty, variants = kind_variants}
+    new_builtin_type(ctx, kind_ty)
+    type_kind_ty, _ := scope_find_type(&ctx.base_mod, "TypeKind")
+
+    ti_fields := make([]Field, 6)
+    ti_fields[0] = Field{"name",   string_ty}
+    ti_fields[1] = Field{"kind",   type_kind_ty} // OPUS-5.5: was i64
+    ti_fields[2] = Field{"size",   i64_ty}
+    ti_fields[3] = Field{"elem",   i64_ty}
+    ti_fields[4] = Field{"count",  i64_ty}
+    ti_fields[5] = Field{"fields", slice_from(type_field_ty)}
+    new_builtin_type(ctx, Type{name="TypeInfo", kind=.Struct, structure={fields=ti_fields}})
+}
+
 // ASTRA-6.2 Select the unsigned word type from the target pointer width.
 main :: proc() {
+    // OPUS-5.5: `galac lsp` is a long-running server with its own memory
+    // handling, so it starts before the compiler's arena is set up
+    if len(os.args) == 2 && os.args[1] == "lsp" {
+        lsp_server_main()
+        return
+    }
     general_arena := mem.Dynamic_Arena{};
     mem.dynamic_arena_init(&general_arena, );
     defer mem.dynamic_arena_destroy(&general_arena)
@@ -545,6 +625,11 @@ main :: proc() {
     ctx.backend = .C
     if len(os.args) == 2 && os.args[1] == "clean" {
         clean_build_dir()
+        return
+    }
+    // OPUS-5.5: `galac check <file> [-overlay:<json>]`, run by the language server
+    if len(os.args) >= 2 && os.args[1] == "check" {
+        lsp_check_main(&ctx)
         return
     }
     opts := cli_options()
@@ -632,67 +717,7 @@ main :: proc() {
     get_ctx().entry_file = resolve_import_path("", opts.file);
     if opts.debug do ctx.debug = true;
 
-    // ASTRA 6.2 FIX: initialise the base scope only once.
-    ctx.base_mod = new_module_scope()
-    builtin_src = strings.builder_make(context.allocator)
-
-    // integer types
-    new_builtin_type(&ctx, Type{name="i8",  kind=.Int_8})
-    new_builtin_type(&ctx, Type{name="i16", kind=.Int16})
-    new_builtin_type(&ctx, Type{name="i32", kind=.Int32})
-    new_builtin_type(&ctx, Type{name="i64", kind=.Int64})
-
-    new_builtin_type(&ctx, Type{name="u8",  kind=.UInt_8})
-    new_builtin_type(&ctx, Type{name="u16", kind=.UInt16})
-    new_builtin_type(&ctx, Type{name="u32", kind=.UInt32})
-    new_builtin_type(&ctx, Type{name="u64", kind=.UInt64})
-
-    // OPUS-5.5: f8 and f16 removed for now; they were never lowered to C
-    new_builtin_type(&ctx, Type{name="f32", kind=.Flt32})
-    new_builtin_type(&ctx, Type{name="f64", kind=.Flt64})
-    new_builtin_type(&ctx, Type{name="void", kind=.Void})
-    new_builtin_type(&ctx, Type{name="any",  kind=.Any})
-
-    new_builtin_type(&ctx, Type{name="bool", kind=.Bool})
-    new_builtin_type(&ctx, Type{name="byte", kind=.Byte})
-    void_ty, _ := scope_find_type(&ctx.base_mod, "void")
-    new_builtin_type(&ctx, Type{name="rawptr", kind=.Pointer, ptr=void_ty})
-    new_builtin_type(&ctx, Type{name="string", kind=.String})
-
-    // runtime type table layout. The compiler owns it (build_type_table in
-    // lower.odin fills it, the C backend emits it). Keep the field order in
-    // sync with the TI_* / TF_* constants in the backend
-    i64_ty, _    := scope_find_type(&ctx.base_mod, "i64")
-    string_ty, _ := scope_find_type(&ctx.base_mod, "string")
-
-    // slice literals would live on this stack frame, so allocate the fields
-    tf_fields := make([]Field, 3)
-    tf_fields[0] = Field{"name",   string_ty}
-    tf_fields[1] = Field{"typeid", i64_ty}
-    tf_fields[2] = Field{"offset", i64_ty}
-    new_builtin_type(&ctx, Type{name="TypeField", kind=.Struct, structure={fields=tf_fields}})
-    type_field_ty, _ := scope_find_type(&ctx.base_mod, "TypeField")
-
-    // OPUS-5.5: TypeInfo.kind is the built-in enum TypeKind (base i64, so the
-    // table layout is unchanged). Its members come from TypeInfoKind in
-    // lower.odin, so the two can't drift apart: TypeKind.Int, .String, ...
-    kind_variants := make([]EnumVariant, len(TypeInfoKind))
-    for k, index in TypeInfoKind {
-        kind_variants[index] = EnumVariant{name = fmt.aprintf("%v", k), value = i64(k)}
-    }
-    kind_ty := Type{name = "TypeKind", kind = .Enum}
-    kind_ty.enumeration = {is_anonymous = false, base = i64_ty, variants = kind_variants}
-    new_builtin_type(&ctx, kind_ty)
-    type_kind_ty, _ := scope_find_type(&ctx.base_mod, "TypeKind")
-
-    ti_fields := make([]Field, 6)
-    ti_fields[0] = Field{"name",   string_ty}
-    ti_fields[1] = Field{"kind",   type_kind_ty} // OPUS-5.5: was i64
-    ti_fields[2] = Field{"size",   i64_ty}
-    ti_fields[3] = Field{"elem",   i64_ty}
-    ti_fields[4] = Field{"count",  i64_ty}
-    ti_fields[5] = Field{"fields", slice_from(type_field_ty)}
-    new_builtin_type(&ctx, Type{name="TypeInfo", kind=.Struct, structure={fields=ti_fields}})
+    register_builtin_types(&ctx) // OPUS-5.5: moved into its own procedure
 
     handle_file("", get_ctx().entry_file);
 

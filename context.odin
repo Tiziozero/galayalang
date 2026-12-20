@@ -172,17 +172,29 @@ span_file :: proc(span: Span) -> string {
 // OPUS-5.5: print an error at a span and keep going (follow with notes, then
 // exit with compile_error_exit). Most callers want compile_error.
 report_error :: proc(span: Span, format: string, args: ..any) {
-    source_excerpt(span_file(span), span, fmt.tprintf("error: %s", error_message(format, args)))
+    message := error_message(format, args) // OPUS-5.5: built once, for the report and stderr
+    lsp_note_diagnostic(span_file(span), span, .Error, message) // OPUS-5.5: kept for `galac check`
+    source_excerpt(span_file(span), span, fmt.tprintf("error: %s", message)) // OPUS-5.5: uses message
 }
 
 // OPUS-5.5: a note that points at a second place for the error just reported.
 compile_note :: proc(span: Span, format: string, args: ..any) {
-    source_excerpt(span_file(span), span, fmt.tprintf("note: %s", error_message(format, args)))
+    message := error_message(format, args) // OPUS-5.5: built once, for the report and stderr
+    lsp_note_diagnostic(span_file(span), span, .Note, message) // OPUS-5.5: kept for `galac check`
+    source_excerpt(span_file(span), span, fmt.tprintf("note: %s", message)) // OPUS-5.5: uses message
+}
+
+// OPUS-5.5: every exit caused by a compile error goes through here, so
+// `galac check` (what the language server runs) can print what it found
+// before the process ends.
+gala_exit :: proc(code: int) -> ! {
+    if lsp_checking do lsp_write_report(finished = false) // OPUS-5.5
+    os.exit(code) // OPUS-5.5
 }
 
 // OPUS-5.5: end compilation after report_error (and any notes).
 compile_error_exit :: proc() -> ! {
-    os.exit(1)
+    gala_exit(1) // OPUS-5.5: was os.exit
 }
 
 // OPUS-5.5: the usual case: report an error at a span and stop.
@@ -192,11 +204,12 @@ compile_error :: proc(span: Span, format: string, args: ..any) -> ! {
 }
 
 source_error :: proc(span: Span, message: string) {
+    lsp_note_diagnostic(span.file_name, span, .Error, message) // OPUS-5.5: kept for `galac check`
     source_excerpt(span.file_name, span, fmt.tprintf("error: %s", message))
     get_ctx().source_errors += 1
     if get_ctx().source_errors >= 20 {
         fmt.eprintln("Stopping after 20 errors.")
-        os.exit(1)
+        gala_exit(1) // OPUS-5.5: was os.exit
     }
 }
 
@@ -356,12 +369,16 @@ get_span_ty :: proc(id: TypeId) -> Span {
 // OPUS-5.5: errors without a source location. Same `error:` prefix and
 // stream (stderr) as compile_error; was plain text on stdout.
 gala_panic :: proc(args: ..any) -> ! {
-    fmt.eprintln("error:", fmt.tprint(..args)) // OPUS-5.5: stderr with `error:` prefix
-    os.exit(1)
+    message := fmt.tprint(..args) // OPUS-5.5: built once, for the report and stderr
+    lsp_note_diagnostic("", {}, .Error, message) // OPUS-5.5: kept for `galac check` (no location)
+    fmt.eprintln("error:", message) // OPUS-5.5: stderr with `error:` prefix
+    gala_exit(1) // OPUS-5.5: was os.exit
 }
 gala_panicf :: proc(f: string, args: ..any) -> ! {
-    fmt.eprintln("error:", error_message(f, args)) // OPUS-5.5: stderr with `error:` prefix
-    os.exit(1)
+    message := error_message(f, args) // OPUS-5.5: built once, for the report and stderr
+    lsp_note_diagnostic("", {}, .Error, message) // OPUS-5.5: kept for `galac check` (no location)
+    fmt.eprintln("error:", message) // OPUS-5.5: stderr with `error:` prefix
+    gala_exit(1) // OPUS-5.5: was os.exit
 }
 
 gala_info :: proc(args: ..any) {

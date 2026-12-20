@@ -99,38 +99,48 @@ match_at :: proc(buf: []byte, i: int, s: string) -> bool {
     return true
 }
 
-keyword_token :: proc(ident: string, span: Span) -> (tok: Token, ok: bool) {
-    switch ident {
-    case "fn":        return Token{span=span, kind=.Keyword, kw=.Fn}, true
-    case "alias":     return Token{span=span, kind=.Keyword, kw=.Alias}, true
-    case "struct":    return Token{span=span, kind=.Keyword, kw=.Struct}, true
-    case "enum":      return Token{span=span, kind=.Keyword, kw=.Enum}, true
-    case "union":     return Token{span=span, kind=.Keyword, kw=.Union}, true
-    case "return":    return Token{span=span, kind=.Keyword, kw=.Return}, true
-    case "if":        return Token{span=span, kind=.Keyword, kw=.If}, true
-    case "else", "otherwise":
-                      return Token{span=span, kind=.Keyword, kw=.Else}, true
-    case "while":     return Token{span=span, kind=.Keyword, kw=.While}, true
-    case "for":       return Token{span=span, kind=.Keyword, kw=.For}, true
-    case "in":        return Token{span=span, kind=.Keyword, kw=.In}, true
-    case "extern":    return Token{span=span, kind=.Keyword, kw=.Extern}, true
-    case "export":    return Token{span=span, kind=.Keyword, kw=.Export}, true
-    case "forward":    return Token{span=span, kind=.Keyword, kw=.Forward}, true
-    case "break":     return Token{span=span, kind=.Keyword, kw=.Break}, true
-    case "continue":  return Token{span=span, kind=.Keyword, kw=.Continue}, true
-    case "import":    return Token{span=span, kind=.Keyword, kw=.Import}, true
-    case "from":    return Token{span=span, kind=.Keyword, kw=.From}, true
-    case "switch":    return Token{span=span, kind=.Keyword, kw=.Switch}, true // OPUS-5.5: switch keyword
-    case "case":      return Token{span=span, kind=.Keyword, kw=.Case}, true   // OPUS-5.5: case keyword
-    case "cast":      return Token{span=span, kind=.Cast, kw=.Invalid}, true
-    case "transmute": return Token{span=span, kind=.Transmute, kw=.Invalid}, true
-    case "len":       return Token{span=span, kind=.Len, kw=.Invalid}, true
+// OPUS-5.5: every reserved word in one table. keyword_token reads it and the
+// language server offers it for completion, so a new word only goes here.
+// (Replaces the switch in keyword_token; the per-word notes moved with it.)
+KeywordEntry :: struct { text: string, kind: TokenKind, kw: Keyword } // OPUS-5.5
+
+@(rodata)
+KEYWORDS := [?]KeywordEntry{ // OPUS-5.5: was the switch in keyword_token
+    {"fn",        .Keyword, .Fn},
+    {"alias",     .Keyword, .Alias},
+    {"struct",    .Keyword, .Struct},
+    {"enum",      .Keyword, .Enum},
+    {"union",     .Keyword, .Union},
+    {"return",    .Keyword, .Return},
+    {"if",        .Keyword, .If},
+    {"else",      .Keyword, .Else},
+    {"otherwise", .Keyword, .Else},
+    {"while",     .Keyword, .While},
+    {"for",       .Keyword, .For},
+    {"in",        .Keyword, .In},
+    {"extern",    .Keyword, .Extern},
+    {"export",    .Keyword, .Export},
+    {"forward",   .Keyword, .Forward},
+    {"break",     .Keyword, .Break},
+    {"continue",  .Keyword, .Continue},
+    {"import",    .Keyword, .Import},
+    {"from",      .Keyword, .From},
+    {"switch",    .Keyword, .Switch}, // OPUS-5.5: switch keyword
+    {"case",      .Keyword, .Case},   // OPUS-5.5: case keyword
+    {"cast",      .Cast,       .Invalid},
+    {"transmute", .Transmute,  .Invalid},
+    {"len",       .Len,        .Invalid},
     // OPUS-5.5: `size_of` and `type_id` are no longer keywords. They only exist
     // as `@size_of(..)` and `@type_id(..)`, read by parse_comptime_expr.
-    case "type_info":   return Token{span=span, kind=.TypeInfoOf, kw=.Invalid}, true
-    case "any":       return Token{span=span, kind=.Any, kw=.Invalid}, true
-    case "true":      return Token{span=span, kind=.True, kw=.Invalid}, true
-    case "false":     return Token{span=span, kind=.False, kw=.Invalid}, true
+    {"type_info", .TypeInfoOf, .Invalid},
+    {"any",       .Any,        .Invalid},
+    {"true",      .True,       .Invalid},
+    {"false",     .False,      .Invalid},
+}
+
+keyword_token :: proc(ident: string, span: Span) -> (tok: Token, ok: bool) {
+    for k in KEYWORDS { // OPUS-5.5: reads the table instead of a switch
+        if k.text == ident do return Token{span=span, kind=k.kind, kw=k.kw}, true
     }
     return {}, false
 }

@@ -41,6 +41,9 @@ mda.exe
 # old fuzzing output
 abi_fuzz_out
 
+# OPUS-5.5: the VS Code extension's dependencies (npm install recreates them)
+gala-vscode/node_modules/
+
 # Python
 __pycache__/
 *.pyc

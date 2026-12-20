@@ -6,6 +6,8 @@ union abc tagged {
 	b: float,
 	c: byte,
 }
+fn test(a: int, b: int ) {
+}
 fn mltp(a, b: $T): T, T { return a, b }
 fn main() {
 	a := abc { a = 1 }

@@ -1,13 +1,15 @@
 {
   "name": "gala-language",
   "displayName": "Gala Language",
-  "description": "Syntax highlighting for Gala",
-  "version": "0.0.1",
+  "description": "Syntax highlighting and language server for Gala",
+  "version": "0.0.2",
   "publisher": "your-name",
   "engines": {
-    "vscode": "^1.80.0"
+    "vscode": "^1.82.0"
   },
   "categories": ["Programming Languages"],
+  "main": "./extension.js",
+  "activationEvents": ["onLanguage:gala"],
   "contributes": {
     "languages": [
       {
@@ -22,6 +24,25 @@
         "scopeName": "source.gala",
         "path": "./syntaxes/gala.tmLanguage.json"
       }
-    ]
+    ],
+    "commands": [
+      {
+        "command": "gala.restartServer",
+        "title": "Gala: Restart Language Server"
+      }
+    ],
+    "configuration": {
+      "title": "Gala",
+      "properties": {
+        "gala.compilerPath": {
+          "type": "string",
+          "default": "",
+          "description": "Path to galac. Empty: galac in the open folder, then galac on the PATH. A relative path is relative to the open folder."
+        }
+      }
+    }
+  },
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
   }
 }

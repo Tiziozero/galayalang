@@ -14,7 +14,8 @@
 // Everything that returns a `string` without taking an Allocator is a VIEW
 // into its input: no copy, and only valid while the input is. Everything
 // that takes an Allocator returns fresh memory owned by that allocator
-// (free it with free_string(s, a); not needed for arena/temp allocators).
+// ASTRA-6.2 Use string_del for cleanup.
+// (free it with string_del(s, a); not needed for arena/temp allocators).
 // Strings are bytes: nothing here knows about UTF-8, and the character
 // helpers only handle ASCII.
 
@@ -284,7 +285,8 @@ fn str_cut(s: string, sep: string, before: ^string, after: ^string): bool {
 }
 
 // All the pieces between `sep`s, as views into `s`. Only the []string itself
-// is allocated (in `a`): free it with del_slice(parts, a).
+// ASTRA-6.2 Use slice_del for cleanup.
+// is allocated (in `a`): free it with slice_del(parts, a).
 // "a,b,,c" split on "," is ["a", "b", "", "c"]; an empty `sep` gives [s].
 fn str_split(s: string, sep: string, a: Allocator): []string {
     if len(sep) == 0 {
@@ -470,7 +472,8 @@ fn clone_string(s: string, a: Allocator): string {
     return transmute(string)buf;
 }
 
-fn free_string(s: string, a: Allocator) {
+// ASTRA-6.2 Use string_del for cleanup.
+fn string_del(s: string, a: Allocator) {
     n := len(s);
     if n == 0 {
         return;
@@ -784,7 +787,8 @@ fn sb_string(sb: ^StringBuilder): string {
     return transmute(string)sb_bytes(sb);
 }
 
-// Copy of the content in its own exact-size allocation (free with free_string).
+// ASTRA-6.2 Use string_del for cleanup.
+// Copy of the content in its own exact-size allocation (free with string_del).
 fn sb_to_string(sb: ^StringBuilder, a: Allocator): string {
     return clone_string(sb_string(sb), a);
 }
@@ -795,8 +799,9 @@ fn sb_to_cstring(sb: ^StringBuilder, a: Allocator): cstring {
 }
 
 // Releases the storage and resets the builder (keeps its allocator).
-fn sb_free(sb: ^StringBuilder) {
-    free_bytes(sb^.data, sb^.allocator);
+// ASTRA-6.2 Use sb_del, slice_del for cleanup.
+fn sb_del(sb: ^StringBuilder) {
+    slice_del(sb^.data, sb^.allocator);
     sb^ = sb_make(sb^.allocator);
 }
 
@@ -891,7 +896,8 @@ fn sb_printfmt(sb: ^StringBuilder, fmt_str: string, args: ..any): bool {
 // ============================================================
 //   tprint("a is {}", a)  or  tprint(a, b, c), exactly like print.
 //   The result is a fresh string owned by `a`: free it with
-//   free_string(s, a) (not needed for arena/temp allocators).
+// ASTRA-6.2 Use string_del for cleanup.
+//   string_del(s, a) (not needed for arena/temp allocators).
 //   Output is capped at BUILDER_CAPACITY bytes. Empty or failed -> "".
 //
 //   s := tprint(temp_allocator(), "{} + {} = {}", 1, 2, 3);

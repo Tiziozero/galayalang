@@ -64,8 +64,22 @@
         make debug               build with -debug (compiler debug output)
         python tests/run.py      run the test suite (see tests/README.md)
         python tests/run.py union   only tests whose path contains "union"
+
+    // ASTRA-6.2 Expected POSIX output. On Windows, line 8 ends in "on Windows.".
+    1. Used 3/4 slots; 1 free.
+    2. Slice [25, 31]; original copy still has 20.
+    3. Counter sum 5 (odd); first large value at 2; 3 digits.
+    4. 33 divided by 5 gives 6 remainder 3.
+    5. Channel 2 recorded 42.
+    6. Generic nodes hold 6 then 12.
+    7. i64 occupies 8 bytes.
+    8. C toupper(103) returned 71 on POSIX.
+    9. Owned 4 elements, borrowed 2, released 4.
+    Tour complete.
 */
 
+// ASTRA-6.2 The ownership chapter uses the typed allocation API.
+import { allocate, allocation_resize, allocation_del, heap_allocator } from "./core/mem.gala"
 import { println } from "./core/fmt.gala"
 
 fn main(): i32 {
@@ -77,6 +91,8 @@ fn main(): i32 {
     if !generics()       { return 6 }
     if !inspection()     { return 7 }
     if !interop()        { return 8 }
+    // ASTRA-6.2 Run the ownership chapter and report its number on failure.
+    if !owned_memory()   { return 9 }
     println("Tour complete.")
     return 0
 }
@@ -334,4 +350,27 @@ fn interop(): bool {
     capital := toupper(103)      // ASCII g -> G
     println("8. C toupper(103) returned {} on {}.", capital, TARGET_FAMILY)
     return capital == 71
+}
+
+// ASTRA-6.2 Chapter 9 covers ownership, pointer views, u64 counts and target words.
+alias TourWord = @target_unsigned_word
+fn owned_memory(): bool {
+    @assert(@size_of(TourWord) == @size_of(rawptr))
+    // ASTRA-6.2 Select the heap explicitly. The owner remembers it for deletion.
+    block := allocate::<i32>(3, heap_allocator())
+    if len(block.items) != 3 { return false }
+    if !allocation_resize(&block, 4) {
+        allocation_del(&block)
+        return false
+    }
+    view := @slice(&block.items[1], 2)
+    view[0] = 42
+    count: u64 = len(block.items)
+    shared := block.items[1] == 42
+    // ASTRA-6.2 len() and size_of() can both be used in a byte context.
+    borrowed: byte = len(view)
+    width: byte = size_of(i32)
+    allocation_del(&block)
+    println("9. Owned {} elements, borrowed {}, released {}.", count, borrowed, count)
+    return shared && borrowed == 2 && width == 4 && len(block.items) == 0
 }

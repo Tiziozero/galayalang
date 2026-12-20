@@ -310,8 +310,9 @@ fn tcp_accept(server: TcpSocket): SockResult {
 // ============================================================
 
 // May send fewer bytes than asked (like send()).
+// ASTRA-6.2 Handle the u64 slice length at this API boundary.
 fn tcp_send(s: TcpSocket, data: []byte): IoResult {
-    n := len(data)
+    n := cast(i64)len(data)
     if n == 0 {
         return net_io_ok(0)
     }
@@ -319,8 +320,9 @@ fn tcp_send(s: TcpSocket, data: []byte): IoResult {
 }
 
 // Sends everything or fails.
+// ASTRA-6.2 Handle the u64 slice length at this API boundary.
 fn tcp_send_all(s: TcpSocket, data: []byte): NetError {
-    n := len(data)
+    n := cast(i64)len(data)
     sent: i64 = 0
     while sent < n {
         r := net_send_raw(s, &data[sent], n - sent)

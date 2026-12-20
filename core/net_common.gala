@@ -208,9 +208,10 @@ fn net_host_to_ipv4(host: string): i64 {
 
 // Copies `host` into `dst` with a NUL after it. False if it is empty or
 // doesn't fit.
+// ASTRA-6.2 Handle the u64 slice length at this API boundary.
 fn net_host_cstring(host: string, dst: []byte): bool {
     n := len(host)
-    if n == 0 || n >= len(dst) {
+    if n == 0 || n >= cast(i64)len(dst) {
         return false
     }
     i: i64 = 0

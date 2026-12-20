@@ -11,7 +11,8 @@
 //   line: string = "";
 //   if buffer_read_line(&b, &line) { ... }
 //   head := buffer_slice_string(&b, 0, 3);      // "GET"
-//   buffer_destroy(&b);
+// ASTRA-6.2 Use buffer_del for cleanup.
+//   buffer_del(&b);
 //
 //   // an HTTP request: wait until the whole header has arrived
 //   header: string = "";
@@ -25,7 +26,8 @@
 //   - slices and other "view" results point into the buffer: any write may
 //     move the data, so don't keep them across writes
 //   - buffer_wrap / buffer_wrap_storage don't own their memory: writes that
-//     don't fit return false, and buffer_destroy doesn't free anything
+// ASTRA-6.2 Use buffer_del for cleanup.
+//     don't fit return false, and buffer_del doesn't free anything
 //
 // Platform independent (no *_posix / *_windows part).
 // CLAUDE OPUS 5.5: buffer_io_posix.gala and buffer_io_windows.gala are older entry
@@ -36,13 +38,14 @@ import "./fmt.gala"
 import "./mem.gala"
 import "./strings.gala"
 
+// ASTRA-6.2 Use buffer_del for cleanup.
 struct Buffer {
     data: rawptr,
     length: i64,        // bytes written
     capacity: i64,      // bytes allocated
     read_pos: i64,      // read cursor, 0 <= read_pos <= length
     allocator: Allocator,
-    owns: bool,         // data came from `allocator` and buffer_destroy frees it
+    owns: bool,         // data came from `allocator` and buffer_del frees it
 }
 
 
@@ -93,19 +96,21 @@ fn buffer_from_bytes(data: []byte, allocator: Allocator): Buffer {
     return buffer_from_bytes_with_allocator(data, allocator)
 }
 
+// ASTRA-6.2 Handle the u64 slice length at this API boundary.
 fn buffer_from_bytes_with_allocator(data: []byte, allocator: Allocator): Buffer {
-    b := buffer_make_with_allocator(len(data), allocator)
+    b := buffer_make_with_allocator(cast(i64)len(data), allocator)
     buffer_write_bytes(&b, data)
     return b
 }
 
 // A buffer over memory you already have, to READ (length = len(data)).
 // It never allocates or frees.
+// ASTRA-6.2 Handle the u64 slice length at this API boundary.
 fn buffer_wrap(data: []byte): Buffer {
     return Buffer{
         data = cast(rawptr)raw_data(data),
-        length = len(data),
-        capacity = len(data),
+        length = cast(i64)len(data),
+        capacity = cast(i64)len(data),
         read_pos = 0,
         allocator = PANIC_ALLOCATOR,
         owns = false,
@@ -117,18 +122,20 @@ fn buffer_wrap(data: []byte): Buffer {
 //   store: [256]byte;  b := buffer_wrap_storage(store[0:256])
 //   CLAUDE OPUS 5.5: a declaration needs a value, so write the first part as
 //   store := [256]byte{};
+// ASTRA-6.2 Handle the u64 slice length at this API boundary.
 fn buffer_wrap_storage(storage: []byte): Buffer {
     return Buffer{
         data = cast(rawptr)raw_data(storage),
         length = 0,
-        capacity = len(storage),
+        capacity = cast(i64)len(storage),
         read_pos = 0,
         allocator = PANIC_ALLOCATOR,
         owns = false,
     }
 }
 
-fn buffer_destroy(b: ^Buffer) {
+// ASTRA-6.2 Use buffer_del for cleanup.
+fn buffer_del(b: ^Buffer) {
     allocator := b^.allocator
     owns := b^.owns
     if owns && b^.data != NULL {
@@ -285,11 +292,12 @@ fn buffer_write_byte(b: ^Buffer, c: byte): bool {
     return true
 }
 
+// ASTRA-6.2 Handle the u64 slice length at this API boundary.
 fn buffer_write_bytes(b: ^Buffer, s: []byte): bool {
     if len(s) == 0 {
         return true
     }
-    return buffer_write_raw(b, transmute(rawptr)&s[0], len(s))
+    return buffer_write_raw(b, transmute(rawptr)&s[0], cast(i64)len(s))
 }
 
 fn buffer_write_string(b: ^Buffer, s: string): bool {

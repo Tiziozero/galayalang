@@ -8,11 +8,12 @@ union Bits { whole: u32, real: f32 }
 union Link { value: i64, next: ^Link }   // may point at itself
 alias Anonymous = union { whole: u32, real: f32 }
 
+// ASTRA-6.2 Handle the u64 slice length at this API boundary.
 fn main(): i32 {
     info := type_info(type_id(Shape))
     check(info^.kind == .TaggedUnion, "tagged union kind")
     check(str_eq(info^.name, "Shape"), "tagged union name")
-    check_int(len(info^.fields), 3, "one field per variant")
+    check_int(cast(i64)len(info^.fields), 3, "one field per variant")
     check(str_eq(info^.fields[0].name, "radius") && str_eq(info^.fields[2].name, "label"), "variant names in order")
     check(info^.fields[1].typeid == type_id(i32), "variant type")
     check_int(info^.fields[0].offset, 8, "payload offset")

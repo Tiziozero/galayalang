@@ -40,17 +40,18 @@ HASH_BASE :: (cast(u64)14695981039346656037)
 // OPUS-5.5: the key kind is chosen at compile time with @switch instead of
 // reading type_info at run time; each instance only contains its own case.
 // The string case uses `key` as a string directly, no pointer casts.
+// ASTRA-6.2 Construct the borrowed view directly from its typed pointer.
 fn hash_item::<$T>(key: T): u64 {
     h := HASH_BASE
     @switch @type_info(T).kind {
     case .Int, .UInt, .Byte:
         copy := key
-        hash_bytes(&h, slice_from(cast(^byte)&copy, @size_of(T)))
+        hash_bytes(&h, @slice(cast(^byte)&copy, @size_of(T)))
     case .String:
         data := cast([]byte)key
         hash_bytes(&h, data)
         count := len(data)
-        hash_bytes(&h, slice_from(cast(^byte)&count, @size_of(i64)))
+        hash_bytes(&h, @slice(cast(^byte)&count, @size_of(u64)))
     case:
         panic("Can't hash map keys of type", @type_info(T).name) // CLAUDE OPUS 5.5: name the type
     }
@@ -83,10 +84,11 @@ fn hash_bytes(h: ^u64, bytes: []byte) {
 }
 
 // Inserts without growing. The table must have at least one empty slot.
+// ASTRA-6.2 Handle the u64 slice length at this API boundary.
 fn map_insert_nogrow(m: ^Map::<$K, $V>, k: K, v: V) {
     h := m^.hash
     eq := m^.eq
-    mask := len(m^.state) - 1
+    mask := cast(i64)len(m^.state) - 1
     i := cast(i64)(h(k) & cast(u64)mask)
     tomb := -1
     while true {
@@ -115,34 +117,36 @@ fn map_insert_nogrow(m: ^Map::<$K, $V>, k: K, v: V) {
 
 // Rebuilds the table with new_cap slots (a power of two), dropping tombstones.
 // On allocation failure returns false and leaves the map untouched.
+// ASTRA-6.2 Use slice_del for cleanup. Handle the u64 slice length at this API boundary.
 fn map_resize(m: ^Map::<$K, $V>, new_cap: i64): bool {
     nk := make_slice::<K>(new_cap, m^.allocator)
     nv := make_slice::<V>(new_cap, m^.allocator)
     ns := make_slice::<byte>(new_cap, m^.allocator)
     if len(nk) == 0 || len(nv) == 0 || len(ns) == 0 {
-        del_slice(nk, m^.allocator)
-        del_slice(nv, m^.allocator)
-        del_slice(ns, m^.allocator)
+        slice_del(nk, m^.allocator)
+        slice_del(nv, m^.allocator)
+        slice_del(ns, m^.allocator)
         return false
     }
     fresh := Map::<K, V>{nk, nv, ns, 0, 0, m^.hash, m^.eq, m^.allocator}
     i := 0
-    while i < len(m^.state) {
+    while i < cast(i64)len(m^.state) {
         if m^.state[i] == SLOT_FULL {
             map_insert_nogrow(&fresh, m^.keys[i], m^.vals[i])
         }
         i += 1
     }
-    del_slice(m^.keys, m^.allocator)
-    del_slice(m^.vals, m^.allocator)
-    del_slice(m^.state, m^.allocator)
+    slice_del(m^.keys, m^.allocator)
+    slice_del(m^.vals, m^.allocator)
+    slice_del(m^.state, m^.allocator)
     m^ = fresh
     return true
 }
 
 // Slot index of k, or -1.
+// ASTRA-6.2 Handle the u64 slice length at this API boundary.
 fn map_find(m: ^Map::<$K, $V>, k: K): i64 {
-    cap := len(m^.state)
+    cap := cast(i64)len(m^.state)
     if cap == 0 { return -1 }
     h := m^.hash
     eq := m^.eq
@@ -168,17 +172,19 @@ fn map_make::<$K, $V>(cap: i64, a: Allocator): Map::<K, V> {
 }
 
 // Room for n entries without further growth.
+// ASTRA-6.2 Handle the u64 slice length at this API boundary.
 fn map_reserve(m: ^Map::<$K, $V>, n: i64): bool {
     need := n * 4 / 3 + 1
-    if len(m^.state) >= need { return true }
+    if cast(i64)len(m^.state) >= need { return true }
     c := 8
     while c < need { c *= 2 }
     return map_resize(m, c)
 }
 
 // Inserts or overwrites. False on allocation failure.
+// ASTRA-6.2 Handle the u64 slice length at this API boundary.
 fn map_put(m: ^Map::<$K, $V>, k: K, v: V): bool {
-    cap := len(m^.state)
+    cap := cast(i64)len(m^.state)
     if (m^.used + 1) * 4 > cap * 3 {
         new_cap := cap
         if (m^.count + 1) * 2 > cap { new_cap = cap * 2 }
@@ -221,9 +227,10 @@ fn map_remove(m: ^Map::<$K, $V>, k: K): bool {
     return true
 }
 
+// ASTRA-6.2 Handle the u64 slice length at this API boundary.
 fn map_clear(m: ^Map::<$K, $V>) {
     i := 0
-    while i < len(m^.state) {
+    while i < cast(i64)len(m^.state) {
         m^.state[i] = SLOT_EMPTY
         i += 1
     }
@@ -231,10 +238,11 @@ fn map_clear(m: ^Map::<$K, $V>) {
     m^.used = 0
 }
 
-fn map_free(m: ^Map::<$K, $V>) {
-    del_slice(m^.keys, m^.allocator)
-    del_slice(m^.vals, m^.allocator)
-    del_slice(m^.state, m^.allocator)
+// ASTRA-6.2 Use map_del, slice_del for cleanup.
+fn map_del(m: ^Map::<$K, $V>) {
+    slice_del(m^.keys, m^.allocator)
+    slice_del(m^.vals, m^.allocator)
+    slice_del(m^.state, m^.allocator)
     m^.count = 0
     m^.used = 0
     m^.keys = slice_from(transmute(^K)0, 0)
@@ -248,16 +256,18 @@ fn map_free(m: ^Map::<$K, $V>) {
 //       if map_slot_full(&m, i) { use(m.keys[i], m.vals[i]); }
 //       i += 1;
 //   }
-fn map_slots(m: ^Map::<$K, $V>): i64 => len(m^.state); // OPUS-5.5: `=>` body
+// ASTRA-6.2 Handle the u64 slice length at this API boundary.
+fn map_slots(m: ^Map::<$K, $V>): i64 => cast(i64)len(m^.state); // OPUS-5.5: `=>` body
 fn map_slot_full(m: ^Map::<$K, $V>, i: i64): bool => m^.state[i] == SLOT_FULL; // OPUS-5.5: `=>` body
 
+// ASTRA-6.2 Handle the u64 slice length at this API boundary.
 fn map_keys(m: Map::<$K, $V>, a: Allocator): []K {
     result := make_slice::<K>(m.count, a)
-    if len(result) != m.count { return result }
+    if cast(i64)len(result) != m.count { return result }
 
     i := 0
     j := 0
-    while i < len(m.state) {
+    while i < cast(i64)len(m.state) {
         if m.state[i] == SLOT_FULL {
             result[j] = m.keys[i]
             j += 1
@@ -267,13 +277,14 @@ fn map_keys(m: Map::<$K, $V>, a: Allocator): []K {
     return result
 }
 
+// ASTRA-6.2 Handle the u64 slice length at this API boundary.
 fn map_values(m: Map::<$K, $V>, a: Allocator): []V {
     result := make_slice::<V>(m.count, a)
-    if len(result) != m.count { return result }
+    if cast(i64)len(result) != m.count { return result }
 
     i := 0
     j := 0
-    while i < len(m.state) {
+    while i < cast(i64)len(m.state) {
         if m.state[i] == SLOT_FULL {
             result[j] = m.vals[i]
             j += 1

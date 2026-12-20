@@ -5,7 +5,8 @@ import "tests/support/check.gala"
 fn first::<$T>(items: [2]T): T { return items[0] }
 fn twice::<$T>(value: T): T { return value + value }
 fn load(ptr: ^$T): T { return ptr^ }
-fn length_of(items: []$T): i64 { return len(items) }
+// ASTRA-6.2 Handle the u64 slice length at this API boundary.
+fn length_of(items: []$T): i64 { return cast(i64)len(items) }
 fn pair_sum::<$A, $B>(a: A, b: B): f64 { return cast(f64)a + cast(f64)b }
 fn biggest(items: ..$T): T {
     best := items[0]

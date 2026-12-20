@@ -13,7 +13,8 @@
 //   json_parse(text, &v, a) and json_dump(v, a);
 //
 // Everything is allocated from `a`. With an arena just destroy it; with the
-// heap call json_free(v, a) on parsed values and free_string(out, a) on dumps.
+// ASTRA-6.2 Use json_del, string_del for cleanup.
+// heap call json_del(v, a) on parsed values and string_del(out, a) on dumps.
 
 import "./core.gala"
 import "./strings.gala"
@@ -95,9 +96,10 @@ fn json_emit(dst: []byte, store: bool, pos: i64, b: byte) {
 // ---------------------------------------------------------------- free
 
 // For parsed values allocated from the heap (or any allocator that frees).
-fn json_free(v: JsonValue, a: Allocator) {
+// ASTRA-6.2 Use json_del, map_del, ptr_del, string_del for cleanup.
+fn json_del(v: JsonValue, a: Allocator) {
     if v.kind == JSON_STRING {
-        free_string(v.str, a)
+        string_del(v.str, a)
         return
     }
     if v.kind == JSON_OBJECT && v.obj != 0 {
@@ -105,13 +107,13 @@ fn json_free(v: JsonValue, a: Allocator) {
         i := 0
         while i < map_slots(m) {
             if map_slot_full(m, i) {
-                free_string(m^.keys[i], a)
-                json_free(m^.vals[i], a)
+                string_del(m^.keys[i], a)
+                json_del(m^.vals[i], a)
             }
             i += 1
         }
-        map_free(m)
-        del(m, a)
+        map_del(m)
+        ptr_del(m, a)
     }
 }
 
@@ -212,6 +214,7 @@ fn json_parse_string(p: ^JsonParser, out: ^string): bool {
     return true
 }
 
+// ASTRA-6.2 Use allocation_del for cleanup. Keep the C string and its allocator together.
 fn json_parse_number(p: ^JsonParser, out: ^f64): bool {
     src := p^.src
     start := p^.pos
@@ -246,23 +249,26 @@ fn json_parse_number(p: ^JsonParser, out: ^f64): bool {
 
     // strtod needs a NUL terminated copy
     text := transmute(string)(src[start:i])
-    c := clone_cstring(text, p^.a)
+    number_storage := owned_cstring(text, p^.a)
+    c := raw_data(number_storage.items)
     if c == 0 {
         json_fail(p, "out of memory", start)
         return false
     }
     out^ = strtod(c, 0)
-    dealloc(transmute(rawptr)c, cast(u64)len(text) + 1, p^.a)
+    allocation_del(&number_storage)
     p^.pos = i
     return true
 }
 
+// ASTRA-6.2 Use json_del for cleanup.
 fn json_obj_fail(p: ^JsonParser, m: ^Map::<string, JsonValue>): bool {
-    json_free(JsonValue{JSON_OBJECT, "", 0.0, m}, p^.a)
+    json_del(JsonValue{JSON_OBJECT, "", 0.0, m}, p^.a)
     return false
 }
 
 // At an opening brace.
+// ASTRA-6.2 Use json_del, string_del for cleanup.
 fn json_parse_object(p: ^JsonParser, out: ^JsonValue, depth: i64): bool {
     p^.pos += 1
     m := new::<Map::<string, JsonValue> >(p^.a)
@@ -291,27 +297,27 @@ fn json_parse_object(p: ^JsonParser, out: ^JsonValue, depth: i64): bool {
         json_skip_ws(p)
         if p^.pos >= len(p^.src) || p^.src[p^.pos] != 58 {
             json_fail(p, "expected a colon", p^.pos)
-            free_string(key, p^.a)
+            string_del(key, p^.a)
             return json_obj_fail(p, m)
         }
         p^.pos += 1
 
         val := JsonValue{0, "", 0.0, 0}
         if !json_parse_value(p, &val, depth + 1) {
-            free_string(key, p^.a)
+            string_del(key, p^.a)
             return json_obj_fail(p, m)
         }
 
         // a repeated key: the last one wins
         existing := map_get_ptr(m, key)
         if existing != 0 {
-            json_free(existing^, p^.a)
+            json_del(existing^, p^.a)
             existing^ = val
-            free_string(key, p^.a)
+            string_del(key, p^.a)
         } else if !map_put(m, key, val) {
             json_fail(p, "out of memory", p^.pos)
-            free_string(key, p^.a)
-            json_free(val, p^.a)
+            string_del(key, p^.a)
+            json_del(val, p^.a)
             return json_obj_fail(p, m)
         }
 
@@ -362,6 +368,7 @@ fn json_parse_value(p: ^JsonParser, out: ^JsonValue, depth: i64): bool {
 
 // Parses `src` into *out. On failure returns false, sets json_error and
 // json_error_pos, and leaves nothing allocated.
+// ASTRA-6.2 Use json_del for cleanup.
 fn json_parse(src: string, out: ^JsonValue, a: Allocator): bool {
     json_error = ""
     json_error_pos = 0
@@ -369,7 +376,7 @@ fn json_parse(src: string, out: ^JsonValue, a: Allocator): bool {
     if !json_parse_value(&p, out, 0) { return false }
     json_skip_ws(&p)
     if p.pos != len(src) {
-        json_free(out^, a)
+        json_del(out^, a)
         json_fail(&p, "unexpected data after the value", p.pos)
         return false
     }
@@ -501,16 +508,18 @@ fn json_write_value(w: ^JsonWriter, v: JsonValue) {
 }
 
 // Compact JSON text (keys come out in map order, not insertion order).
-// Returns "" on allocation failure. Free with free_string(out, a).
+// ASTRA-6.2 Use string_del for cleanup.
+// Returns "" on allocation failure. Free with string_del(out, a).
+// ASTRA-6.2 Use dyn_del, string_del for cleanup.
 fn json_dump(v: JsonValue, a: Allocator): string {
     w := JsonWriter{dyn_make::<byte>(0, a), true}
     json_write_value(&w, v)
     if !w.ok {
-        dyn_free(&w.out)
+        dyn_del(&w.out)
         return ""
     }
-    // exact-size copy, so free_string(out, a) frees exactly what was allocated
+    // exact-size copy, so string_del(out, a) frees exactly what was allocated
     out := clone_string(transmute(string)dyn_slice(&w.out), a)
-    dyn_free(&w.out)
+    dyn_del(&w.out)
     return out
 }

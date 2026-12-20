@@ -171,6 +171,7 @@ clone_field_init :: proc(c: ^Context, f: FieldInit) -> FieldInit {
     return n
 }
 
+// ASTRA-6.2 Clone both operands when specializing a pointer-based slice.
 clone_expr :: proc(c: ^Context, id: ExprId) -> ExprId {
     switch e in get_expr(id) {
     case ImplicitSelector:
@@ -249,6 +250,8 @@ clone_expr :: proc(c: ^Context, id: ExprId) -> ExprId {
         n.index = clone_expr(c, e.index)
         return put_expr(c, n, id)
 
+    case SliceFrom:
+        return put_expr(c, SliceFrom{clone_expr(c, e.pointer), clone_expr(c, e.count)}, id)
     case TakeSlice:
         n := e
         n.target = clone_expr(c, e.target)

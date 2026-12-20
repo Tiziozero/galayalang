@@ -28,7 +28,8 @@ fn joined_length(parts: ..string, sep := ","): i64 {
     return n
 }
 
-fn count_any(items: ..any): i64 { return len(items) }
+// ASTRA-6.2 Handle the u64 slice length at this API boundary.
+fn count_any(items: ..any): i64 { return cast(i64)len(items) }
 
 fn factorial(n: i64): i64 {
     if n <= 1 { return 1 }

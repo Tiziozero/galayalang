@@ -279,10 +279,11 @@ fn fmt_union_at(b: ^Builder, data: rawptr, info: ^TypeInfo) {
 
 // OPUS-5.5: a tagged union prints like its literal: `Name { variant = value }`.
 // The tag (type `elem`, at offset 0) is the index of the live variant.
+// ASTRA-6.2 Handle the u64 slice length at this API boundary.
 fn fmt_tagged_union_at(b: ^Builder, data: rawptr, info: ^TypeInfo) {
     tag := read_int_at(data, type_info(info^.elem)^.size, false)
     builder_push_string(b, info^.name)
-    if tag < 0 || tag >= len(info^.fields) {
+    if tag < 0 || cast(u64)tag >= len(info^.fields) {
         builder_push_string(b, " { ? }")
         return
     }
@@ -312,19 +313,18 @@ fn fmt_struct_at(b: ^Builder, data: rawptr, info: ^TypeInfo) {
     builder_push_string(b, " }")
 }
 
+// ASTRA-6.2 Handle the u64 slice length at this API boundary.
 fn fmt_list_at(b: ^Builder, data: rawptr, info: ^TypeInfo) {
     elems: rawptr = data
-    n: i64 = info^.count
+    n := cast(u64)info^.count
     if info^.kind == .Slice { // OPUS-5.5: TypeKind member, was KIND_*
-        // slice layout is { ptr, i64 }
-        slice_ptr := cast(^rawptr)data
-        slice_count := cast(^i64)ptr_add(data, cast(u64)8)
-        elems = slice_ptr^
-        n = slice_count^
+        view := (cast(^[]byte)data)^
+        n = len(view)
+        if n > 0 { elems = cast(rawptr)&view[0] }
     }
     elem_size := cast(u64)type_info(info^.elem)^.size
     builder_push_byte(b, CHAR_LBRACKET)
-    i: i64 = 0
+    i: u64 = 0
     while i < n {
         if i > 0 { builder_push_string(b, ", ") }
         fmt_value(b, ptr_add(elems, cast(u64)i * elem_size), info^.elem, true)
@@ -422,10 +422,11 @@ fn has_placeholder(s: string): bool {
 
 // "{}" takes the next arg, "{{" / "}}" are literal braces.
 // Missing args print "<missing>", extra args are ignored.
+// ASTRA-6.2 Read the native slice descriptor and use unsigned element indices.
 fn format_into(b: ^Builder, fmt_str: string, args: []any) {
     size := len(fmt_str)
     i := 0
-    arg_index := 0
+    arg_index: u64 = 0
 
     while i < size {
         c := fmt_str[i]

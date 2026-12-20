@@ -25,7 +25,9 @@ alias int = i64
 alias cint = i32
 alias float = f64
 alias cfloat = f32
-alias usize = u64
+// ASTRA-6.2 Derive usize from the selected target.
+// ASTRA-6.2 A slice stores a u64 count. Its len() expression is an untyped integer.
+alias usize = @target_unsigned_word
 
 alias cstring = ^byte      // NUL-terminated, for C
 alias flt = f32
@@ -103,10 +105,13 @@ fn max_i64(a: i64, b: i64): i64 {
 // ============================================================
 
 // Writes all bytes, retrying on short writes. Returns -1 on failure.
+// ASTRA-6.2 Handle the u64 slice length at this API boundary.
 fn write_fd(fd: i32, data: []byte): i64 {
     total: i64 = 0
-    while total < len(data) {
-        written := libc_write_once(fd, &data[total], len(data) - total)
+    if len(data) > MAX_I64 { return -1 }
+    count := cast(i64)len(data)
+    while total < count {
+        written := libc_write_once(fd, &data[total], count - total)
         if written <= 0 {
             return -1
         }

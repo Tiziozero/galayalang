@@ -5,6 +5,7 @@ package main
 // ===========================================================================
 
 
+// ASTRA-6.2 Represent a typed pointer and its element count as a slice expression.
 Expr :: union {
     AggregateLit,
     Binop,
@@ -16,6 +17,7 @@ Expr :: union {
     ImplicitSelector,
     Index,
     TakeSlice,
+    SliceFrom,
     Cast,
     Transmute,
     TypeIdOf,
@@ -103,6 +105,8 @@ Len :: struct { target: ExprId }
 Index :: struct {
     target, index: ExprId,
 }
+// ASTRA-6.2 Borrow count elements from a typed pointer.
+SliceFrom :: struct { pointer, count: ExprId }
 TakeSlice :: struct {
     target, start, end:    ExprId,
     empty_start, empty_end: bool,

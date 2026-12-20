@@ -1198,6 +1198,7 @@ resolve_fn_call :: proc(s: ^Scope, id: ExprId) {
     }
     get_ctx().exprs[id] = f; // update cus type arg ids
 }
+// ASTRA-6.2 Resolve both the pointer and the element count.
 resolve_expr :: proc(s: ^Scope, id: ExprId) {
     ctx := get_ctx();
     #partial switch i in get_expr(id) {
@@ -1410,6 +1411,9 @@ resolve_expr :: proc(s: ^Scope, id: ExprId) {
         for el in i.initialiser do resolve_expr(s, el)
     }
     // copied from old galayalang
+    case SliceFrom:
+        resolve_expr(s, i.pointer)
+        resolve_expr(s, i.count)
     case TakeSlice: {
         resolve_expr(s, i.target)
         if !i.empty_start do resolve_expr(s, i.start)

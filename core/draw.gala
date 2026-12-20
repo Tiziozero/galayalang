@@ -139,10 +139,11 @@ fn engine_init(al: Allocator, name: string, width: i32 = 800, height: i32 = 800,
     return e
 }
 
+// ASTRA-6.2 Use arena_del for cleanup.
 fn engine_shutdown(e: ^Engine) {
     CloseWindow()
-    arena_destroy(&e^.frame)
-    arena_destroy(&e^.persistent)
+    arena_del(&e^.frame)
+    arena_del(&e^.persistent)
 }
 
 fn engine_running(e: ^Engine): bool {
@@ -175,8 +176,9 @@ fn transform(f: $T, t: fn(target: T): T): T {
     return t(f)
 }
 
+// ASTRA-6.2 Use the typed slice count with the existing signed API.
 fn map(data: []$T, f: fn(i: T): T) {
-    i := 0
+    i: u64 = 0
     while i < len(data) {
         data[i] = f(data[i])
         i += 1
@@ -433,11 +435,12 @@ fn function_t(f: fn(i, t: flt): flt, x1, x2, t: flt): Action {
 // The variadic slice and the values behind each `any` are deep-copied into
 // `al`, so the args don't need to outlive this call. `al` must live at least
 // until the action is flushed (e.g. e^.frame_al).
+// ASTRA-6.2 Handle the u64 slice length at this API boundary.
 fn function_any(al: Allocator, f: fn(i: flt, data: []any): flt, x1, x2: flt, _data: ..any): Action {
     a: Action = { .FuckassNothing, { point = { 0, 0 } } }
-    n := len(_data)
+    n := cast(i64)len(_data)
     copy := make_slice::<any>(n, al)
-    if len(copy) != n { return a }   // allocation failed: FuckassNothing, flush skips it
+    if cast(i64)len(copy) != n { return a }   // allocation failed: FuckassNothing, flush skips it
     i := 0
     while i < n {
         if !copy_any(_data[i], &copy[i], al) { return a }
@@ -456,6 +459,7 @@ fn function_any(al: Allocator, f: fn(i: flt, data: []any): flt, x1, x2: flt, _da
 // goes through t(p, data); the mapped vertices are what's drawn.
 // `inner` is copied into `al`, as are the extra args, so nothing needs to
 // outlive this call. FuckassNothing inners give FuckassNothing.
+// ASTRA-6.2 Handle the u64 slice length at this API boundary.
 fn transformed(al: Allocator, inner: Action, t: PointMap, _data: ..any): Action {
     a: Action = { .FuckassNothing, { point = { 0, 0 } } }
     if inner.kind == ActionKind.FuckassNothing {
@@ -470,9 +474,9 @@ fn transformed(al: Allocator, inner: Action, t: PointMap, _data: ..any): Action 
     }
     p^ = inner
 
-    n := len(_data)
+    n := cast(i64)len(_data)
     copy := make_slice::<any>(n, al)
-    if len(copy) != n {
+    if cast(i64)len(copy) != n {
         println("Failed to allocate for data")
         return a
     }

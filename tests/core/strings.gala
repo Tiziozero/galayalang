@@ -45,6 +45,7 @@ fn test_search() {
     check(str_eq("same", "same") && !str_eq("same", "sane"), "str_eq")
 }
 
+// ASTRA-6.2 Use slice_del for cleanup. Handle the u64 slice length at this API boundary.
 fn test_trim_split() {
     check_str(str_trim("  \t hi there \n"), "hi there", "str_trim")
     check_str(str_trim_left("  x "), "x ", "str_trim_left")
@@ -62,13 +63,13 @@ fn test_trim_split() {
 
     a := heap_allocator()
     parts := str_split("a,b,,c", ",", a)
-    check_int(len(parts), 4, "str_split count")
+    check_int(cast(i64)len(parts), 4, "str_split count")
     check_str(parts[2], "", "str_split keeps empty parts")
     check_str(parts[3], "c", "str_split last part")
-    del_slice(parts, a)
+    slice_del(parts, a)
     whole := str_split("abc", "", a)
     check(len(whole) == 1 && str_eq(whole[0], "abc"), "empty separator gives the whole string")
-    del_slice(whole, a)
+    slice_del(whole, a)
 }
 
 fn test_parse() {
@@ -89,6 +90,7 @@ fn test_parse() {
     check(!parse_f64("1e", &f) && !parse_f64("abc", &f) && !parse_f64("1.2.3", &f), "parse_f64 rejects junk")
 }
 
+// ASTRA-6.2 Use arena_del, string_del for cleanup.
 fn test_allocating() {
     arena := arena_make(64 * KB, heap_allocator())
     a := arena_allocator(&arena)
@@ -111,14 +113,15 @@ fn test_allocating() {
     check_str(tprintln(a, "line"), "line\n", "tprintln")
     check_str(tprintfmt(a, "{}!", "hey"), "hey!", "tprintfmt")
     check_str(aprint(a, "v{}", 2), "v2", "aprint")
-    arena_destroy(&arena)
+    arena_del(&arena)
 
     h := heap_allocator()
     heap_copy := clone_string("on the heap", h)
     check_int(len(heap_copy), 11, "heap clone")
-    free_string(heap_copy, h)
+    string_del(heap_copy, h)
 }
 
+// ASTRA-6.2 Use sb_del, string_del for cleanup.
 fn test_builder() {
     a := heap_allocator()
     sb := sb_make(a)
@@ -141,10 +144,10 @@ fn test_builder() {
     sb_append_html_escaped(&sb, "<a&'\">")
     check_str(sb_string(&sb), "k:9...&lt;a&amp;&#39;&quot;&gt;", "formatting and escaping")
     copy := sb_to_string(&sb, a)
-    sb_free(&sb)
-    check_int(sb_len(&sb), 0, "sb_free empties the builder")
+    sb_del(&sb)
+    check_int(sb_len(&sb), 0, "sb_del empties the builder")
     check_str(str_take(copy, 3), "k:9", "sb_to_string outlives the builder")
-    free_string(copy, a)
+    string_del(copy, a)
 }
 
 fn main(): i32 {

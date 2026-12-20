@@ -107,12 +107,13 @@ fn generic_fn_2_T::<$T>(a: T): T {
 
 GENERIC_FN_1 :: generic_fn_1
 
+// ASTRA-6.2 Handle the u64 slice length at this API boundary.
 fn main(): i32 {
     check_int(generic_fn_1(1), 1, "generic with an i64")
     check_int(cast(i64)generic_fn_1(cast(i32)1), 1, "generic with an i32")
     check_float(generic_fn_1(1.25), 1.25, "generic with an f64")
     copy := generic_fn_1(example_a6)
-    check_int(len(copy.data), 10, "generic with a nested struct")
+    check_int(cast(i64)len(copy.data), 10, "generic with a nested struct")
     check_int(copy.data[1][2], 6, "nested slice element")
     again := generic_fn_2_T::<a6>(example_a6)
     check_int(again.nested.a[1][1], 40, "explicit type argument")

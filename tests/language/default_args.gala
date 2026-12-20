@@ -285,12 +285,14 @@ fn v_sum(base: i64, rest: ..i64, scale: i64 = 1): i64 {
     return total
 }
 
+// ASTRA-6.2 Handle the u64 slice length at this API boundary.
 fn v_join(parts: ..string, sep: string = ",", ): i64 {
-    return len(sep) * 100 + len(parts)
+    return len(sep) * 100 + cast(i64)len(parts)
 }
 
+// ASTRA-6.2 Handle the u64 slice length at this API boundary.
 fn v_any(data: ..any, tag: i64 = 9): i64 {
-    return tag * 10 + len(data)
+    return tag * 10 + cast(i64)len(data)
 }
 
 fn t_variadic(): i64 {

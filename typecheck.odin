@@ -1,6 +1,8 @@
 package main
 
 import "core:slice"
+// ASTRA-6.2 Check pointer slice construction with a u64 count and contextually type len().
+import "core:strconv"
 import "core:fmt"
 import "core:reflect"
 // try global context
@@ -164,9 +166,10 @@ coerce_lit_value :: proc(e: ExprId, want: TypeId) {
     if !ok do gala_panicf("compiler bug: literal value no longer fits: {}", msg)
     propagate_type(r, e)
 }
+// ASTRA-6.2 Keep constructed slices concrete and let len() and size_of() adopt the expected type.
 propagate_type :: proc(t: TypeId, id: ExprId) {
     #partial switch i in get_expr(id) {
-    case UnNot, BoolLitFalse, BoolLitTrue, String, Reference, Deref, TakeSlice,
+    case UnNot, BoolLitFalse, BoolLitTrue, String, Reference, Deref, TakeSlice, SliceFrom,
          Index, FixedSizeArray, SliceLit, Cast, Transmute, // OPUS-5.5: + SliceLit
          Symbol, FnCall, FnLit, FieldAccess, TypeInfoOf, TypeIdOf,
          GenericInst: // "type_id" returns i64 or "int_type"; GenericInst is always concrete
@@ -1278,6 +1281,7 @@ can_use_object :: proc(id: ObjId) -> (bool, string) {
     }
     return true, ""
 }
+// ASTRA-6.2 Check pointer slice construction with a u64 count and contextually type len().
 tc_expr :: proc(id: ExprId) {
     ctx := get_ctx()
     span := get_span(id)
@@ -1352,7 +1356,8 @@ tc_expr :: proc(id: ExprId) {
             highlight_lines(get_span_expr(id))
             gala_panicf("Can't take len of an expression of type %s.", tts(t))
         }
-        get_ctx().tc_types[id] = intern_type({kind=.UntypedInteger})
+        // ASTRA-6.2 len() is an untyped integer for every supported collection.
+        ctx.tc_types[id] = intern_type({kind=.UntypedInteger})
     }
     case TypeIdOf: {
         _, syntactic := i.t.(TypeSpecifier)
@@ -1644,6 +1649,36 @@ tc_expr :: proc(id: ExprId) {
         get_ctx().tc_types[id] = intern_type(Type{kind=.Slice, slice={type=elem_ty}})
     }
     // copied from old galayalang
+    case SliceFrom: {
+        tc_expr(i.pointer)
+        elem, typed_pointer := deref_type(expr_ty(i.pointer))
+        if !typed_pointer {
+            highlight_lines(get_span(i.pointer))
+            gala_panic("@slice needs a typed pointer (^T) as its first argument.")
+        }
+        tc_expr(i.count)
+        count_ty := ty_from_name("u64")
+        _, ok, _ := assignable(count_ty, expr_ty(i.count))
+        if !ok {
+            highlight_lines(get_span(i.count))
+            gala_panic("@slice needs a u64 element count.")
+        }
+        // Check literal spelling without interpreting a high-bit u64 as an i64.
+        #partial switch count in get_expr(i.count) {
+        case UnNegative:
+            if is_untyped(expr_ty(i.count)) {
+                highlight_lines(get_span(i.count))
+                gala_panic("@slice element count cannot be negative.")
+            }
+        case Number:
+            if _, fits := strconv.parse_u64_maybe_prefixed(count.text); !fits {
+                highlight_lines(get_span(i.count))
+                gala_panic("@slice element count exceeds u64.")
+            }
+        }
+        propagate_type(count_ty, i.count)
+        ctx.tc_types[id] = intern_type(Type{kind=.Slice, slice={type=elem}})
+    }
     case TakeSlice: {
         tc_expr(i.target)
         target_ty := expr_ty(i.target)
@@ -2338,6 +2373,7 @@ is_known_at_comptime :: proc(id: ExprId) -> bool {
     }
     return r
 }
+// ASTRA-6.2 Require both pointer-slice operands to be constant in a constant initializer.
 is_known_at_comptime_inner :: proc(id: ExprId) -> bool {
     // Every expression must have a concrete, non-generic type.
     if is_generic(expr_ty(id)) {
@@ -2430,6 +2466,8 @@ is_known_at_comptime_inner :: proc(id: ExprId) -> bool {
         return is_known_at_comptime(k.target) &&
                is_known_at_comptime(k.index)
 
+    case SliceFrom:
+        return is_known_at_comptime(k.pointer) && is_known_at_comptime(k.count)
     case TakeSlice:
         if !is_known_at_comptime(k.target) do return false
 

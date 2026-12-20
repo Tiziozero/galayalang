@@ -14,6 +14,7 @@ fn sum(xs: []i64): i64 {
     return total
 }
 
+// ASTRA-6.2 Handle the u64 slice length at this API boundary.
 fn main(): i32 {
     a := [?]i64{1, 2, 3}
     check_int(len(a), 3, "[?] length")
@@ -21,17 +22,17 @@ fn main(): i32 {
     check_int(size_of(a), 24, "[?] size")
 
     s := []i64{4, 5, 6, 7}
-    check_int(len(s), 4, "slice length")
+    check_int(cast(i64)len(s), 4, "slice length")
     check_int(sum(s), 22, "slice sum")
     s[0] = 100
     check_int(s[0], 100, "slice is writable")
 
     e := []i64{}
-    check_int(len(e), 0, "empty slice")
+    check_int(cast(i64)len(e), 0, "empty slice")
 
     check_int(sum([]i64{1, 1, 1}), 3, "slice literal as argument")
     check_int(sum(g), 60, "global slice")
-    check_int(len(g_empty), 0, "global empty slice")
+    check_int(cast(i64)len(g_empty), 0, "global empty slice")
     check_int(g_arr[1], 8, "global [?]")
 
     ps := []Point{{1, 2}, {x = 3, y = 4}}

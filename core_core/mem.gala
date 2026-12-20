@@ -27,7 +27,8 @@
 //   a := arena_allocator(&arena);
 //   v := new::<v2>(a);                    // ^v2, zeroed
 //   xs := make_slice::<f64>(100, a);      // []f64, zeroed
-//   arena_destroy(&arena);                // frees it all
+// ASTRA-6.2 Use arena_del for cleanup.
+//   arena_del(&arena);                // frees it all
 //
 //   All allocation calls require an explicit allocator.
 
@@ -72,9 +73,10 @@ fn os_alloc(size: u64): rawptr {
 
 // Grows or shrinks `old` (which may be 0), zeroing the new bytes. On failure
 // returns 0 and `old` is still valid. A size of 0 frees `old`.
+// ASTRA-6.2 Use os_del for cleanup.
 fn os_realloc(old: rawptr, old_size: u64, size: u64): rawptr {
     if size == 0 {
-        os_free(old, old_size);
+        os_del(old);
         return 0;
     }
     if old == 0 {
@@ -88,7 +90,8 @@ fn os_realloc(old: rawptr, old_size: u64, size: u64): rawptr {
 }
 
 // The CRT does not use the original allocation size.
-fn os_free(p: rawptr, size: u64) {
+// ASTRA-6.2 Use os_del for cleanup.
+fn os_del(p: rawptr) {
     if p != 0 {
         free(p);
     }
@@ -230,6 +233,7 @@ fn resize(p: rawptr, old_size: u64, new_size: u64, align: u64, a: Allocator): ra
 // Bytes
 // ============================================================
 
+// ASTRA-6.2 Release byte slices with the generic slice_del helper.
 fn alloc_bytes(n: i64, a: Allocator): []byte {
     if n <= 0 {
         return bytes_from(0, 0);
@@ -241,13 +245,6 @@ fn alloc_bytes(n: i64, a: Allocator): []byte {
     return bytes_from(p, n);
 }
 
-fn free_bytes(b: []byte, a: Allocator) {
-    n := len(b);
-    if n == 0 {
-        return;
-    }
-    dealloc(cast(rawptr)raw_data(b), cast(u64)n, a);
-}
 
 
 // ============================================================
@@ -260,7 +257,8 @@ fn new::<$T>(a: Allocator): ^T {
     return transmute(^T)alloc(size, align_for_size(size), a);
 }
 
-fn del(p: ^$T, a: Allocator) {
+// ASTRA-6.2 Use ptr_del for cleanup.
+fn ptr_del(p: ^$T, a: Allocator) {
     dealloc(transmute(rawptr)p, cast(u64)size_of(T), a);
 }
 
@@ -282,7 +280,8 @@ fn make_slice::<$T>(n: i64, a: Allocator): []T {
     return slice_from(transmute(^T)p, n);
 }
 
-fn del_slice(s: []$T, a: Allocator) {
+// ASTRA-6.2 Use slice_del for cleanup.
+fn slice_del(s: []$T, a: Allocator) {
     n := len(s);
     if n == 0 {
         return;
@@ -311,6 +310,7 @@ fn copy_any(v: any, out: ^any, al: Allocator): bool {
 // ============================================================
 
 // Alignment above 16 isn't supported (what the OS heaps guarantee): returns 0.
+// ASTRA-6.2 Use os_del for cleanup.
 fn heap_proc(data: rawptr, mode: i32, size: u64, align: u64, old: rawptr, old_size: u64): rawptr {
     if (mode == MODE_ALLOC || mode == MODE_RESIZE) && align > 16 {
         return 0;
@@ -320,7 +320,7 @@ fn heap_proc(data: rawptr, mode: i32, size: u64, align: u64, old: rawptr, old_si
         return os_alloc(size);
     }
     if mode == MODE_FREE {
-        os_free(old, old_size);
+        os_del(old);
         return 0;
     }
     if mode == MODE_RESIZE {
@@ -341,12 +341,13 @@ fn heap_allocator(): Allocator {
 
 // Freeing the newest allocation gives its bytes back; freeing anything
 // else is a no-op. MODE_FREE_ALL resets the whole arena.
+// ASTRA-6.2 Use arena_del for cleanup.
 struct Arena {
     buf: rawptr,
     size: u64,
     offset: u64,
     last: u64,    // offset of the latest allocation, for in-place resize/free
-    owns: bool,   // buf came from arena_make and is freed by arena_destroy
+    owns: bool,   // buf came from arena_make and is freed by arena_del
     backing: Allocator, // ASTRA 6.2 FIX: remember buffer owner
     last_valid: bool,
     last_prev: u64,
@@ -371,7 +372,8 @@ fn arena_make(size: u64, a: Allocator): Arena {
     return Arena{buf, size, 0, 0, true, a, false, 0};
 }
 
-fn arena_destroy(a: ^Arena) {
+// ASTRA-6.2 Use arena_del for cleanup.
+fn arena_del(a: ^Arena) {
     if a^.owns {
         dealloc(a^.buf, a^.size, a^.backing);
     }
@@ -476,9 +478,10 @@ fn arena_allocator(a: ^Arena): Allocator {
 temp_arena: Arena = Arena{0, 0, 0, 0, false, Allocator{panic_proc, 0}, false, 0};
 
 // Optional: pick the size (default 4 MB, created on first use).
+// ASTRA-6.2 Use arena_del for cleanup.
 fn temp_init(size: u64) {
     if temp_arena.buf != 0 {
-        arena_destroy(&temp_arena);
+        arena_del(&temp_arena);
     }
     temp_arena = arena_make(size, heap_allocator());
 }
@@ -556,8 +559,9 @@ fn pool_make(chunk_size: u64, count: u64): Pool {
     return pl;
 }
 
-fn pool_destroy(p: ^Pool) {
-    os_free(p^.buf, p^.chunk_size * p^.count);
+// ASTRA-6.2 Use os_del, pool_del for cleanup.
+fn pool_del(p: ^Pool) {
+    os_del(p^.buf);
     p^ = Pool{0, 0, 0, 0, 0};
 }
 
@@ -629,7 +633,8 @@ fn pool_allocator(p: ^Pool): Allocator {
 // ============================================================
 
 // Byte counts only stay accurate if frees pass the size (see dealloc;
-// the typed helpers del / del_slice do that for you).
+// ASTRA-6.2 Use ptr_del, slice_del for cleanup.
+// the typed helpers ptr_del / slice_del do that for you).
 struct Tracking {
     backing: Allocator,
     allocs: i64,

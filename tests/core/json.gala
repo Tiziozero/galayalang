@@ -8,6 +8,7 @@ import "core/strings.gala"
 
 fn empty(): JsonValue { return JsonValue{0, "", 0.0, 0} }
 
+// ASTRA-6.2 Use arena_del for cleanup.
 fn test_parse() {
     arena := arena_make(256 * KB, heap_allocator())
     a := arena_allocator(&arena)
@@ -27,7 +28,7 @@ fn test_parse() {
     check(json_get(nested, "esc", &esc), "escaped string")
     check_int(len(esc.str), 6, "escapes decode, \\u00e9 becomes two UTF-8 bytes")
     check(!json_get(v, "missing", &x), "missing member")
-    arena_destroy(&arena)
+    arena_del(&arena)
 }
 
 fn test_errors() {
@@ -40,6 +41,7 @@ fn test_errors() {
     }
 }
 
+// ASTRA-6.2 Use json_del, string_del for cleanup.
 fn test_build_and_dump() {
     a := heap_allocator()
     obj := json_object(a)
@@ -54,8 +56,8 @@ fn test_build_and_dump() {
     check(json_parse(out, &again, a), "dump output parses")
     label := empty()
     check(json_get(again, "label", &label) && str_eq(label.str, "say \"hi\""), "round trip")
-    json_free(again, a)
-    free_string(out, a)
+    json_del(again, a)
+    string_del(out, a)
     check(!json_set(JsonValue{JSON_NUMBER, "", 1.0, 0}, "k", obj), "set on a non-object fails")
 }
 

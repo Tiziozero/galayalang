@@ -4,17 +4,17 @@ import "./mem.gala"
 extern fn gala_argc(): i32
 extern fn gala_argv(i: i32): ^byte
 
+// ASTRA-6.2 Handle the u64 slice length at this API boundary. Construct the borrowed view directly from its typed pointer.
 fn get_gala_args(a: Allocator): []string {
     n := gala_argc()
     // CLAUDE OPUS 5.5: use the allocator passed in (it was ignored in favour of the
     // heap), and return early if the allocation failed.
     out := make_slice::<string>(cast(int)n, a)
-    if len(out) != cast(i64)n { return out }
+    if len(out) != cast(u64)n { return out }
     i :i32= 0
     while i < n {
         p := gala_argv(i)
-        v :struct{ptr: ^byte, l:i64}= {ptr = p, l = cast(i64)strlen(p)}
-        out[i] = transmute(string)v
+        out[i] = cast(string)@slice(p, strlen(p))
         i += 1
     }
     return out

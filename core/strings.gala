@@ -15,7 +15,8 @@
 // Everything that returns a `string` without taking an Allocator is a VIEW
 // into its input: no copy, and only valid while the input is. Everything
 // that takes an Allocator returns fresh memory owned by that allocator
-// (free it with free_string(s, a); not needed for arena/temp allocators).
+// ASTRA-6.2 Use string_del for cleanup.
+// (free it with string_del(s, a); not needed for arena/temp allocators).
 // Strings are bytes: nothing here knows about UTF-8, and the character
 // helpers only handle ASCII.
 
@@ -285,8 +286,10 @@ fn str_cut(s: string, sep: string, before: ^string, after: ^string): bool {
 }
 
 // All the pieces between `sep`s, as views into `s`. Only the []string itself
-// is allocated (in `a`): free it with del_slice(parts, a).
+// ASTRA-6.2 Use slice_del for cleanup.
+// is allocated (in `a`): free it with slice_del(parts, a).
 // "a,b,,c" split on "," is ["a", "b", "", "c"]; an empty `sep` gives [s].
+// ASTRA-6.2 Handle the u64 slice length at this API boundary.
 fn str_split(s: string, sep: string, a: Allocator): []string {
     if len(sep) == 0 {
         one := make_slice::<string>(1, a)
@@ -298,7 +301,7 @@ fn str_split(s: string, sep: string, a: Allocator): []string {
 
     n := str_count(s, sep) + 1
     parts := make_slice::<string>(n, a)
-    if len(parts) != n {
+    if cast(i64)len(parts) != n {
         return parts
     }
 
@@ -471,7 +474,8 @@ fn clone_string(s: string, a: Allocator): string {
     return transmute(string)buf
 }
 
-fn free_string(s: string, a: Allocator) {
+// ASTRA-6.2 Use string_del for cleanup.
+fn string_del(s: string, a: Allocator) {
     n := len(s)
     if n == 0 {
         return
@@ -493,6 +497,14 @@ fn clone_cstring(s: string, a: Allocator): cstring {
     return transmute(cstring)p
 }
 
+// ASTRA-6.2 Retain the terminating byte in the allocation size for C callers.
+fn owned_cstring(s: string, a: Allocator): Allocation::<byte> {
+    p := clone_cstring(s, a)
+    count: u64 = 0
+    if p != 0 { count = cast(u64)len(s) + 1 }
+    return Allocation::<byte>{@slice(p, count), a}
+}
+
 // Copies `s` into dst[pos..] and returns the new position.
 // The caller makes sure it fits.
 fn bytes_put(dst: []byte, pos: i64, s: string): i64 {
@@ -505,13 +517,14 @@ fn bytes_put(dst: []byte, pos: i64, s: string): i64 {
 }
 
 // `s` repeated `n` times.
+// ASTRA-6.2 Handle the u64 slice length at this API boundary.
 fn str_repeat(s: string, n: i64, a: Allocator): string {
     if n <= 0 || len(s) == 0 {
         return ""
     }
     total := len(s) * n
     out := alloc_bytes(total, a)
-    if len(out) != total {
+    if cast(i64)len(out) != total {
         return ""
     }
     pos: i64 = 0
@@ -524,8 +537,9 @@ fn str_repeat(s: string, n: i64, a: Allocator): string {
 }
 
 // The parts with `sep` between them: str_join(["a", "b"], ", ", a) is "a, b".
+// ASTRA-6.2 Handle the u64 slice length at this API boundary.
 fn str_join(parts: []string, sep: string, a: Allocator): string {
-    count := len(parts)
+    count := cast(i64)len(parts)
     if count == 0 {
         return ""
     }
@@ -539,7 +553,7 @@ fn str_join(parts: []string, sep: string, a: Allocator): string {
         return ""
     }
     out := alloc_bytes(total, a)
-    if len(out) != total {
+    if cast(i64)len(out) != total {
         return ""
     }
     pos: i64 = 0
@@ -556,6 +570,7 @@ fn str_join(parts: []string, sep: string, a: Allocator): string {
 
 // Every non-overlapping `old` in `s` replaced by `repl`.
 // An empty `old` replaces nothing (you get a copy).
+// ASTRA-6.2 Handle the u64 slice length at this API boundary.
 fn str_replace(s: string, old: string, repl: string, a: Allocator): string {
     if len(old) == 0 || len(s) == 0 {
         return clone_string(s, a)
@@ -569,7 +584,7 @@ fn str_replace(s: string, old: string, repl: string, a: Allocator): string {
         return ""
     }
     out := alloc_bytes(total, a)
-    if len(out) != total {
+    if cast(i64)len(out) != total {
         return ""
     }
 
@@ -592,13 +607,14 @@ fn str_replace(s: string, old: string, repl: string, a: Allocator): string {
     return transmute(string)out
 }
 
+// ASTRA-6.2 Handle the u64 slice length at this API boundary.
 fn str_to_lower(s: string, a: Allocator): string {
     n := len(s)
     if n == 0 {
         return ""
     }
     out := alloc_bytes(n, a)
-    if len(out) != n {
+    if cast(i64)len(out) != n {
         return ""
     }
     i: i64 = 0
@@ -609,13 +625,14 @@ fn str_to_lower(s: string, a: Allocator): string {
     return transmute(string)out
 }
 
+// ASTRA-6.2 Handle the u64 slice length at this API boundary.
 fn str_to_upper(s: string, a: Allocator): string {
     n := len(s)
     if n == 0 {
         return ""
     }
     out := alloc_bytes(n, a)
-    if len(out) != n {
+    if cast(i64)len(out) != n {
         return ""
     }
     i: i64 = 0
@@ -667,21 +684,23 @@ fn sb_len(sb: ^StringBuilder): i64 {
     return sb^.count
 }
 
+// ASTRA-6.2 Handle the u64 slice length at this API boundary.
 fn sb_capacity(sb: ^StringBuilder): i64 {
-    return len(sb^.data)
+    return cast(i64)len(sb^.data)
 }
 
 // Ensures capacity >= required, keeping the contents.
 // Returns false on allocation failure.
+// ASTRA-6.2 Handle the u64 slice length at this API boundary.
 fn sb_reserve(sb: ^StringBuilder, required: i64): bool {
     if required < 0 {
         return false
     }
-    if required <= len(sb^.data) {
+    if required <= cast(i64)len(sb^.data) {
         return true
     }
 
-    capacity := len(sb^.data)
+    capacity := cast(i64)len(sb^.data)
     if capacity < 16 {
         capacity = 16
     }
@@ -720,8 +739,10 @@ fn sb_append_byte(sb: ^StringBuilder, c: byte): bool {
 
 // Appends a byte slice. Returns false if allocation fails.
 // `src` may point into this builder.
+// ASTRA-6.2 Handle the u64 slice length at this API boundary.
 fn sb_append_bytes(sb: ^StringBuilder, src: []byte): bool {
-    n := len(src)
+    if len(src) > MAX_I64 { return false }
+    n := cast(i64)len(src)
     if n == 0 {
         return true
     }
@@ -785,7 +806,8 @@ fn sb_string(sb: ^StringBuilder): string {
     return transmute(string)sb_bytes(sb)
 }
 
-// Copy of the content in its own exact-size allocation (free with free_string).
+// ASTRA-6.2 Use string_del for cleanup.
+// Copy of the content in its own exact-size allocation (free with string_del).
 fn sb_to_string(sb: ^StringBuilder, a: Allocator): string {
     return clone_string(sb_string(sb), a)
 }
@@ -796,8 +818,9 @@ fn sb_to_cstring(sb: ^StringBuilder, a: Allocator): cstring {
 }
 
 // Releases the storage and resets the builder (keeps its allocator).
-fn sb_free(sb: ^StringBuilder) {
-    free_bytes(sb^.data, sb^.allocator)
+// ASTRA-6.2 Use sb_del, slice_del for cleanup.
+fn sb_del(sb: ^StringBuilder) {
+    slice_del(sb^.data, sb^.allocator)
     sb^ = sb_make(sb^.allocator)
 }
 
@@ -892,7 +915,8 @@ fn sb_printfmt(sb: ^StringBuilder, fmt_str: string, args: ..any): bool {
 // ============================================================
 //   tprint("a is {}", a)  or  tprint(a, b, c), exactly like print.
 //   The result is a fresh string owned by `a`: free it with
-//   free_string(s, a) (not needed for arena/temp allocators).
+// ASTRA-6.2 Use string_del for cleanup.
+//   string_del(s, a) (not needed for arena/temp allocators).
 //   Output is capped at BUILDER_CAPACITY bytes. Empty or failed -> "".
 //
 //   s := tprint(temp_allocator(), "{} + {} = {}", 1, 2, 3);

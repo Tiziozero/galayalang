@@ -259,12 +259,9 @@ ct_query_type :: proc(env: CtEnv, id: ExprId, spec: Maybe(TypeSpecifier), inner:
 }
 
 // Matches the size the runtime type table stores.
+// ASTRA-6.2 Use target layout for compile-time size queries.
 ct_info_size :: proc(t: TypeId) -> int {
-    #partial switch get_type(t).kind {
-    case .Void:              return 0
-    case .Function, .Pointer: return 8
-    case .Slice:             return 16
-    }
+    if get_type(t).kind == .Void do return 0
     return type_size(t)
 }
 

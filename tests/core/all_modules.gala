@@ -18,16 +18,17 @@ import "core/net.gala"
 import "core/threads.gala"
 import "core/args.gala"
 
+// ASTRA-6.2 Use buffer_del, dyn_del, map_del for cleanup.
 fn main(): i32 {
     // Touch one thing from each module so its code is type-checked and kept.
     a := heap_allocator()
     b := buffer_make(16, a)
     buffer_write_string(&b, "x")
-    buffer_destroy(&b)
+    buffer_del(&b)
     d := dyn_make::<i64>(1, a)
-    dyn_free(&d)
+    dyn_del(&d)
     m := map_make::<i64, i64>(1, a)
-    map_free(&m)
+    map_del(&m)
     v := json_object(a)
     out := json_dump(v, a)
     check(str_eq(out, "{}"), "json")

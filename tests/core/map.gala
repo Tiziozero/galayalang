@@ -6,6 +6,7 @@ import "core/mem.gala"
 import "core/map.gala"
 import "core/strings.gala"
 
+// ASTRA-6.2 Use map_del, slice_del for cleanup. Handle the u64 slice length at this API boundary.
 fn test_integer_keys() {
     a := heap_allocator()
     m := map_make::<i64, i64>(0, a)
@@ -30,13 +31,13 @@ fn test_integer_keys() {
 
     keys := map_keys(m, a)
     values := map_values(m, a)
-    check_int(len(keys), 1000, "keys")
+    check_int(cast(i64)len(keys), 1000, "keys")
     key_sum := 0
     for k in keys { key_sum += k }
     check_int(key_sum, 999 * 1000 / 2, "every key once")
-    check_int(len(values), 1000, "values")
-    del_slice(keys, a)
-    del_slice(values, a)
+    check_int(cast(i64)len(values), 1000, "values")
+    slice_del(keys, a)
+    slice_del(values, a)
 
     visited := 0
     i := 0
@@ -47,9 +48,10 @@ fn test_integer_keys() {
     check_int(visited, 1000, "slot iteration")
     map_clear(&m)
     check(m.count == 0 && !map_has(&m, 1), "clear")
-    map_free(&m)
+    map_del(&m)
 }
 
+// ASTRA-6.2 Use map_del, string_del for cleanup.
 fn test_string_keys() {
     a := heap_allocator()
     m := map_make::<string, i64>(4, a)
@@ -62,14 +64,14 @@ fn test_string_keys() {
     check(map_get(&m, built, &out) && out == 3, "string keys compare by content")
     check(!map_has(&m, "apple"), "a prefix is a different key")
     check(map_remove(&m, "pears") && !map_remove(&m, "pears"), "remove once")
-    free_string(built, a)
-    map_free(&m)
+    string_del(built, a)
+    map_del(&m)
 
     small := map_make::<u8, bool>(0, a)
     map_put(&small, cast(u8)200, true)
     flag := false
     check(map_get(&small, cast(u8)200, &flag) && flag, "byte-sized keys")
-    map_free(&small)
+    map_del(&small)
 }
 
 fn test_hashing() {

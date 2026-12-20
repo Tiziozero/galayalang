@@ -200,6 +200,7 @@ PendingLambda :: struct {
     mod:   ModId,
 }
 
+// ASTRA-6.2 Lower pointer slices to the native descriptor and use the unsigned element count.
 Lowerer :: struct {
     c:    ^Context,
     prog: IRProgram,
@@ -214,7 +215,7 @@ Lowerer :: struct {
     n_lambdas:    int,
 
     t_void, t_bool, t_i8, t_i16, t_i32, t_i64, t_f32, t_f64, t_ptr: IRTypeId,
-    t_slice: IRTypeId, // { ptr, i64 } (also string)
+    t_slice: IRTypeId, // { ptr, u64 count } (string shares the IR layout)
     t_any:   IRTypeId, // { ptr, i64 }: payload pointer + runtime type id
     // Lowerer
     type_index_of: map[TypeId]u64,
@@ -588,6 +589,7 @@ kind_const :: proc(k: TypeKind) -> u32 {
 // Worklist: building an entry registers its children, which appends to
 // type_queue, so the loop keeps going until nothing new shows up. Entry i of
 // prog.type_info belongs to type_queue[i].
+// ASTRA-6.2 Read pointer and slice sizes from target layout for reflection.
 build_type_table :: proc(l: ^Lowerer) {
     for i := 0; i < len(l.type_queue); i += 1 {
         tid := l.type_queue[i]
@@ -599,14 +601,14 @@ build_type_table :: proc(l: ^Lowerer) {
             info.size = 0
 
         case .Function:
-            info.size = 8
+            info.size = u64(type_size(tid))
 
         case .Pointer:
-            info.size = 8
+            info.size = u64(type_size(tid))
             info.elem = type_index(l, t.ptr)
 
         case .Slice:
-            info.size = 16
+            info.size = u64(type_size(tid))
             info.elem = type_index(l, t.slice.type)
 
         case .FixedSizeArray:
@@ -1004,6 +1006,7 @@ lower_if :: proc(fb: ^FnBuilder, s: IfElse) {
 //   a = element, b = index (optional)
 //   =>  let $iter = iterable; let $i = 0
 //       loop ($i < len) { let a = $iter[$i]; body } step { $i = $i + 1 }
+// ASTRA-6.2 Compare slice iteration indices against an unsigned 64-bit bound.
 lower_for :: proc(fb: ^FnBuilder, s: ForLoop, id: StmtId) {
     l := fb.l
     if len(s.names) < 1 || len(s.names) > 2 {
@@ -1030,7 +1033,7 @@ lower_for :: proc(fb: ^FnBuilder, s: ForLoop, id: StmtId) {
     case .Slice, .String:
         count_e = IRExpr{l.t_i64, IRField{new_expr_from(tmp_e), 1}}
     }
-    cmp: IRBinOp = .ULt if counted && is_integer_unsigned(it_gt) else .SLt
+    cmp: IRBinOp = .ULt if kind == .Slice || (counted && is_integer_unsigned(it_gt)) else .SLt
     cond := IRExpr{l.t_bool, IRBinary{cmp, new_expr_from(i_e), new_expr_from(count_e)}}
     step := make([]IRStmt, 1)
     step[0] = IRAssign{
@@ -1176,6 +1179,7 @@ box_any :: proc(fb: ^FnBuilder, v: IRExpr, gt: TypeId) -> IRExpr {
     return IRExpr{l.t_any, IRSeq{stmts, new_expr_from(value)}}
 }
 
+// ASTRA-6.2 Construct the native slice descriptor from the two evaluated operands.
 lower_expr :: proc(fb: ^FnBuilder, id: ExprId) -> IRExpr {
     l := fb.l
     gt := ir_expr_ty(l, id)
@@ -1226,6 +1230,11 @@ lower_expr :: proc(fb: ^FnBuilder, id: ExprId) -> IRExpr {
     case Index:
         return lower_index(fb, e, ty)
 
+    case SliceFrom:
+        elems := make([]IRExpr, 2)
+        elems[0] = lower_expr(fb, e.pointer)
+        elems[1] = lower_expr(fb, e.count)
+        return IRExpr{ty, IRAggregate{elems}}
     case TakeSlice:
         return lower_take_slice(fb, e, ty)
 
@@ -1278,7 +1287,15 @@ lower_expr :: proc(fb: ^FnBuilder, id: ExprId) -> IRExpr {
         }
         // slice / string: runtime read of the length field
         n := IRExpr{l.t_i64, IRField{new_expr_from(lower_expr(fb, e.target)), 1}}
-        return from_i64(l, n, ty, gt)
+        // ASTRA-6.2 Convert the stored count once the surrounding expression has a type.
+        if ty == l.t_i64 do return n
+        conv: IRConvKind = .Trunc
+        if is_float(gt) {
+            conv = .UIToFP if get_type(t).kind == .Slice else .SIToFP
+        } else if is_pointer(gt) {
+            conv = .IntToPtr
+        }
+        return IRExpr{ty, IRConvert{conv, new_expr_from(n)}}
 
     case TypeInfoOf:
         return IRExpr{ty, IRTypeInfoRef{new_expr_from(lower_expr(fb, e.expr))}}
@@ -1308,13 +1325,6 @@ queried_type :: proc(l: ^Lowerer, id: ExprId, expr: $E) -> TypeId {
     gala_panic("size_of / type_id: no resolved type")
 }
 
-// a runtime i64 (like a slice's length) that the checker re-typed because it
-// was untyped (x: i32 = len(s), foo(u8) etc.) needs a real conversion
-from_i64 :: proc(l: ^Lowerer, n: IRExpr, to: IRTypeId, to_gt: TypeId) -> IRExpr {
-    if to == l.t_i64 do return IRExpr{to, n.kind}
-    if is_float(to_gt) do return IRExpr{to, IRConvert{.SIToFP, new_expr_from(n)}}
-    return IRExpr{to, IRConvert{.Trunc, new_expr_from(n)}}
-}
 lower_symbol :: proc(fb: ^FnBuilder, id: ExprId, ty: IRTypeId) -> IRExpr {
     l := fb.l
     oid, has := l.c.expr_objects[id]

@@ -53,13 +53,16 @@ fn os_file_close(f: rawptr) {
 
 // Reads a whole file into one allocation. Returns an empty slice if the file
 // can't be opened or read (an empty file is empty too).
-// Free with free_bytes(data, a).
+// ASTRA-6.2 Use slice_del for cleanup.
+// Free with slice_del(data, a).
 //   page := open_file("index.html", a);
+// ASTRA-6.2 Use allocation_del, slice_del for cleanup. Keep the C string and its allocator together.
 fn open_file(path: string, a: Allocator): []byte {
-    cpath := clone_cstring(path, a)
+    path_storage := owned_cstring(path, a)
+    cpath := raw_data(path_storage.items)
     if cpath == 0 { return alloc_bytes(0, a) }
     f := os_file_open(cpath)
-    dealloc(transmute(rawptr)cpath, cast(u64)len(path) + 1, a)
+    allocation_del(&path_storage)
     if f == 0 { return alloc_bytes(0, a) }
 
     size := os_file_size(f)
@@ -76,7 +79,7 @@ fn open_file(path: string, a: Allocator): []byte {
     got := os_file_read(f, &buf[0], size)
     os_file_close(f)
     if got != size {
-        free_bytes(buf, a)
+        slice_del(buf, a)
         return alloc_bytes(0, a)
     }
     return buf
@@ -89,14 +92,17 @@ fn open_file(path: string, a: Allocator): []byte {
 
 // Reads one line from standard input into `out`, without the line ending
 // ("\n" or "\r\n"). The text is a fresh allocation from `a`: free it with
-// free_string(out^, a). A last line with no newline still counts, and an
+// ASTRA-6.2 Use string_del for cleanup.
+// string_del(out^, a). A last line with no newline still counts, and an
 // empty line gives "" and true.
 // Returns false (and sets `out` to "") at end of input with nothing read,
 // on a read error, or if allocation fails.
 // Blocks until a full line arrives. It reads a byte at a time, so nothing
 // past the newline is consumed.
 //   line: string
-//   if read_line(&line, a) { println("hi ", line) free_string(line, a) }
+// ASTRA-6.2 Use string_del for cleanup.
+//   if read_line(&line, a) { println("hi ", line) string_del(line, a) }
+// ASTRA-6.2 Use sb_del for cleanup.
 fn read_line(out: ^string, a: Allocator): bool {
     out^ = ""
     sb := sb_make(a)
@@ -105,19 +111,19 @@ fn read_line(out: ^string, a: Allocator): bool {
     while true {
         n := libc_read_once(FD_STDIN, &c, 1)
         if n < 0 {
-            sb_free(&sb)
+            sb_del(&sb)
             return false
         }
         if n == 0 { break }
         got_any = true
         if c == CHAR_LF { break }
         if !sb_append_byte(&sb, c) {
-            sb_free(&sb)
+            sb_del(&sb)
             return false
         }
     }
     if !got_any {
-        sb_free(&sb)
+        sb_del(&sb)
         return false
     }
     // drop the CR of a "\r\n" ending
@@ -125,13 +131,14 @@ fn read_line(out: ^string, a: Allocator): bool {
         sb_truncate(&sb, sb_len(&sb) - 1)
     }
     out^ = sb_to_string(&sb, a)
-    sb_free(&sb)
+    sb_del(&sb)
     return true
 }
 
 // Prints `prompt` (no newline added), then reads a line like read_line.
 //   name: string
-//   if input("Name: ", &name, a) { ... free_string(name, a) }
+// ASTRA-6.2 Use string_del for cleanup.
+//   if input("Name: ", &name, a) { ... string_del(name, a) }
 fn input(prompt: string, out: ^string, a: Allocator): bool {
     if len(prompt) > 0 {
         libc_write_once(FD_STDOUT, str_data(prompt), len(prompt))
@@ -194,9 +201,10 @@ fn dir_name_less(x: string, y: string): bool {
     return len(x) < len(y)
 }
 
+// ASTRA-6.2 Handle the u64 slice length at this API boundary.
 fn sort_dir_entries(v: []DirEntry) {
     i: i64 = 1
-    while i < len(v) {
+    while i < cast(i64)len(v) {
         cur := v[i]
         j := i - 1
         while j >= 0 {
@@ -214,8 +222,10 @@ fn sort_dir_entries(v: []DirEntry) {
 // Names are copied into `a`. Returns an empty slice if the directory can't be
 // opened (or is empty).
 //   for e in list_dir("components", a) { println(e.name, e.kind); }
+// ASTRA-6.2 Use allocation_del for cleanup. Keep the C string and its allocator together. Handle the u64 slice length at this API boundary.
 fn list_dir(path: string, a: Allocator): []DirEntry {
-    cpath := clone_cstring(path, a)
+    path_storage := owned_cstring(path, a)
+    cpath := raw_data(path_storage.items)
     if cpath == 0 { return make_slice::<DirEntry>(0, a) }
 
     // first pass: count, so the result is one exact allocation
@@ -229,10 +239,10 @@ fn list_dir(path: string, a: Allocator): []DirEntry {
     out := make_slice::<DirEntry>(count, a)
     i: i64 = 0
     if len(out) > 0 && os_dir_open(cpath, &d) {
-        while i < len(out) && os_dir_next(&d) {
+        while i < cast(i64)len(out) && os_dir_next(&d) {
             n := cstr_len(d.name)
             buf := alloc_bytes(n, a)
-            if n > 0 && len(buf) == n {
+            if n > 0 && cast(i64)len(buf) == n {
                 mem_copy(cast(rawptr)raw_data(buf), cast(rawptr)d.name, cast(u64)n)
             }
             out[i] = DirEntry{ name = transmute(string)buf, kind = kind_from_code(d.kind) }
@@ -240,7 +250,7 @@ fn list_dir(path: string, a: Allocator): []DirEntry {
         }
         os_dir_close(&d)
     }
-    dealloc(transmute(rawptr)cpath, cast(u64)len(path) + 1, a)
+    allocation_del(&path_storage)
 
     result := out[0:i]
     sort_dir_entries(result)
@@ -249,15 +259,17 @@ fn list_dir(path: string, a: Allocator): []DirEntry {
 
 // Writes `data` to `path`, replacing the file if it exists.
 // Returns false if it can't be created or written completely.
+// ASTRA-6.2 Use allocation_del for cleanup. Keep the C string and its allocator together. Handle the u64 slice length at this API boundary.
 fn write_file(path: string, data: []byte, a: Allocator): bool {
-    cpath := clone_cstring(path, a)
+    path_storage := owned_cstring(path, a)
+    cpath := raw_data(path_storage.items)
     if cpath == 0 { return false }
     f := os_file_create(cpath)
-    dealloc(transmute(rawptr)cpath, cast(u64)len(path) + 1, a)
+    allocation_del(&path_storage)
     if f == 0 { return false }
 
     ok := true
-    n := len(data)
+    n := cast(i64)len(data)
     if n > 0 {
         wrote := os_file_write(f, &data[0], n)
         ok = wrote == n

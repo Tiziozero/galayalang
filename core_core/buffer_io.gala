@@ -10,7 +10,8 @@
 //   line: string = "";
 //   if buffer_read_line(&b, &line) { ... }
 //   head := buffer_slice_string(&b, 0, 3);      // "GET"
-//   buffer_destroy(&b);
+// ASTRA-6.2 Use buffer_del for cleanup.
+//   buffer_del(&b);
 //
 //   // an HTTP request: wait until the whole header has arrived
 //   header: string = "";
@@ -24,7 +25,8 @@
 //   - slices and other "view" results point into the buffer: any write may
 //     move the data, so don't keep them across writes
 //   - buffer_wrap / buffer_wrap_storage don't own their memory: writes that
-//     don't fit return false, and buffer_destroy doesn't free anything
+// ASTRA-6.2 Use buffer_del for cleanup.
+//     don't fit return false, and buffer_del doesn't free anything
 //
 // Platform independent (no *_posix / *_windows part).
 
@@ -33,13 +35,14 @@ import "./fmt.gala";
 import "./mem.gala";
 import "./strings.gala";
 
+// ASTRA-6.2 Use buffer_del for cleanup.
 struct Buffer {
     data: rawptr,
     length: i64,        // bytes written
     capacity: i64,      // bytes allocated
     read_pos: i64,      // read cursor, 0 <= read_pos <= length
     allocator: Allocator,
-    owns: bool,         // data came from `allocator` and buffer_destroy frees it
+    owns: bool,         // data came from `allocator` and buffer_del frees it
 }
 
 
@@ -123,7 +126,8 @@ fn buffer_wrap_storage(storage: []byte): Buffer {
     };
 }
 
-fn buffer_destroy(b: ^Buffer) {
+// ASTRA-6.2 Use buffer_del for cleanup.
+fn buffer_del(b: ^Buffer) {
     allocator := b^.allocator;
     owns := b^.owns;
     if owns && b^.data != NULL {

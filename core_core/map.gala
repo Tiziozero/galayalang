@@ -113,14 +113,15 @@ fn map_insert_nogrow(m: ^Map::<$K, $V>, k: K, v: V) {
 
 // Rebuilds the table with new_cap slots (a power of two), dropping tombstones.
 // On allocation failure returns false and leaves the map untouched.
+// ASTRA-6.2 Use slice_del for cleanup.
 fn map_resize(m: ^Map::<$K, $V>, new_cap: i64): bool {
     nk := make_slice::<K>(new_cap, m^.allocator);
     nv := make_slice::<V>(new_cap, m^.allocator);
     ns := make_slice::<byte>(new_cap, m^.allocator);
     if len(nk) == 0 || len(nv) == 0 || len(ns) == 0 {
-        del_slice(nk, m^.allocator);
-        del_slice(nv, m^.allocator);
-        del_slice(ns, m^.allocator);
+        slice_del(nk, m^.allocator);
+        slice_del(nv, m^.allocator);
+        slice_del(ns, m^.allocator);
         return false;
     }
     fresh := Map::<K, V>{nk, nv, ns, 0, 0, m^.hash, m^.eq, m^.allocator};
@@ -131,9 +132,9 @@ fn map_resize(m: ^Map::<$K, $V>, new_cap: i64): bool {
         }
         i += 1;
     }
-    del_slice(m^.keys, m^.allocator);
-    del_slice(m^.vals, m^.allocator);
-    del_slice(m^.state, m^.allocator);
+    slice_del(m^.keys, m^.allocator);
+    slice_del(m^.vals, m^.allocator);
+    slice_del(m^.state, m^.allocator);
     m^ = fresh;
     return true;
 }
@@ -229,10 +230,11 @@ fn map_clear(m: ^Map::<$K, $V>) {
     m^.used = 0;
 }
 
-fn map_free(m: ^Map::<$K, $V>) {
-    del_slice(m^.keys, m^.allocator);
-    del_slice(m^.vals, m^.allocator);
-    del_slice(m^.state, m^.allocator);
+// ASTRA-6.2 Use map_del, slice_del for cleanup.
+fn map_del(m: ^Map::<$K, $V>) {
+    slice_del(m^.keys, m^.allocator);
+    slice_del(m^.vals, m^.allocator);
+    slice_del(m^.state, m^.allocator);
     m^.count = 0;
     m^.used = 0;
     m^.keys = slice_from(transmute(^K)0, 0);

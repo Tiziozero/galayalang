@@ -16,7 +16,8 @@ fn twice(val: i64): i64 { return val * 2 }
 fn noop() {}
 fn d_basic(a: i64 = 7): i64 { return a }
 fn d_mix(a: i64, b: i64 = 10, c: i64 = 100): i64 { return a + b + c }
-fn v_one(parts: ..string, sep: string = ","): i64 { return len(parts) }
+// ASTRA-6.2 Handle the u64 slice length at this API boundary.
+fn v_one(parts: ..string, sep: string = ","): i64 { return cast(i64)len(parts) }
 fn g_one(x: $T, n: i64 = 1): i64 { return n }
 
 // ================================================================ A. declarations

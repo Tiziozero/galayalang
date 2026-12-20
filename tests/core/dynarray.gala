@@ -6,6 +6,7 @@ import "core/dynarray.gala"
 
 struct Item { id: i64, weight: f64 }
 
+// ASTRA-6.2 Use dyn_del for cleanup.
 fn main(): i32 {
     a := heap_allocator()
     da := dyn_make::<i64>(0, a)
@@ -33,7 +34,7 @@ fn main(): i32 {
     check(dyn_grow(&da, 1000) && dyn_cap(&da) >= 1000, "grow reserves")
     dyn_clear(&da)
     check_int(da.length, 0, "clear")
-    dyn_free(&da)
+    dyn_del(&da)
     check_int(dyn_cap(&da), 0, "free")
 
     items := dyn_make::<Item>(2, a)
@@ -43,6 +44,6 @@ fn main(): i32 {
     total := 0.0
     for item in dyn_slice(&items) { total += item.weight }
     check_float(total, 4.5, "structs in a dynamic array")
-    dyn_free(&items)
+    dyn_del(&items)
     return finish()
 }

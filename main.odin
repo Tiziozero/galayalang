@@ -219,6 +219,16 @@ Target_OS :: enum { Linux, Darwin, Windows }
 
 // ASTRA 6.2 FIX: source directives must use the requested target OS.
 compilation_target_os: Target_OS
+// ASTRA-6.2 The word follows the selected ABI. Gala currently supports 64-bit layouts.
+compilation_word_bytes: int
+
+target_unsigned_word :: proc() -> string {
+    switch compilation_word_bytes {
+    case 4: return "u32"
+    case 8: return "u64"
+    }
+    panic("unsupported target pointer width")
+}
 
 host_target_os :: proc() -> Target_OS {
     when ODIN_OS == .Windows {
@@ -521,6 +531,7 @@ clean_build_dir :: proc() {
     }
 }
 
+// ASTRA-6.2 Select the unsigned word type from the target pointer width.
 main :: proc() {
     general_arena := mem.Dynamic_Arena{};
     mem.dynamic_arena_init(&general_arena, );
@@ -558,6 +569,10 @@ main :: proc() {
         gala_panic("Unsupported target architecture (expected x86_64 or aarch64):", opts.target)
     }
 
+    compilation_word_bytes = size_of(uintptr) if opts.target == "" else 8
+    if compilation_word_bytes != 8 || strings.contains(opts.target, "ilp32") || strings.contains(opts.target, "x32") {
+        gala_panic("Gala currently requires a 64-bit pointer ABI.")
+    }
     kind := pick_output_kind(opts)
     tos  := target_os_of(opts.target)
     compilation_target_os = tos

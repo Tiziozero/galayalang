@@ -2,5 +2,6 @@
 // Compatibility import. New callers can import mem.gala.
 // CLAUDE OPUS 5.5: mem_windows.gala is the Windows twin of this file.
 forward import "./libc.gala"
+// ASTRA-6.2 Use os_del for cleanup.
 forward import { mem_copy, mem_zero, mem_set, mem_equal,
-                 os_alloc, os_realloc, os_free } from "./mem.gala"
+                 os_alloc, os_realloc, os_del } from "./mem.gala"

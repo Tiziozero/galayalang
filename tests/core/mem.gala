@@ -33,6 +33,7 @@ fn test_raw() {
     check_int(cast(i64)min_u64(3, 9) + cast(i64)max_u64(3, 9), 12, "min / max")
 }
 
+// ASTRA-6.2 Use ptr_del, slice_del for cleanup. Handle the u64 slice length at this API boundary.
 fn test_heap() {
     a := heap_allocator()
     p := alloc(64, 16, a)
@@ -48,19 +49,19 @@ fn test_heap() {
     v := new::<V2>(a)
     v^.x = 1.5
     check_float(v^.x + v^.y, 1.5, "new gives a zeroed T")
-    del(v, a)
+    ptr_del(v, a)
 
     xs := make_slice::<i64>(10, a)
-    check_int(len(xs), 10, "make_slice length")
+    check_int(cast(i64)len(xs), 10, "make_slice length")
     xs[9] = 4
     check_int(xs[0] + xs[9], 4, "make_slice is zeroed and writable")
-    del_slice(xs, a)
+    slice_del(xs, a)
     empty := make_slice::<i64>(0, a)
-    check_int(len(empty), 0, "empty make_slice")
+    check_int(cast(i64)len(empty), 0, "empty make_slice")
 
     bytes := alloc_bytes(5, a)
-    check_int(len(bytes), 5, "alloc_bytes")
-    free_bytes(bytes, a)
+    check_int(cast(i64)len(bytes), 5, "alloc_bytes")
+    slice_del(bytes, a)
 
     value: i64 = 77
     nothing: i64 = 0
@@ -70,6 +71,7 @@ fn test_heap() {
     dealloc(boxed.data, 8, a)
 }
 
+// ASTRA-6.2 Use arena_del for cleanup.
 fn test_arena() {
     arena := arena_make(1024, heap_allocator())
     a := arena_allocator(&arena)
@@ -98,8 +100,8 @@ fn test_arena() {
     check(alloc(4096, 8, a) == 0, "arena runs out cleanly")
     dealloc_all(a)
     check_int(cast(i64)arena_used(&arena), 0, "dealloc_all resets the arena")
-    arena_destroy(&arena)
-    check(arena.buf == 0, "arena_destroy")
+    arena_del(&arena)
+    check(arena.buf == 0, "arena_del")
 
     storage := [64]byte{}
     fixed := arena_empty()
@@ -116,6 +118,7 @@ fn test_temp() {
     check_int(cast(i64)arena_used(&temp_arena), 0, "temp_reset")
 }
 
+// ASTRA-6.2 Use pool_del for cleanup.
 fn test_pool() {
     pool := pool_make(24, 3)
     a := pool_allocator(&pool)
@@ -131,7 +134,7 @@ fn test_pool() {
     check(pool_owns(&pool, c3) && !pool_owns(&pool, ptr_add(c3, 1)), "pool_owns")
     dealloc_all(a)
     check_int(cast(i64)pool.used, 0, "dealloc_all empties the pool")
-    pool_destroy(&pool)
+    pool_del(&pool)
 }
 
 fn test_tracking() {
@@ -151,7 +154,36 @@ fn test_tracking() {
     check_int(tracker.allocs, 0, "tracking_reset")
 }
 
+// ASTRA-6.2 Check byte accounting, failure atomicity and repeated deletion.
+fn test_owned_storage() {
+    pool := pool_make(32, 1)
+    stats := Tracking{pool_allocator(&pool), 0, 0, 0, 0, 0, 0}
+    owner := allocate::<i32>(2, tracking_allocator(&stats))
+    check(len(owner.items) == 2 && stats.live == 8, "owned allocation")
+    if len(owner.items) == 2 {
+        owner.items[1] = 23
+        check(allocation_resize(&owner, 4), "resize within pool chunk")
+        check(owner.items[1] == 23 && owner.items[3] == 0, "resize preserves and zeroes")
+        check(!allocation_resize(&owner, 16), "pool rejects large resize")
+        check(!allocation_resize(&owner, 0xffffffffffffffff), "reject byte overflow")
+        check(len(owner.items) == 4 && stats.live == 16 && owner.items[1] == 23,
+              "resize failure preserves ownership")
+    }
+    allocation_del(&owner)
+    allocation_del(&owner)
+    check(stats.live == 0 && stats.frees == 1, "return storage once")
+    check(allocation_resize(&owner, 1) && allocation_resize(&owner, 0), "reuse empty owner")
+    check(stats.live == 0 && pool.used == 0, "resize to zero returns pool chunk")
+    pool_del(&pool)
+    // ASTRA-6.2 Even single-element allocations select their allocator.
+    single := allocate::<i64>(1, heap_allocator())
+    check(len(single.items) == 1, "single element on the selected heap")
+    allocation_del(&single)
+}
+
 fn main(): i32 {
+    // ASTRA-6.2 Exercise the public ownership API alongside raw allocators.
+    test_owned_storage()
     test_raw()
     test_heap()
     test_arena()

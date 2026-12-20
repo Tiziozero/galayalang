@@ -5,6 +5,7 @@ import "core/core.gala"
 import "core/mem.gala"
 import "core/args.gala"
 
+// ASTRA-6.2 Use slice_del for cleanup.
 fn main(): i32 {
     check_int(clamp_index(-4, 0, 10), 0, "clamp_index low")
     check_int(clamp_index(40, 0, 10), 10, "clamp_index high")
@@ -38,6 +39,6 @@ fn main(): i32 {
 
     args := get_gala_args(heap_allocator())
     check(len(args) >= 1 && len(args[0]) > 0, "args[0] is the program")
-    del_slice(args, heap_allocator())
+    slice_del(args, heap_allocator())
     return finish()
 }

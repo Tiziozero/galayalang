@@ -1,6 +1,7 @@
 package main
 import "base:runtime"
 
+// ASTRA-6.2 Use target pointer layout and a u64 element count for slices.
 TypeKind :: enum {
     Invalid,
     Generic,
@@ -31,7 +32,7 @@ TypeKind :: enum {
     Union, // untagged, all fields at offset 0
     Enum,  // ENUM: backed by an integer base type, never generic
     // pointer stuff
-    Slice, // { ptr, i64 }
+    Slice, // { ptr, u64 element count }
     Pointer,
     Function, // ptr
     // literals
@@ -209,8 +210,14 @@ enum_value_fits :: proc(base: TypeId, v: i64) -> bool {
     return v < (i64(1) << bits)
 }
 
+// ASTRA-6.2 A target pointer followed by a naturally aligned u64.
+slice_header_size :: proc() -> int {
+    return align_up(compilation_word_bytes, 8) + 8
+}
+
 // Sizes for fixed-width kinds only. Struct/FixedSizeArray need the full Type
 // (to walk fields/elem type via TypeId), so those take Type not TypeKind.
+// ASTRA-6.2 Use target layout when sizing pointer-like types.
 type_kind_size :: proc(k: TypeKind) -> int {
     #partial switch k {
     case .UInt64, .Int64, .Flt64:      return 8
@@ -218,8 +225,8 @@ type_kind_size :: proc(k: TypeKind) -> int {
     case .UInt16, .Int16, .Flt16:      return 2
     case .UInt_8, .Int_8, .Flt_8:      return 1
     case .Rune, .Byte, .Bool:          return 1
-    case .Pointer, .Function:          return 8
-    case .String, .Slice:              return 16 // { ptr, i64 }
+    case .Pointer, .Function:          return compilation_word_bytes
+    case .String, .Slice:              return slice_header_size()
     }
     return 0 // caller should fall back to type_size for aggregates
 }
@@ -245,10 +252,13 @@ type_align :: proc(type_id: TypeId, loc := #caller_location) -> int {
     return type_align_impl(type_id, loc)
 }
 
+// ASTRA-6.2 Use target pointer layout and a u64 element count for slices.
 type_align_impl :: proc(type_id: TypeId, loc: runtime.Source_Code_Location) -> int {
     ty := get_type(type_id)
     #partial switch ty.kind {
-    case .UInt64, .Int64, .Flt64, .Pointer, .Function:
+    case .Pointer, .Function:
+        return compilation_word_bytes
+    case .UInt64, .Int64, .Flt64:
         return 8
     case .UInt32, .Int32, .Flt32:
         return 4
@@ -300,10 +310,13 @@ type_size :: proc(type_id: TypeId, loc := #caller_location) -> int {
     return type_size_impl(type_id, loc)
 }
 
+// ASTRA-6.2 Use target pointer layout and a u64 element count for slices.
 type_size_impl :: proc(type_id: TypeId, loc: runtime.Source_Code_Location) -> int {
     ty := get_type(type_id)
     #partial switch ty.kind {
-    case .UInt64, .Int64, .Flt64, .Pointer, .Function:
+    case .Pointer, .Function:
+        return compilation_word_bytes
+    case .UInt64, .Int64, .Flt64:
         return 8
     case .UInt32, .Int32, .Flt32:
         return 4
@@ -312,7 +325,7 @@ type_size_impl :: proc(type_id: TypeId, loc: runtime.Source_Code_Location) -> in
     case .UInt_8, .Int_8, .Flt_8, .Byte, .Rune, .Bool:
         return 1
     case .Slice, .String, .Any:
-        return 16
+        return slice_header_size()
     case .FixedSizeArray:
         // an element's size is already a multiple of its alignment
         return ty.fixed_size_array.size * type_size(ty.fixed_size_array.type, loc)
@@ -347,6 +360,7 @@ type_size_impl :: proc(type_id: TypeId, loc: runtime.Source_Code_Location) -> in
     }
     gala_panic("type_size: unhandled kind", ty.kind)
 }
+// ASTRA-6.2 Use target pointer layout and a u64 element count for slices.
 type_size_no_abi :: proc(id: TypeId) -> int {
     t := get_type(id)
 
@@ -354,13 +368,13 @@ type_size_no_abi :: proc(id: TypeId) -> int {
     case .Struct, .Union, .Enum: // ENUM
         return type_size(id)
     case .Slice:
-        return 16 // { ptr, i64 }
+        return slice_header_size()
 
     case .FixedSizeArray:
         return t.fixed_size_array.size * type_size(t.fixed_size_array.type)
 
     case .Pointer, .Function:
-        return 8
+        return compilation_word_bytes
 
     case .Any: return 16; // { ptr + type_id }
     case:
@@ -623,6 +637,7 @@ can_transmute_to :: proc(target_id, to_id: TypeId) -> bool {
 
 // the fields a type has internally, for casting purposes.
 // slice and string are {ptr, len}, any is {data, id} (see any_fields)
+// ASTRA-6.2 Describe a slice count as u64 in aggregate casts.
 cast_fields :: proc(id: TypeId) -> ([]Field, bool) {
     t := get_type(id)
     #partial switch t.kind {
@@ -632,7 +647,7 @@ cast_fields :: proc(id: TypeId) -> ([]Field, bool) {
     case .Slice, .String:
         f := make([]Field, 2)
         f[0] = {"ptr", ty_from_name("rawptr")}
-        f[1] = {"len", ty_from_name("i64")}
+        f[1] = {"len", ty_from_name("u64" if t.kind == .Slice else "i64")}
         return f, true
     case .Any:
         return any_fields(), true
@@ -671,6 +686,7 @@ check_aggregate_cycle :: proc(root: TypeId, span: Span) {
     }
 }
 
+// ASTRA-6.2 Use target pointer layout and a u64 element count for slices.
 type_size_align :: proc(id: TypeId) -> (size, align: int, ok: bool) {
     // ASTRA 6.2 FIX: Reject recursive by-value layout instead of overflowing the stack.
     if id in type_size_align_active {
@@ -689,9 +705,9 @@ type_size_align :: proc(id: TypeId) -> (size, align: int, ok: bool) {
     case .UInt64, .Int64, .Flt64, .Flt16, .Flt_8:
         return 8, 8, true
     case .Pointer, .Function:
-        return 8, 8, true
+        return compilation_word_bytes, compilation_word_bytes, true
     case .Slice, .String, .Any:
-        return 16, 8, true
+        return slice_header_size(), 8, true
 
     case .Struct:
         // copy the slice header: nothing here appends to ctx.types, but be safe

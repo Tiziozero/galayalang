@@ -206,13 +206,15 @@ fn t_compound(): i64 {
 //  - g_vv() with no variadic values leaves T unbound
 
 // CLAUDE OPUS 5.5: the variadic now comes before the default, as galac requires.
+// ASTRA-6.2 Handle the u64 slice length at this API boundary.
 fn g_vd(first: $T, rest: ..i64, scale: i64 = 1): i64 {
-    return (cast(i64)first) * scale + len(rest)
+    return (cast(i64)first) * scale + cast(i64)len(rest)
 }
 
 // CLAUDE OPUS 5.5: the variadic now comes before the default, as galac requires.
+// ASTRA-6.2 Handle the u64 slice length at this API boundary.
 fn g_vv(vals: ..$T, tag: i64 = 1): i64 {
-    return tag * 1000 + len(vals)
+    return tag * 1000 + cast(i64)len(vals)
 }
 
 fn t_variadic(): i64 {

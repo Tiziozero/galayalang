@@ -764,9 +764,11 @@ is_generic_lit_ahead :: proc(p: ^Parser) -> bool {
 // Syntax that can only be a type, never an expression.
 // OPUS-5.5: + `struct` and `union`, so `type_id(struct { x: i64 })` and
 // `size_of(union tagged { ... })` work like `type_id(enum { a })` already did.
+// ASTRA-6.2 Allow the target word inside type queries.
 starts_type_only :: proc(p: ^Parser) -> bool {
     t := current_token(p)
-    return is_symbol(t, "^") || is_symbol(t, "[") || is_symbol(t, "$") ||
+    return (is_symbol(t, "@") && next_token(p).text == "target_unsigned_word") ||
+           is_symbol(t, "^") || is_symbol(t, "[") || is_symbol(t, "$") ||
            is_kw(t, .Fn) || is_kw(t, .Enum) || t.kind == .Any ||
            is_kw(t, .Struct) || is_kw(t, .Union) // OPUS-5.5
 }
@@ -910,10 +912,16 @@ parse_boxed_type :: proc(p: ^Parser) -> ^TypeSpecifier {
     return b
 }
 
+// ASTRA-6.2 Parse the target word as a concrete unsigned integer type.
 parse_type :: proc(p: ^Parser) -> TypeSpecifier {
     tok := current_token(p)
 
     switch {
+    case is_symbol(tok, "@") && next_token(p).text == "target_unsigned_word":
+        consume_token(p)
+        name := consume_token(p)
+        return BaseType{ident = target_unsigned_word(), span = span_between(tok.span, name.span)}
+
     case is_symbol(tok, "$"):
         consume_token(p)
         n := expect_ident(p)
@@ -1083,6 +1091,7 @@ parse_block :: proc(p: ^Parser) -> Block {
     return Block{stmts=stmts[:]}
 }
 
+// ASTRA-6.2 Accept a pointer slice as the start of an indexed assignment.
 parse_stmt :: proc(p: ^Parser, prefix: ^[dynamic]StmtId) -> StmtId {
     tok := current_token(p)
     next := next_token(p)
@@ -1099,7 +1108,7 @@ parse_stmt :: proc(p: ^Parser, prefix: ^[dynamic]StmtId) -> StmtId {
     case is_kw(tok, .Break), is_kw(tok, .Continue):
         return parse_loop_jump(p)
     case is_kw(tok, .Switch):   return parse_switch(p, prefix) // OPUS-5.5: switch statement
-    case is_symbol(tok, "@"):   return parse_comptime_stmt(p)  // OPUS-5.5: @if / @switch / @assert in a body
+    case is_symbol(tok, "@") && next.text != "slice": return parse_comptime_stmt(p)  // OPUS-5.5: @if / @switch / @assert in a body
     case is_kw(tok, .Case):                                    // OPUS-5.5: clear error for a stray case
         fail_at(p, tok.span, "`case` is only valid inside a `switch { ... }`.")
     }
@@ -2003,10 +2012,19 @@ parse_comptime_switch_stmt :: proc(p: ^Parser) -> StmtId {
 // OPUS-5.5: `@type_id(T)`, `@size_of(T)` and `@type_info(T)` in an expression.
 // @type_id and @size_of are type_id / size_of that also work wherever a
 // compile-time value is needed. @type_info(T) is type_info(type_id(T))^.
+// ASTRA-6.2 Parse @slice(pointer, count) and diagnose unknown intrinsics.
 parse_comptime_expr :: proc(p: ^Parser) -> ExprId {
     at := consume_token(p) // "@"
     t := current_token(p)
     switch {
+    case t.kind == .Ident && t.text == "slice":
+        consume_token(p)
+        expect_symbol(p, "(")
+        pointer := parse_expr(p)
+        expect_symbol(p, ",")
+        count := parse_expr(p)
+        close := expect_symbol(p, ")")
+        return add_expr(SliceFrom{pointer, count}, span_between(at.span, close.span))
     case t.kind == .TypeIdOf:
         consume_token(p)
         expect_symbol(p, "(")
@@ -2032,7 +2050,7 @@ parse_comptime_expr :: proc(p: ^Parser) -> ExprId {
         info := add_expr(TypeInfoOf{add_expr(node, span)}, span)
         return add_expr(Deref{info}, span)
     }
-    fail_at(p, t.span, "Expected @type_id, @size_of or @type_info here.")
+    fail_at(p, t.span, "Expected @slice, @type_id, @size_of or @type_info here.")
 }
 
 // ASTRA-6.2 Restart at a semicolon or line boundary outside a braced body.

@@ -190,7 +190,8 @@ fn mutex_unlock(mu: ^Mutex): i32 {
 }
 
 // SRW locks own no resources, so there is nothing to free.
-fn mutex_destroy(mu: ^Mutex): i32 {
+// ASTRA-6.2 Use mutex_del for cleanup.
+fn mutex_del(mu: ^Mutex): i32 {
     return 0
 }
 
@@ -230,6 +231,7 @@ fn cond_broadcast(cv: ^Cond): i32 {
 }
 
 // Nothing to free, same as the mutex.
-fn cond_destroy(cv: ^Cond): i32 {
+// ASTRA-6.2 Use cond_del for cleanup.
+fn cond_del(cv: ^Cond): i32 {
     return 0
 }

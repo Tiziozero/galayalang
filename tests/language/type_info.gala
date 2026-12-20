@@ -13,6 +13,7 @@ fn describes_count(value: any): bool {
     return typed^ == 42
 }
 
+// ASTRA-6.2 Handle the u64 slice length at this API boundary.
 fn main(): i32 {
     n: Count = 42
     check(type_id(Count) == type_id(i64), "an alias has its base type's ID")
@@ -33,7 +34,7 @@ fn main(): i32 {
     check(type_info(type_id(^i64))^.kind == .Pointer, "pointer kind") // OPUS-5.5: TypeKind
 
     pixel_info := type_info(type_id(Pixel))
-    check_int(len(pixel_info^.fields), 4, "struct field count")
+    check_int(cast(i64)len(pixel_info^.fields), 4, "struct field count")
     check_str(pixel_info^.fields[2].name, "b", "struct field name")
     check_int(pixel_info^.fields[3].offset, 3, "struct field offset")
 

@@ -20,7 +20,8 @@ fn dyn_make::<$T>(cap: i64, a: Allocator): DynArray::<T> {
     return DynArray::<T>{make_slice::<T>(cap, a), 0, a}
 }
 
-fn dyn_cap(a: ^DynArray::<$T>): i64 { return len(a^.items) }
+// ASTRA-6.2 Handle the u64 slice length at this API boundary.
+fn dyn_cap(a: ^DynArray::<$T>): i64 { return cast(i64)len(a^.items) }
 
 // View of the live elements. Invalidated by anything that grows the array.
 fn dyn_slice(a: ^DynArray::<$T>): []T { return a^.items[0:a^.length] }
@@ -35,22 +36,24 @@ fn dyn_clear(a: ^DynArray::<$T>) { a^.length = 0 }
 // the array is then unchanged. `like` is unused (left over from when T had
 // to be inferred from a value); pass any T.
 // CLAUDE OPUS 5.5: removed the unused `like` parameter: dyn_grow(&da, new_cap).
+// ASTRA-6.2 Use slice_del for cleanup. Handle the u64 slice length at this API boundary.
 fn dyn_grow(a: ^DynArray::<$T>, new_cap: i64): bool {
-    if new_cap <= len(a^.items) { return true }
+    if new_cap <= cast(i64)len(a^.items) { return true }
     bigger := make_slice::<T>(new_cap, a^.allocator)
     if len(bigger) == 0 { return false }
     if a^.length > 0 {
         bytes := cast(u64)a^.length * cast(u64)size_of(T)
         mem_copy(transmute(rawptr)&bigger[0], transmute(rawptr)&a^.items[0], bytes)
     }
-    del_slice(a^.items, a^.allocator)
+    slice_del(a^.items, a^.allocator)
     a^.items = bigger
     return true
 }
 
+// ASTRA-6.2 Handle the u64 slice length at this API boundary.
 fn dyn_push(a: ^DynArray::<$T>, v: T): bool {
-    if a^.length == len(a^.items) {
-        new_cap := len(a^.items) * 2
+    if a^.length == cast(i64)len(a^.items) {
+        new_cap := cast(i64)len(a^.items) * 2
         if new_cap == 0 { new_cap = 4 }
         if !dyn_grow(a, new_cap) { return false } // CLAUDE OPUS 5.5: no `like` argument
     }
@@ -104,8 +107,9 @@ fn dyn_swap_remove(a: ^DynArray::<$T>, idx: i64): T {
     return removed
 }
 
-fn dyn_free(a: ^DynArray::<$T>) {
-    del_slice(a^.items, a^.allocator)
+// ASTRA-6.2 Use dyn_del, slice_del for cleanup.
+fn dyn_del(a: ^DynArray::<$T>) {
+    slice_del(a^.items, a^.allocator)
     a^.items = slice_from(transmute(^T)0, 0)
     a^.length = 0
 }

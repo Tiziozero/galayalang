@@ -89,7 +89,7 @@ fn thread_trampoline(box: rawptr): u32 {
     func := st^.func
 
     user_arg := st^.arg
-    dealloc(box, size_of(ThreadStart), heap_allocator())
+    dealloc(box, @size_of(ThreadStart), heap_allocator()) // OPUS-5.5: @size_of (plain form removed)
     func(user_arg)
     return 0
 }
@@ -99,7 +99,7 @@ fn thread_trampoline(box: rawptr): u32 {
 fn thread_spawn(func: fn(arg: ^$T), user: ^T): Thread {
     th := Thread{ handle=NULL, id=0, started=false }
     heap := heap_allocator()
-    raw := alloc(size_of(ThreadStart), 16, heap)
+    raw := alloc(@size_of(ThreadStart), 16, heap) // OPUS-5.5: @size_of (plain form removed)
     if raw == NULL {
         return th
     }
@@ -109,7 +109,7 @@ fn thread_spawn(func: fn(arg: ^$T), user: ^T): Thread {
 
     os_handle := CreateThread(NULL, 0, thread_trampoline, raw, 0, &th.id)
     if os_handle == NULL {
-        dealloc(raw, size_of(ThreadStart), heap)
+        dealloc(raw, @size_of(ThreadStart), heap) // OPUS-5.5: @size_of (plain form removed)
         return th
     }
     th.handle = os_handle

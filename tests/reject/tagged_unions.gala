@@ -102,3 +102,13 @@ fn main(): i32 {
 // error: Expected "{" or "tagged {" after `union`
 alias Broken = union taged { a: i64 }
 fn main(): i32 { return 0 }
+
+//--- assigning_to_a_variant
+// OPUS-5.5: an assignment target isn't a read, so this is reported rather
+// than the single-value read gate
+// error: Can't assign to a variant
+fn main(): i32 {
+    e := Event{count = 1}
+    e.count = 2
+    return 0
+}

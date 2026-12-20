@@ -391,7 +391,7 @@ FnDec :: struct {
     using signature: FnDecSignature,
     span:        Span,
     block:       Block,
-    export_name: bool,
+    export_name: bool, // OPUS-5.5: `export fn`: the C symbol is the name itself, not mangled
 }
 ExternFnDec :: struct {
     using signature: FnDecSignature,

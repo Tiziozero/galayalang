@@ -7,13 +7,13 @@ import "tests/support/check.gala"
 import "core/rl.gala"
 
 fn main(): i32 {
-    check_int(size_of(Vector2), 8, "Vector2 size")
-    check_int(size_of(Vector3), 12, "Vector3 size")
-    check_int(size_of(Color), 4, "Color size")
-    check_int(size_of(Rectangle), 16, "Rectangle size")
-    check_int(size_of(Texture), 20, "Texture size")
-    check_int(size_of(Camera2D), 24, "Camera2D size")
-    check_int(size_of(Matrix), 64, "Matrix size")
+    check_int(@size_of(Vector2), 8, "Vector2 size") // OPUS-5.5: @size_of (plain form removed)
+    check_int(@size_of(Vector3), 12, "Vector3 size")
+    check_int(@size_of(Color), 4, "Color size")
+    check_int(@size_of(Rectangle), 16, "Rectangle size")
+    check_int(@size_of(Texture), 20, "Texture size")
+    check_int(@size_of(Camera2D), 24, "Camera2D size")
+    check_int(@size_of(Matrix), 64, "Matrix size")
     check_int(cast(i64)RED.r, 230, "colour constants")
 
     a := Rectangle{x = 0.0, y = 0.0, w = 10.0, h = 10.0}

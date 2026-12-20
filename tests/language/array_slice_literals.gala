@@ -19,7 +19,7 @@ fn main(): i32 {
     a := [?]i64{1, 2, 3}
     check_int(len(a), 3, "[?] length")
     check_int(a[2], 3, "[?] element")
-    check_int(size_of(a), 24, "[?] size")
+    check_int(@size_of(a), 24, "[?] size") // OPUS-5.5: @size_of (plain form removed)
 
     s := []i64{4, 5, 6, 7}
     check_int(cast(i64)len(s), 4, "slice length")

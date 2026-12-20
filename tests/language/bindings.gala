@@ -22,10 +22,10 @@ fn main(): i32 {
     used += 1
     check_int(limit - used, 1, "typed and inferred locals")
     check(used == LAST_SLOT, "constant expression")
-    check(type_id(used) == type_id(i64), "integer literals infer i64")
+    check(@type_id(used) == @type_id(i64), "integer literals infer i64") // OPUS-5.5: @type_id (plain form removed)
     pi := 3.25
-    check(type_id(pi) == type_id(f64), "float literals infer f64")
-    check(type_id(limit) == type_id(i64), "an alias is the same type")
+    check(@type_id(pi) == @type_id(f64), "float literals infer f64") // OPUS-5.5: @type_id (plain form removed)
+    check(@type_id(limit) == @type_id(i64), "an alias is the same type")
     check_int(len(GREETING), 5, "string constant")
 
     // Several statements on one line need ';'. A newline ends one.

@@ -27,18 +27,18 @@ fn pick(v: AnonTag): i32 {
 }
 
 fn main(): i32 {
-    ids := [4]i64{type_id(Raw), type_id(Tag), type_id(AnonRaw), type_id(AnonTag)}
+    ids := [4]i64{@type_id(Raw), @type_id(Tag), @type_id(AnonRaw), @type_id(AnonTag)} // OPUS-5.5: @type_id (plain form removed)
     for i in 4 {
         for j in 4 {
             if i != j { check(ids[i] != ids[j], "four kinds, four ids") }
         }
     }
-    check(type_id(AnonRaw) == type_id(AnonRawAgain), "same anonymous union, same id")
-    check(type_id(AnonTag) == type_id(AnonTagAgain), "same anonymous tagged union, same id")
-    check(type_id(Raw) != type_id(Raw2), "named unions are distinct")
-    check(type_id(Tag) != type_id(Tag2), "named tagged unions are distinct")
-    check(type_id(AnonTag) != type_id(OtherNames), "different variant names")
-    check(type_id(AnonTag) != type_id(OtherOrder), "different variant order")
+    check(@type_id(AnonRaw) == @type_id(AnonRawAgain), "same anonymous union, same id") // OPUS-5.5: @type_id (plain form removed)
+    check(@type_id(AnonTag) == @type_id(AnonTagAgain), "same anonymous tagged union, same id")
+    check(@type_id(Raw) != @type_id(Raw2), "named unions are distinct")
+    check(@type_id(Tag) != @type_id(Tag2), "named tagged unions are distinct")
+    check(@type_id(AnonTag) != @type_id(OtherNames), "different variant names")
+    check(@type_id(AnonTag) != @type_id(OtherOrder), "different variant order")
 
     // an anonymous tagged union works like a named one
     v := AnonTag{b = 2.0}
@@ -52,10 +52,10 @@ fn main(): i32 {
     check(same == .b, "interned alias accepts the value")
 
     // type information
-    info := type_info(type_id(AnonTag))
+    info := type_info(@type_id(AnonTag)) // OPUS-5.5: @type_id (plain form removed)
     check(info^.kind == .TaggedUnion, "anonymous tagged kind")
     check(str_eq(info^.name, "union tagged { a: i32, b: f32 }"), "anonymous tagged name")
-    check(type_info(type_id(AnonRaw))^.kind == .Union, "anonymous C union kind")
-    check(str_eq(type_info(type_id(Raw))^.name, "Raw"), "named C union name")
+    check(type_info(@type_id(AnonRaw))^.kind == .Union, "anonymous C union kind") // OPUS-5.5: @type_id (plain form removed)
+    check(str_eq(type_info(@type_id(Raw))^.name, "Raw"), "named C union name")
     return finish()
 }

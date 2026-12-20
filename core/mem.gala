@@ -271,7 +271,7 @@ fn allocation_resize(block: ^Allocation::<$T>, count: u64): bool {
         allocation_del(block)
         return true
     }
-    stride := cast(u64)size_of(T)
+    stride := cast(u64)@size_of(T) // OPUS-5.5: @size_of (plain form removed)
     if stride == 0 || count > 0xffffffffffffffff / stride { return false }
     storage := resize(cast(rawptr)raw_data(block^.items), previous * stride,
                       count * stride, align_for_size(stride), block^.allocator)
@@ -289,13 +289,13 @@ fn allocation_del(block: ^Allocation::<$T>) {
 
 // A zeroed T. T is explicit: new::<v2>(a). Returns 0 (as ^T) on failure.
 fn new::<$T>(a: Allocator): ^T {
-    size := cast(u64)size_of(T)
+    size := cast(u64)@size_of(T) // OPUS-5.5: @size_of (plain form removed)
     return transmute(^T)alloc(size, align_for_size(size), a)
 }
 
 // ASTRA-6.2 Use ptr_del for cleanup.
 fn ptr_del(p: ^$T, a: Allocator) {
-    dealloc(transmute(rawptr)p, cast(u64)size_of(T), a)
+    dealloc(transmute(rawptr)p, cast(u64)@size_of(T), a) // OPUS-5.5: @size_of (plain form removed)
 }
 
 // make_slice::<f64>(10, a) gives a []f64 of ten zeroes. Empty on failure.
@@ -312,7 +312,7 @@ fn slice_del(s: []$T, a: Allocator) {
     if n == 0 {
         return
     }
-    total := cast(u64)size_of(T) * cast(u64)n
+    total := cast(u64)@size_of(T) * cast(u64)n // OPUS-5.5: @size_of (plain form removed)
     dealloc(cast(rawptr)raw_data(s), total, a)
 }
 

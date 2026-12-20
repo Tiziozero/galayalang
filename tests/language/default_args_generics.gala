@@ -58,7 +58,7 @@ fn t_basic(): i64 {
 // ---------------------------------------------------------------- 2. the right instance is picked
 
 fn g_tid(x: $T, k: i64 = 0): i64 {
-    if type_id(T) == type_id(i64) {
+    if @type_id(T) == @type_id(i64) { // OPUS-5.5: @type_id (plain form removed)
         return 1 + k
     }
     return k
@@ -76,7 +76,7 @@ fn t_instances(): i64 {
 // ---------------------------------------------------------------- 3. turbofish, no required params
 
 fn g_tf::<$T>(n: i64 = 3): i64 {
-    if type_id(T) == type_id(i64) {
+    if @type_id(T) == @type_id(i64) { // OPUS-5.5: @type_id (plain form removed)
         return n
     }
     return 0 - n
@@ -130,7 +130,7 @@ fn t_inferred(): i64 {
 // ---------------------------------------------------------------- 6. generic calling generic
 
 fn g_inner::<$T>(n: i64 = 100): i64 {
-    if type_id(T) == type_id(i64) {
+    if @type_id(T) == @type_id(i64) { // OPUS-5.5: @type_id (plain form removed)
         return n
     }
     return 0 - n
@@ -158,7 +158,7 @@ fn t_nested(): i64 {
 // ---------------------------------------------------------------- 7. any + generic + default
 
 fn g_anyg(a: any, v: $T, k: i64 = 0): i64 {
-    if a.id == type_id(T) {
+    if a.id == @type_id(T) { // OPUS-5.5: @type_id (plain form removed)
         return 1 + k
     }
     return k

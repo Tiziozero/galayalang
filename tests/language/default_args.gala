@@ -117,14 +117,14 @@ fn d_inf_expr(a := 2 * 21): i64 {
 }
 
 fn d_inf_tid(a := 5): i64 {
-    if type_id(a) == type_id(i64) {
+    if @type_id(a) == @type_id(i64) { // OPUS-5.5: @type_id (plain form removed)
         return 1
     }
     return 0
 }
 
 fn d_inf_tid_f(a := 5.0): i64 {
-    if type_id(a) == type_id(f64) {
+    if @type_id(a) == @type_id(f64) { // OPUS-5.5: @type_id (plain form removed)
         return 1
     }
     return 0
@@ -378,6 +378,6 @@ fn main(): i32 {
     println("== function value [RISKY] ==")
     fails += t_indirect()
     println("failures: {}", fails)
-    println(type_info(type_id(int))^)
+    println(type_info(@type_id(int))^) // OPUS-5.5: @type_id (plain form removed)
     return cast(i32)fails
 }

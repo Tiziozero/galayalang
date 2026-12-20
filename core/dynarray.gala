@@ -42,7 +42,7 @@ fn dyn_grow(a: ^DynArray::<$T>, new_cap: i64): bool {
     bigger := make_slice::<T>(new_cap, a^.allocator)
     if len(bigger) == 0 { return false }
     if a^.length > 0 {
-        bytes := cast(u64)a^.length * cast(u64)size_of(T)
+        bytes := cast(u64)a^.length * cast(u64)@size_of(T) // OPUS-5.5: @size_of (plain form removed)
         mem_copy(transmute(rawptr)&bigger[0], transmute(rawptr)&a^.items[0], bytes)
     }
     slice_del(a^.items, a^.allocator)

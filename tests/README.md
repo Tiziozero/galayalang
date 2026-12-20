@@ -74,7 +74,6 @@ A `todo` test that starts passing is reported so you can delete the line.
 <!-- OPUS-5.5: was "There are no todo tests at the moment." -->
 One todo test at the moment: `language/variant_read_panics.gala`, which waits
 for single-value tagged union reads (`a := u.name`) to be switched on with
-`ALLOW_UNCHECKED_VARIANT_READS` in `lower.odin`.
+`ALLOW_UNCHECKED_VARIANT_READS` in `typecheck.odin`. <!-- OPUS-5.5: moved from lower.odin -->
 
-`./build.py test [filter]` and `./build.py neg [filter]` run this same runner
-(the second only `reject/`). <!-- OPUS-5.5 -->
+<!-- OPUS-5.5: build.py was removed, so its `test` / `neg` commands are gone. -->

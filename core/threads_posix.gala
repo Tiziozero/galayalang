@@ -66,7 +66,7 @@ fn thread_trampoline(box: rawptr): rawptr {
     st := transmute(^ThreadStart)box
     func := st^.func
     user_arg := st^.arg
-    dealloc(box, size_of(ThreadStart), heap_allocator())
+    dealloc(box, @size_of(ThreadStart), heap_allocator()) // OPUS-5.5: @size_of (plain form removed)
     func(user_arg)
     return NULL
 }
@@ -76,7 +76,7 @@ fn thread_trampoline(box: rawptr): rawptr {
 fn thread_spawn(func: fn(arg: ^$T), user: ^T): Thread {
     th := Thread{ handle=0, started=false }
     h := heap_allocator()
-    raw := alloc(size_of(ThreadStart), 16, h)
+    raw := alloc(@size_of(ThreadStart), 16, h) // OPUS-5.5: @size_of (plain form removed)
     if raw == NULL {
         return th
     }
@@ -85,7 +85,7 @@ fn thread_spawn(func: fn(arg: ^$T), user: ^T): Thread {
 
     rc := pthread_create(&th.handle, NULL, thread_trampoline, raw)
     if rc != 0 {
-        dealloc(raw, size_of(ThreadStart), h)
+        dealloc(raw, @size_of(ThreadStart), h) // OPUS-5.5: @size_of (plain form removed)
         return th
     }
     th.started = true

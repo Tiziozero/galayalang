@@ -18,43 +18,35 @@ tts :: proc(t: TypeId) -> string {
         return ty.name
     }
 
+    // OPUS-5.5: unnamed types print the way they are written in Gala (built-in
+    // kinds normally carry their name; these are the fallbacks).
     switch ty.kind {
-    case .Enum: return "enum"
+    case .Enum: // OPUS-5.5: unnamed types printed as Gala syntax
+        sb := strings.builder_make()
+        strings.write_string(&sb, "enum { ")
+        for v, i in ty.enumeration.variants {
+            if i > 0 do strings.write_string(&sb, ", ")
+            strings.write_string(&sb, v.name)
+        }
+        strings.write_string(&sb, " }")
+        return strings.to_string(sb)
     case .UntypedSelector: return "untyped selector"
     case .Generic:
         return "generic_type"
 
-    case .Int64:
-        return "Int64"
-    case .Int32:
-        return "Int32"
-    case .Int16:
-        return "Int16"
-    case .Int_8:
-        return "Int_8"
+    case .Int64:  return "i64" // OPUS-5.5: Gala type names, not kind names
+    case .Int32:  return "i32"
+    case .Int16:  return "i16"
+    case .Int_8:  return "i8"
+    case .UInt64: return "u64"
+    case .UInt32: return "u32"
+    case .UInt16: return "u16"
+    case .UInt_8: return "u8"
+    case .Flt64:  return "f64"
+    case .Flt32:  return "f32"
+    case .Any:    return "any"
+    case .String: return "string"
 
-    case .UInt64:
-        return "UInt64"
-    case .UInt32:
-        return "UInt32"
-    case .UInt16:
-        return "UInt16"
-    case .UInt_8:
-        return "UInt_8"
-
-    case .Flt64:
-        return "Flt64"
-    case .Flt32:
-        return "Flt32"
-    case .Flt16:
-        return "Flt16"
-    case .Flt_8:
-        return "Flt_8"
-
-    case .Any:
-        return "Any"
-    case .String:
-        return "String"
     case .Invalid:
         return "invalid"
     case .UntypedInteger:
@@ -146,58 +138,65 @@ tts :: proc(t: TypeId) -> string {
 
         strings.write_string(&sb, "fn")
 
-        // Generic parameters.
+        // OPUS-5.5: generic parameters as written: fn::<$T>(..)
         if len(fn.type_args) > 0 {
-            strings.write_string(&sb, "<")
-
+            strings.write_string(&sb, "::<") // OPUS-5.5: generic parameters as written
             for arg, i in fn.type_args {
-                if i > 0 {
-                    strings.write_string(&sb, ", ")
-                }
-
+                if i > 0 do strings.write_string(&sb, ", ") // OPUS-5.5: Gala syntax for function types
+                strings.write_string(&sb, "$")
                 strings.write_string(&sb, arg.name)
             }
-
             strings.write_string(&sb, ">")
         }
 
-        // Regular arguments.
         strings.write_string(&sb, "(")
-
         for arg, i in fn.args {
-            if i > 0 {
-                strings.write_string(&sb, ", ")
-            }
-
+            if i > 0 do strings.write_string(&sb, ", ") // OPUS-5.5: Gala syntax for function types
             if arg.name != "" {
                 strings.write_string(&sb, arg.name)
                 strings.write_string(&sb, ": ")
             }
-
             strings.write_string(&sb, tts(arg.ty))
         }
 
-        // Variadic argument.
+        // OPUS-5.5: variadic as written: `values: ..i64` (was `...values: i64`)
         if fn.is_variadic {
-            if len(fn.args) > 0 {
-                strings.write_string(&sb, ", ")
-            }
-
-            strings.write_string(&sb, "...")
-
+            if len(fn.args) > 0 do strings.write_string(&sb, ", ") // OPUS-5.5: variadic as written
             if fn.variadic_name != "" {
                 strings.write_string(&sb, fn.variadic_name)
                 strings.write_string(&sb, ": ")
             }
-
+            strings.write_string(&sb, "..") // OPUS-5.5: `..T`, not `...`
             strings.write_string(&sb, tts(fn.variadic_ty))
         }
 
+        // OPUS-5.5: parameters with a default were left out, so
+        // fn(a: i32, b: i32 = 1) printed as fn(a: i32). The value is not
+        // printed, only that there is one.
+        for d, i in fn.default_args {
+            if i > 0 || len(fn.args) > 0 || fn.is_variadic do strings.write_string(&sb, ", ")
+            strings.write_string(&sb, d.name)
+            strings.write_string(&sb, ": ")
+            strings.write_string(&sb, tts(d.ty))
+            strings.write_string(&sb, " = (default)")
+        }
         strings.write_string(&sb, ")")
 
-        // Return type.
-        strings.write_string(&sb, ": ")
-        strings.write_string(&sb, tts(fn.ret_ty))
+        // OPUS-5.5: no `: void` for a function without a result, and several
+        // results as written, `: i64, bool` (a result record otherwise
+        // prints as `(i64, bool)`)
+        ret := get_type(fn.ret_ty)
+        if ret.kind != .Void {
+            strings.write_string(&sb, ": ")
+            if is_result_record(ret) {
+                for field, i in ret.structure.fields {
+                    if i > 0 do strings.write_string(&sb, ", ")
+                    strings.write_string(&sb, tts(field.type))
+                }
+            } else {
+                strings.write_string(&sb, tts(fn.ret_ty))
+            }
+        }
 
         return strings.to_string(sb)
     }

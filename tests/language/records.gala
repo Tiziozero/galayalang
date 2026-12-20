@@ -39,7 +39,7 @@ fn main(): i32 {
     check_int(cast(i64)Mode.done, 5, "values continue after an explicit one")
     check_int(cast(i64)Colour.blue, 2, "values count from 0")
     check(mode_after(Mode.idle) == Mode.sampling, "enum parameter and result")
-    check_int(size_of(Mode), 1, "enum backing type")
+    check_int(@size_of(Mode), 1, "enum backing type") // OPUS-5.5: @size_of (plain form removed)
 
     // OPUS-5.5: `union Name tagged` remembers its variant. `value, ok := u.name`
     // gives the value and whether that variant is the live one.

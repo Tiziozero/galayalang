@@ -8,7 +8,7 @@ struct Pixel { r: u8, g: u8, b: u8, a: u8 }
 enum Level { low, high }
 
 fn describes_count(value: any): bool {
-    if value.id != type_id(Count) { return false }
+    if value.id != @type_id(Count) { return false } // OPUS-5.5: @type_id (plain form removed)
     typed := cast(^Count)value.data
     return typed^ == 42
 }
@@ -16,37 +16,39 @@ fn describes_count(value: any): bool {
 // ASTRA-6.2 Handle the u64 slice length at this API boundary.
 fn main(): i32 {
     n: Count = 42
-    check(type_id(Count) == type_id(i64), "an alias has its base type's ID")
-    check(type_id(n) == type_id(i64), "type_id of a value")
+    check(@type_id(Count) == @type_id(i64), "an alias has its base type's ID") // OPUS-5.5: @type_id (plain form removed)
+    check(@type_id(n) == @type_id(i64), "type_id of a value")
     check(describes_count(n), "any carries the type ID and a pointer")
     words := "42"
     check(!describes_count(words), "any with another type")
 
-    info := type_info(type_id(n))
+    info := type_info(@type_id(n)) // OPUS-5.5: @type_id (plain form removed)
     check_str(info^.name, "i64", "type name")
     check_int(info^.size, 8, "type size")
     check(info^.kind == .Int, "integer kind") // OPUS-5.5: TypeKind
-    check(type_info(type_id(string))^.kind == .String, "string kind") // OPUS-5.5: TypeKind
-    check(type_info(type_id(Pixel))^.kind == .Struct, "struct kind") // OPUS-5.5: TypeKind
-    check(type_info(type_id([4]i64))^.kind == .Array, "array kind") // OPUS-5.5: TypeKind
-    check(type_info(type_id([]i64))^.kind == .Slice, "slice kind") // OPUS-5.5: TypeKind
-    check(type_info(type_id(Level))^.kind == .Enum, "enum kind") // OPUS-5.5: TypeKind
-    check(type_info(type_id(^i64))^.kind == .Pointer, "pointer kind") // OPUS-5.5: TypeKind
+    check(type_info(@type_id(string))^.kind == .String, "string kind") // OPUS-5.5: TypeKind
+    check(type_info(@type_id(Pixel))^.kind == .Struct, "struct kind") // OPUS-5.5: TypeKind
+    check(type_info(@type_id([4]i64))^.kind == .Array, "array kind") // OPUS-5.5: TypeKind
+    check(type_info(@type_id([]i64))^.kind == .Slice, "slice kind") // OPUS-5.5: TypeKind
+    check(type_info(@type_id(Level))^.kind == .Enum, "enum kind") // OPUS-5.5: TypeKind
+    check(type_info(@type_id(^i64))^.kind == .Pointer, "pointer kind") // OPUS-5.5: TypeKind
 
-    pixel_info := type_info(type_id(Pixel))
+    pixel_info := type_info(@type_id(Pixel)) // OPUS-5.5: @type_id (plain form removed)
     check_int(cast(i64)len(pixel_info^.fields), 4, "struct field count")
     check_str(pixel_info^.fields[2].name, "b", "struct field name")
     check_int(pixel_info^.fields[3].offset, 3, "struct field offset")
 
-    check_int(size_of(Pixel), 4, "size_of a type")
-    check_int(size_of(n), 8, "size_of a value")
-    check_int(size_of(string), 16, "string is pointer + length")
-    check_int(size_of([3]i32), 12, "array size")
+    check_int(@size_of(Pixel), 4, "size_of a type") // OPUS-5.5: @size_of (plain form removed)
+    check_int(@size_of(n), 8, "size_of a value")
+    check_int(@size_of(string), 16, "string is pointer + length")
+    check_int(@size_of([3]i32), 12, "array size")
 
     bits := transmute(u32)(cast(f32)1)
     check_int(cast(i64)bits, 1065353216, "transmute reinterprets")
     back := transmute(f32)bits
     check_float(cast(f64)back, 1.0, "transmute back")
-    check_int(cast(i64)cast(u8)300, 44, "cast to a narrower integer")
+    // OPUS-5.5: narrows a variable; `cast(u8)300` is now a compile error (300 doesn't fit u8)
+    wide := 300
+    check_int(cast(i64)cast(u8)wide, 44, "cast to a narrower integer")
     return finish()
 }

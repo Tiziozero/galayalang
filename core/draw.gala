@@ -1,5 +1,6 @@
 // CLAUDE OPUS 5.5: restored from core_old/draw.gala (unchanged apart from removing
 // the semicolons that end statements, to match tour.gala).
+// OPUS-5.5: `flt` (removed from core.gala) replaced with f32 throughout.
 import "core/core.gala"
 import "core/mem.gala"
 import "core/rl_posix.gala"
@@ -9,8 +10,8 @@ import "core/strings.gala"
 // Whatever clone_cstring returns / DrawText takes. Adjust if your binding differs.
 alias CStr = ^byte
 alias v2 = Vector2
-alias mat2 = [4]flt
-alias mat3 = [9]flt
+alias mat2 = [4]f32 // OPUS-5.5: f32 (was flt)
+alias mat3 = [9]f32
 
 POLY_CAP    :: 4096
 CIRCLE_SEGS :: 64
@@ -36,20 +37,20 @@ alias PointMap = fn(p: v2, data: []any): v2
 struct Action {
     kind: ActionKind,
     data: union {
-        point: struct { x, y: flt },
-        line: struct { x1, y1, x2, y2: flt },
-        circle: struct { x, y, r: flt },
+        point: struct { x, y: f32 }, // OPUS-5.5: f32 (was flt)
+        line: struct { x1, y1, x2, y2: f32 },
+        circle: struct { x, y, r: f32 },
         function: struct {
-            f: fn(i: flt): flt,
-            x1, x2: flt,
+            f: fn(i: f32): f32, // OPUS-5.5: f32 (was flt)
+            x1, x2: f32,
         },
         function_t: struct {
-            f: fn(i, t: flt): flt,
-            x1, x2, t: flt,
+            f: fn(i, t: f32): f32, // OPUS-5.5: f32 (was flt)
+            x1, x2, t: f32,
         },
         function_any: struct {
-            f: fn(i: flt, data: []any): flt,
-            x1, x2: flt,
+            f: fn(i: f32, data: []any): f32, // OPUS-5.5: f32 (was flt)
+            x1, x2: f32,
             data: []any,   // slice AND pointed-to values live in the allocator given to function_any
         },
         transformed: struct {
@@ -58,7 +59,7 @@ struct Action {
             data: []any,         // extra args for t, deep-copied
         },
         text: struct {
-            x, y: flt,           // anchor (top-left of the text), world coords
+            x, y: f32,           // anchor (top-left of the text), world coords // OPUS-5.5: f32 (was flt)
             size: i32,           // font size in pixels
             s: CStr,             // NUL-terminated copy, lives in the allocator given to text()
         },
@@ -77,7 +78,7 @@ struct State {
     count: int,
     frame: Allocator,      // per-frame allocator; the engine resets it each frame
     poly: Poly,            // scratch for tessellation at flush time
-    width, height: flt,    // window size, used to project world coords -> screen
+    width, height: f32,    // window size, used to project world coords -> screen // OPUS-5.5: f32 (was flt)
 }
 
 // ============================================================
@@ -96,8 +97,8 @@ struct Engine {
 
     state: ^State,
 
-    t: flt,                // seconds since init
-    dt: flt,               // last frame time
+    t: f32,                // seconds since init // OPUS-5.5: f32 (was flt)
+    dt: f32,               // last frame time
 }
 
 // `al` backs both arenas and the Engine itself.
@@ -122,8 +123,8 @@ fn engine_init(al: Allocator, name: string, width: i32 = 800, height: i32 = 800,
         return 0
     }
     s^.frame = e^.frame_al
-    s^.width = cast(flt)width
-    s^.height = cast(flt)height
+    s^.width = cast(f32)width // OPUS-5.5: f32 (was flt)
+    s^.height = cast(f32)height
     e^.state = s
 
     e^.name = name
@@ -167,7 +168,7 @@ fn engine_end_frame(e: ^Engine) {
     EndDrawing()
 }
 
-fn sin_tao(i: flt): flt {
+fn sin_tao(i: f32): f32 { // OPUS-5.5: f32 (was flt)
     v : f32 = 2.0*PI
     return sinf(v*i)
 }
@@ -188,25 +189,25 @@ fn map(data: []$T, f: fn(i: T): T) {
 // ============================================================
 // Raw drawing (executed at flush time)
 // ============================================================
-fn project(s: ^State, x, y: flt): v2 {
+fn project(s: ^State, x, y: f32): v2 { // OPUS-5.5: f32 (was flt)
     return { x + s^.width/2, -y + s^.height/2 }
 }
-fn draw_point(s: ^State, x, y: flt) {
+fn draw_point(s: ^State, x, y: f32) { // OPUS-5.5: f32 (was flt)
     DrawCircleV(project(s, x, y), 2, {255,255,255,255})
 }
-fn draw_line(s: ^State, x1, y1, x2, y2: flt) {
+fn draw_line(s: ^State, x1, y1, x2, y2: f32) { // OPUS-5.5: f32 (was flt)
     DrawLineV(project(s, x1, y1), project(s, x2, y2), {255,255,255,255})
 }
-fn draw_circle(s: ^State, x, y, r: flt) {
+fn draw_circle(s: ^State, x, y, r: f32) { // OPUS-5.5: f32 (was flt)
     DrawCircleLinesV(project(s, x, y), r, {255, 255, 255, 255})
 }
 // (x, y) is the top-left of the text in world coords.
-fn draw_text(s: ^State, str: CStr, x, y: flt, size: i32) {
+fn draw_text(s: ^State, str: CStr, x, y: f32, size: i32) { // OPUS-5.5: f32 (was flt)
     p := project(s, x, y)
     DrawText(cast(^byte)str, cast(i32)p.x, cast(i32)p.y, size, {255, 255, 255, 255})
 }
 
-fn draw_function(s: ^State, f: fn(i: flt): flt, x1, x2: flt) {
+fn draw_function(s: ^State, f: fn(i: f32): f32, x1, x2: f32) { // OPUS-5.5: f32 (was flt)
     if x1 > x2 { return }
     x := x1
     px := x
@@ -220,7 +221,7 @@ fn draw_function(s: ^State, f: fn(i: flt): flt, x1, x2: flt) {
         x += 1
     }
 }
-fn draw_function_t(s: ^State, f: fn(i, t: flt): flt, x1, x2, t: flt) {
+fn draw_function_t(s: ^State, f: fn(i, t: f32): f32, x1, x2, t: f32) { // OPUS-5.5: f32 (was flt)
     if x1 > x2 { return }
     x := x1
     px := x
@@ -235,7 +236,7 @@ fn draw_function_t(s: ^State, f: fn(i, t: flt): flt, x1, x2, t: flt) {
     }
 }
 // x1, x2: limits
-fn draw_function_any(s: ^State, f: fn(i: flt, data: []any): flt, x1, x2: flt, data: []any) {
+fn draw_function_any(s: ^State, f: fn(i: f32, data: []any): f32, x1, x2: f32, data: []any) { // OPUS-5.5: f32 (was flt)
     if x1 > x2 { return }
     x := x1
     px := x
@@ -268,7 +269,7 @@ fn draw_polyline(s: ^State, p: ^Poly) {
 // Tessellation: any action -> vertices (this is what makes
 // `transformed` work on everything)
 // ============================================================
-fn poly_push(p: ^Poly, x, y: flt) {
+fn poly_push(p: ^Poly, x, y: f32) { // OPUS-5.5: f32 (was flt)
     if p^.n >= 4096 { return }   // buffer full: drop
     p^.pts[p^.n] = { x, y }
     p^.n += 1
@@ -300,7 +301,7 @@ fn tessellate(a: ^Action, out: ^Poly) {
         n := cast(int)(d / 4) + 1
         i := 0
         while i <= n {
-            u := cast(flt)i / cast(flt)n
+            u := cast(f32)i / cast(f32)n // OPUS-5.5: f32 (was flt)
             poly_push(out, x1 + dx*u, y1 + dy*u)
             i += 1
         }
@@ -309,10 +310,10 @@ fn tessellate(a: ^Action, out: ^Poly) {
         cx := a^.data.circle.x
         cy := a^.data.circle.y
         r := a^.data.circle.r
-        tau := cast(flt)(2.0*PI)
+        tau := cast(f32)(2.0*PI) // OPUS-5.5: f32 (was flt)
         i := 0
         while i <= CIRCLE_SEGS {   // <= so the polygon closes
-            ang := tau * cast(flt)i / cast(flt)CIRCLE_SEGS
+            ang := tau * cast(f32)i / cast(f32)CIRCLE_SEGS // OPUS-5.5: f32 (was flt)
             poly_push(out, cx + r*cosf(ang), cy + r*sinf(ang))
             i += 1
         }
@@ -367,7 +368,7 @@ fn action_empty(): Action {
     return a
 }
 
-fn point(x, y: flt): Action {
+fn point(x, y: f32): Action { // OPUS-5.5: f32 (was flt)
     a: Action = { .FuckassNothing, { point = { 0, 0 } } }
     a.kind = ActionKind.Point
     a.data.point.x = x
@@ -375,7 +376,7 @@ fn point(x, y: flt): Action {
     return a
 }
 
-fn line(x1, y1, x2, y2: flt): Action {
+fn line(x1, y1, x2, y2: f32): Action { // OPUS-5.5: f32 (was flt)
     a: Action = { .FuckassNothing, { point = { 0, 0 } } }
     a.kind = ActionKind.Line
     a.data.line.x1 = x1
@@ -385,7 +386,7 @@ fn line(x1, y1, x2, y2: flt): Action {
     return a
 }
 
-fn circle(x, y, r: flt): Action {
+fn circle(x, y, r: f32): Action { // OPUS-5.5: f32 (was flt)
     a: Action = { .FuckassNothing, { point = { 0, 0 } } }
     a.kind = ActionKind.Circle
     a.data.circle.x = x
@@ -398,7 +399,7 @@ fn circle(x, y, r: flt): Action {
 // into `al`, so it doesn't need to outlive this call. `al` must live at least
 // until the action is flushed (e.g. e^.frame_al). Allocation failure gives
 // FuckassNothing.
-fn text(al: Allocator, x, y: flt, size: i32, str: string): Action {
+fn text(al: Allocator, x, y: f32, size: i32, str: string): Action { // OPUS-5.5: f32 (was flt)
     a: Action = { .FuckassNothing, { point = { 0, 0 } } }
     cs := clone_cstring(str, al)
     if cs == 0 {
@@ -413,7 +414,7 @@ fn text(al: Allocator, x, y: flt, size: i32, str: string): Action {
     return a
 }
 
-fn function(f: fn(i: flt): flt, x1, x2: flt): Action {
+fn function(f: fn(i: f32): f32, x1, x2: f32): Action { // OPUS-5.5: f32 (was flt)
     a: Action = { .FuckassNothing, { point = { 0, 0 } } }
     a.kind = ActionKind.Function
     a.data.function.f = f
@@ -422,7 +423,7 @@ fn function(f: fn(i: flt): flt, x1, x2: flt): Action {
     return a
 }
 
-fn function_t(f: fn(i, t: flt): flt, x1, x2, t: flt): Action {
+fn function_t(f: fn(i, t: f32): f32, x1, x2, t: f32): Action { // OPUS-5.5: f32 (was flt)
     a: Action = { .FuckassNothing, { point = { 0, 0 } } }
     a.kind = ActionKind.FunctionT
     a.data.function_t.f = f
@@ -436,7 +437,7 @@ fn function_t(f: fn(i, t: flt): flt, x1, x2, t: flt): Action {
 // `al`, so the args don't need to outlive this call. `al` must live at least
 // until the action is flushed (e.g. e^.frame_al).
 // ASTRA-6.2 Handle the u64 slice length at this API boundary.
-fn function_any(al: Allocator, f: fn(i: flt, data: []any): flt, x1, x2: flt, _data: ..any): Action {
+fn function_any(al: Allocator, f: fn(i: f32, data: []any): f32, x1, x2: f32, _data: ..any): Action { // OPUS-5.5: f32 (was flt)
     a: Action = { .FuckassNothing, { point = { 0, 0 } } }
     n := cast(i64)len(_data)
     copy := make_slice::<any>(n, al)
@@ -563,7 +564,7 @@ fn state_flush(s: ^State) {
 // These only touch the simple kinds; for anything that should also work on
 // functions, use `transformed` with a point map below.
 // ============================================================
-fn translate(a: Action, dx, dy: flt): Action {
+fn translate(a: Action, dx, dy: f32): Action { // OPUS-5.5: f32 (was flt)
     r := a
     if r.kind == ActionKind.Point {
         r.data.point.x += dx
@@ -592,14 +593,14 @@ fn nudge_right(a: Action): Action {
 // ============================================================
 // data[0] = dx, data[1] = dy
 fn tf_shift(p: v2, data: []any): v2 {
-    dx := any_as::<flt>(data[0])^
-    dy := any_as::<flt>(data[1])^
+    dx := any_as::<f32>(data[0])^ // OPUS-5.5: f32 (was flt)
+    dy := any_as::<f32>(data[1])^
     return { p.x + dx, p.y + dy }
 }
 
 // data[0] = angle in radians, around the origin
 fn tf_rotate(p: v2, data: []any): v2 {
-    ang := any_as::<flt>(data[0])^
+    ang := any_as::<f32>(data[0])^ // OPUS-5.5: f32 (was flt)
     c := cosf(ang)
     s := sinf(ang)
     return { p.x*c - p.y*s, p.x*s + p.y*c }
@@ -607,60 +608,60 @@ fn tf_rotate(p: v2, data: []any): v2 {
 
 // data[0] = uniform scale factor, around the origin
 fn tf_scale(p: v2, data: []any): v2 {
-    k := any_as::<flt>(data[0])^
+    k := any_as::<f32>(data[0])^ // OPUS-5.5: f32 (was flt)
     return { p.x * k, p.y * k }
 }
 
 // data[0] = y scale factor (the old scale_y)
 fn tf_squash_y(p: v2, data: []any): v2 {
-    k := any_as::<flt>(data[0])^
+    k := any_as::<f32>(data[0])^ // OPUS-5.5: f32 (was flt)
     return { p.x, p.y * k }
 }
 
 // data[0] = amplitude, data[1] = time
 fn tf_ripple(p: v2, data: []any): v2 {
-    amp := any_as::<flt>(data[0])^
-    tm := any_as::<flt>(data[1])^
+    amp := any_as::<f32>(data[0])^ // OPUS-5.5: f32 (was flt)
+    tm := any_as::<f32>(data[1])^
     return { p.x, p.y + amp * sinf(p.x/10 + tm * 4) }
 }
 
 // Convenience wrappers so call sites read nicely.
-fn shifted(al: Allocator, a: Action, dx, dy: flt): Action {
+fn shifted(al: Allocator, a: Action, dx, dy: f32): Action { // OPUS-5.5: f32 (was flt)
     return transformed(al, a, tf_shift, dx, dy)
 }
-fn rotated(al: Allocator, a: Action, ang: flt): Action {
+fn rotated(al: Allocator, a: Action, ang: f32): Action { // OPUS-5.5: f32 (was flt)
     return transformed(al, a, tf_rotate, ang)
 }
-fn scaled(al: Allocator, a: Action, k: flt): Action {
+fn scaled(al: Allocator, a: Action, k: f32): Action { // OPUS-5.5: f32 (was flt)
     return transformed(al, a, tf_scale, k)
 }
 
 // ============================================================
 // Ellipse (two function_any actions: upper and lower half)
 // ============================================================
-fn ellipse_upper_fn(i: flt, data: []any): flt {
-    _x := any_as::<flt>(data[0])^
-    _y := any_as::<flt>(data[1])^
-    _a := any_as::<flt>(data[2])^
-    _b := any_as::<flt>(data[3])^
+fn ellipse_upper_fn(i: f32, data: []any): f32 { // OPUS-5.5: f32 (was flt)
+    _x := any_as::<f32>(data[0])^
+    _y := any_as::<f32>(data[1])^
+    _a := any_as::<f32>(data[2])^
+    _b := any_as::<f32>(data[3])^
     ny := _b/_a*sqrtf(-powf(i-_x, 2) + powf(_a, 2))
     return _y+ny
 }
 
-fn ellipse_lower_fn(i: flt, data: []any): flt {
-    _x := any_as::<flt>(data[0])^
-    _y := any_as::<flt>(data[1])^
-    _a := any_as::<flt>(data[2])^
-    _b := any_as::<flt>(data[3])^
+fn ellipse_lower_fn(i: f32, data: []any): f32 { // OPUS-5.5: f32 (was flt)
+    _x := any_as::<f32>(data[0])^
+    _y := any_as::<f32>(data[1])^
+    _a := any_as::<f32>(data[2])^
+    _b := any_as::<f32>(data[3])^
     ny := -_b/_a*sqrtf(-powf(i-_x, 2) + powf(_a, 2))
     return _y+ny
 }
 
-fn eclipse_upper(al: Allocator, x, y, a, b: flt): Action {
+fn eclipse_upper(al: Allocator, x, y, a, b: f32): Action { // OPUS-5.5: f32 (was flt)
     return function_any(al, ellipse_upper_fn, x-a, x+a, x, y, a, b)
 }
 
-fn eclipse_lower(al: Allocator, x, y, a, b: flt): Action {
+fn eclipse_lower(al: Allocator, x, y, a, b: f32): Action { // OPUS-5.5: f32 (was flt)
     return function_any(al, ellipse_lower_fn, x-a, x+a, x, y, a, b)
 }
 
@@ -672,36 +673,36 @@ fn eclipse_lower(al: Allocator, x, y, a, b: flt): Action {
 // ============================================================
 
 // ---------- mat2 ----------
-fn mat2_make(m11, m12, m21, m22: flt): mat2 {
-    m: mat2 = [4]flt{ m11, m12, m21, m22 }
+fn mat2_make(m11, m12, m21, m22: f32): mat2 { // OPUS-5.5: f32 (was flt)
+    m: mat2 = [4]f32{ m11, m12, m21, m22 }
     return m
 }
 
 fn mat2_identity(): mat2 {
-    m: mat2 = [4]flt{ 1, 0, 0, 1 }
+    m: mat2 = [4]f32{ 1, 0, 0, 1 } // OPUS-5.5: f32 (was flt)
     return m
 }
 
-fn mat2_rotation(ang: flt): mat2 {
+fn mat2_rotation(ang: f32): mat2 { // OPUS-5.5: f32 (was flt)
     c := cosf(ang)
     s := sinf(ang)
-    m: mat2 = [4]flt{ c, -s, s, c }
+    m: mat2 = [4]f32{ c, -s, s, c } // OPUS-5.5: f32 (was flt)
     return m
 }
 
-fn mat2_scaling(sx, sy: flt): mat2 {
-    m: mat2 = [4]flt{ sx, 0, 0, sy }
+fn mat2_scaling(sx, sy: f32): mat2 { // OPUS-5.5: f32 (was flt)
+    m: mat2 = [4]f32{ sx, 0, 0, sy }
     return m
 }
 
 // x += kx*y, y += ky*x
-fn mat2_shear(kx, ky: flt): mat2 {
-    m: mat2 = [4]flt{ 1, kx, ky, 1 }
+fn mat2_shear(kx, ky: f32): mat2 { // OPUS-5.5: f32 (was flt)
+    m: mat2 = [4]f32{ 1, kx, ky, 1 }
     return m
 }
 
 fn mat2_mul(a, b: mat2): mat2 {
-    m: mat2 = [4]flt{
+    m: mat2 = [4]f32{ // OPUS-5.5: f32 (was flt)
         a[0]*b[0] + a[1]*b[2],  a[0]*b[1] + a[1]*b[3],
         a[2]*b[0] + a[3]*b[2],  a[2]*b[1] + a[3]*b[3],
     }
@@ -713,26 +714,26 @@ fn mat2_mul_v2(m: mat2, p: v2): v2 {
 }
 
 fn mat2_add(a, b: mat2): mat2 {
-    m: mat2 = [4]flt{ a[0]+b[0], a[1]+b[1], a[2]+b[2], a[3]+b[3] }
+    m: mat2 = [4]f32{ a[0]+b[0], a[1]+b[1], a[2]+b[2], a[3]+b[3] } // OPUS-5.5: f32 (was flt)
     return m
 }
 
 fn mat2_sub(a, b: mat2): mat2 {
-    m: mat2 = [4]flt{ a[0]-b[0], a[1]-b[1], a[2]-b[2], a[3]-b[3] }
+    m: mat2 = [4]f32{ a[0]-b[0], a[1]-b[1], a[2]-b[2], a[3]-b[3] } // OPUS-5.5: f32 (was flt)
     return m
 }
 
-fn mat2_scale_by(a: mat2, k: flt): mat2 {
-    m: mat2 = [4]flt{ a[0]*k, a[1]*k, a[2]*k, a[3]*k }
+fn mat2_scale_by(a: mat2, k: f32): mat2 { // OPUS-5.5: f32 (was flt)
+    m: mat2 = [4]f32{ a[0]*k, a[1]*k, a[2]*k, a[3]*k }
     return m
 }
 
 fn mat2_transpose(a: mat2): mat2 {
-    m: mat2 = [4]flt{ a[0], a[2], a[1], a[3] }
+    m: mat2 = [4]f32{ a[0], a[2], a[1], a[3] } // OPUS-5.5: f32 (was flt)
     return m
 }
 
-fn mat2_det(a: mat2): flt {
+fn mat2_det(a: mat2): f32 { // OPUS-5.5: f32 (was flt)
     return a[0]*a[3] - a[1]*a[2]
 }
 
@@ -744,40 +745,40 @@ fn mat2_inverse(a: mat2): mat2 {
         return mat2_identity()
     }
     inv := 1.0 / det
-    m: mat2 = [4]flt{ a[3]*inv, -a[1]*inv, -a[2]*inv, a[0]*inv }
+    m: mat2 = [4]f32{ a[3]*inv, -a[1]*inv, -a[2]*inv, a[0]*inv } // OPUS-5.5: f32 (was flt)
     return m
 }
 
 // ---------- mat3 (2D affine / projective) ----------
 fn mat3_identity(): mat3 {
-    m: mat3 = [9]flt{ 1, 0, 0,  0, 1, 0,  0, 0, 1 }
+    m: mat3 = [9]f32{ 1, 0, 0,  0, 1, 0,  0, 0, 1 } // OPUS-5.5: f32 (was flt)
     return m
 }
 
-fn mat3_translation(dx, dy: flt): mat3 {
-    m: mat3 = [9]flt{ 1, 0, dx,  0, 1, dy,  0, 0, 1 }
+fn mat3_translation(dx, dy: f32): mat3 { // OPUS-5.5: f32 (was flt)
+    m: mat3 = [9]f32{ 1, 0, dx,  0, 1, dy,  0, 0, 1 }
     return m
 }
 
-fn mat3_rotation(ang: flt): mat3 {
+fn mat3_rotation(ang: f32): mat3 { // OPUS-5.5: f32 (was flt)
     c := cosf(ang)
     s := sinf(ang)
-    m: mat3 = [9]flt{ c, -s, 0,  s, c, 0,  0, 0, 1 }
+    m: mat3 = [9]f32{ c, -s, 0,  s, c, 0,  0, 0, 1 } // OPUS-5.5: f32 (was flt)
     return m
 }
 
-fn mat3_scaling(sx, sy: flt): mat3 {
-    m: mat3 = [9]flt{ sx, 0, 0,  0, sy, 0,  0, 0, 1 }
+fn mat3_scaling(sx, sy: f32): mat3 { // OPUS-5.5: f32 (was flt)
+    m: mat3 = [9]f32{ sx, 0, 0,  0, sy, 0,  0, 0, 1 }
     return m
 }
 
 fn mat3_from_mat2(a: mat2): mat3 {
-    m: mat3 = [9]flt{ a[0], a[1], 0,  a[2], a[3], 0,  0, 0, 1 }
+    m: mat3 = [9]f32{ a[0], a[1], 0,  a[2], a[3], 0,  0, 0, 1 } // OPUS-5.5: f32 (was flt)
     return m
 }
 
 fn mat3_mul(a, b: mat3): mat3 {
-    r: mat3 = [9]flt{ 0, 0, 0,  0, 0, 0,  0, 0, 0 }
+    r: mat3 = [9]f32{ 0, 0, 0,  0, 0, 0,  0, 0, 0 } // OPUS-5.5: f32 (was flt)
     i := 0
     while i < 3 {
         j := 0
@@ -803,7 +804,7 @@ fn mat3_mul_v2(m: mat3, p: v2): v2 {
 }
 
 fn mat3_add(a, b: mat3): mat3 {
-    r: mat3 = [9]flt{ 0, 0, 0,  0, 0, 0,  0, 0, 0 }
+    r: mat3 = [9]f32{ 0, 0, 0,  0, 0, 0,  0, 0, 0 } // OPUS-5.5: f32 (was flt)
     i := 0
     while i < 9 {
         r[i] = a[i] + b[i]
@@ -813,7 +814,7 @@ fn mat3_add(a, b: mat3): mat3 {
 }
 
 fn mat3_sub(a, b: mat3): mat3 {
-    r: mat3 = [9]flt{ 0, 0, 0,  0, 0, 0,  0, 0, 0 }
+    r: mat3 = [9]f32{ 0, 0, 0,  0, 0, 0,  0, 0, 0 } // OPUS-5.5: f32 (was flt)
     i := 0
     while i < 9 {
         r[i] = a[i] - b[i]
@@ -822,8 +823,8 @@ fn mat3_sub(a, b: mat3): mat3 {
     return r
 }
 
-fn mat3_scale_by(a: mat3, k: flt): mat3 {
-    r: mat3 = [9]flt{ 0, 0, 0,  0, 0, 0,  0, 0, 0 }
+fn mat3_scale_by(a: mat3, k: f32): mat3 { // OPUS-5.5: f32 (was flt)
+    r: mat3 = [9]f32{ 0, 0, 0,  0, 0, 0,  0, 0, 0 }
     i := 0
     while i < 9 {
         r[i] = a[i] * k
@@ -833,11 +834,11 @@ fn mat3_scale_by(a: mat3, k: flt): mat3 {
 }
 
 fn mat3_transpose(a: mat3): mat3 {
-    m: mat3 = [9]flt{ a[0], a[3], a[6],  a[1], a[4], a[7],  a[2], a[5], a[8] }
+    m: mat3 = [9]f32{ a[0], a[3], a[6],  a[1], a[4], a[7],  a[2], a[5], a[8] } // OPUS-5.5: f32 (was flt)
     return m
 }
 
-fn mat3_det(a: mat3): flt {
+fn mat3_det(a: mat3): f32 { // OPUS-5.5: f32 (was flt)
     return a[0]*(a[4]*a[8] - a[5]*a[7])
          - a[1]*(a[3]*a[8] - a[5]*a[6])
          + a[2]*(a[3]*a[7] - a[4]*a[6])
@@ -851,7 +852,7 @@ fn mat3_inverse(a: mat3): mat3 {
         return mat3_identity()
     }
     k := 1.0 / det
-    m: mat3 = [9]flt{
+    m: mat3 = [9]f32{ // OPUS-5.5: f32 (was flt)
         (a[4]*a[8] - a[5]*a[7]) * k,  (a[2]*a[7] - a[1]*a[8]) * k,  (a[1]*a[5] - a[2]*a[4]) * k,
         (a[5]*a[6] - a[3]*a[8]) * k,  (a[0]*a[8] - a[2]*a[6]) * k,  (a[2]*a[3] - a[0]*a[5]) * k,
         (a[3]*a[7] - a[4]*a[6]) * k,  (a[1]*a[6] - a[0]*a[7]) * k,  (a[0]*a[4] - a[1]*a[3]) * k,
@@ -892,18 +893,18 @@ fn transformed_m3(al: Allocator, a: Action, m: mat3): Action {
 
 fn v2_add(a, b: v2): v2 { return { a.x + b.x, a.y + b.y } }
 fn v2_sub(a, b: v2): v2 { return { a.x - b.x, a.y - b.y } }
-fn v2_scale(a: v2, k: flt): v2 { return { a.x * k, a.y * k } }
+fn v2_scale(a: v2, k: f32): v2 { return { a.x * k, a.y * k } } // OPUS-5.5: f32 (was flt)
 fn v2_mul(a, b: v2): v2 { return { a.x * b.x, a.y * b.y } }   // component-wise
-fn v2_dot(a, b: v2): flt { return a.x*b.x + a.y*b.y }
-fn v2_len(a: v2): flt { return sqrtf(a.x*a.x + a.y*a.y) }
-fn v2_lerp(a, b: v2, u: flt): v2 { return { a.x + (b.x - a.x)*u, a.y + (b.y - a.y)*u } }
+fn v2_dot(a, b: v2): f32 { return a.x*b.x + a.y*b.y } // OPUS-5.5: f32 (was flt)
+fn v2_len(a: v2): f32 { return sqrtf(a.x*a.x + a.y*a.y) }
+fn v2_lerp(a, b: v2, u: f32): v2 { return { a.x + (b.x - a.x)*u, a.y + (b.y - a.y)*u } }
 
 // Position at parameter u in [0, 1] along the tessellation of `a`
 // (0 = first vertex, 1 = last). Works on every kind, including Transformed,
 // so it sees the action AFTER its transforms. Uses s^.poly as scratch, which
 // is safe because flush only runs after recording is done.
 // Empty action gives (0, 0); single-vertex actions (point, text) give that vertex.
-fn sample(s: ^State, a: ^Action, _u: flt): v2 {
+fn sample(s: ^State, a: ^Action, _u: f32): v2 { // OPUS-5.5: f32 (was flt)
     u := _u
     s^.poly.n = 0
     tessellate(a, &s^.poly)
@@ -913,17 +914,17 @@ fn sample(s: ^State, a: ^Action, _u: flt): v2 {
 
     if u < 0 { u = 0 }
     if u > 1 { u = 1 }
-    f := u * cast(flt)(n - 1)
+    f := u * cast(f32)(n - 1) // OPUS-5.5: f32 (was flt)
     i := cast(int)f
     if i >= n - 1 { return s^.poly.pts[n - 1] }
-    return v2_lerp(s^.poly.pts[i], s^.poly.pts[i + 1], f - cast(flt)i)
+    return v2_lerp(s^.poly.pts[i], s^.poly.pts[i + 1], f - cast(f32)i) // OPUS-5.5: f32 (was flt)
 }
 
 fn action_start(s: ^State, a: ^Action): v2 { return sample(s, a, 0) }
 fn action_end(s: ^State, a: ^Action): v2 { return sample(s, a, 1) }
 
 // A point action sitting on another action.
-fn point_on(s: ^State, a: ^Action, u: flt): Action {
+fn point_on(s: ^State, a: ^Action, u: f32): Action { // OPUS-5.5: f32 (was flt)
     p := sample(s, a, u)
     return point(p.x, p.y)
 }

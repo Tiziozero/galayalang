@@ -279,7 +279,7 @@ fn buffer_write_raw(b: ^Buffer, p: rawptr, n: i64): bool {
 // Raw bytes of any value.
 fn buffer_write(b: ^Buffer, v: $T): bool {
     copy := v
-    return buffer_write_raw(b, cast(rawptr)&copy, size_of(T))
+    return buffer_write_raw(b, cast(rawptr)&copy, @size_of(T)) // OPUS-5.5: @size_of (plain form removed)
 }
 
 fn buffer_write_byte(b: ^Buffer, c: byte): bool {
@@ -465,9 +465,9 @@ fn buffer_skip(b: ^Buffer, n: i64) {
 }
 
 // Raw bytes of a value (the counterpart of buffer_write). false, and the
-// cursor stays, if fewer than size_of(T) bytes are left.
+// cursor stays, if fewer than @size_of(T) bytes are left. // OPUS-5.5: @size_of (plain form removed)
 fn buffer_read(b: ^Buffer, dst: ^$T): bool {
-    n := size_of(T)
+    n := @size_of(T) // OPUS-5.5: @size_of (plain form removed)
     count := clamp_index(n, 0, buffer_remaining(b))
     if count != n {
         return false

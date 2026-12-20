@@ -4,7 +4,8 @@
 //--- bool_into_integer
 // ASTRSA<GPT-6>: Reject a boolean assigned to a declared integer.
 // CLAUDE OPUS 5.5: moved from dev_tests/regressions/reject/wrong_type.gala.
-// error: Failed vardec
+// OPUS-5.5: was "Failed vardec"
+// error: Types bool and i64 don't match
 fn main(): i32 {
     amount: i64 = true
     return 0
@@ -70,4 +71,100 @@ fn main(): i32 {
 // error: Symbol "missing_name" doesn't exist
 fn main(): i32 {
     return cast(i32)missing_name
+}
+
+// OPUS-5.5: integer literals are range checked against their final type.
+//--- literal_too_big_for_i8
+// error: 300 doesn't fit in i8
+fn main(): i32 {
+    small: i8 = 300
+    return 0
+}
+
+//--- constant_sum_too_big_for_u8
+// error: 300 doesn't fit in u8
+fn main(): i32 {
+    total: u8 = 200 + 100
+    return 0
+}
+
+//--- negative_into_unsigned
+// error: -1 doesn't fit in u32
+fn main(): i32 {
+    count: u32 = -1
+    return 0
+}
+
+//--- default_i64_overflow
+// error: 9223372036854775808 doesn't fit in i64
+fn main(): i32 {
+    big := 9223372036854775808
+    return 0
+}
+
+//--- literal_too_big_for_any_type
+// error: too large for any integer type
+fn main(): i32 {
+    huge := 18446744073709551616
+    return 0
+}
+
+//--- literal_argument_too_big
+// error: 70000 doesn't fit in i16
+fn take(value: i16) {}
+fn main(): i32 {
+    take(70000)
+    return 0
+}
+
+//--- cast_of_literal_too_big
+// error: 300 doesn't fit in u8
+fn main(): i32 {
+    narrow := cast(u8)300
+    return 0
+}
+
+//--- comparison_literal_too_big
+// error: 256 doesn't fit in u8
+fn main(): i32 {
+    level: u8 = 3
+    if level == 256 { return 1 }
+    return 0
+}
+
+//--- constant_division_by_zero
+// error: Division by zero
+fn main(): i32 {
+    bad := 10 / 0
+    return 0
+}
+
+//--- plain_size_of_removed
+// error: Symbol "size_of" doesn't exist
+fn main(): i32 {
+    n := size_of(i64)
+    return 0
+}
+
+//--- f16_removed
+// OPUS-5.5: f16 and f8 were removed; f32 is the smallest float type
+// error: Type "f16" doesn't exist
+fn main(): i32 {
+    half: f16 = 1.5
+    return 0
+}
+
+//--- f8_removed
+// error: Type "f8" doesn't exist
+fn main(): i32 {
+    tiny: f8 = 1.5
+    return 0
+}
+
+//--- error_layout
+// OPUS-5.5: every compile error starts `file:line:col: error:`
+// error: :5: error: Types bool and i32 don't match
+fn main(): i32 {
+    wrong: i32 = true
+    return 0
 }

@@ -88,7 +88,7 @@ fn main(): i32 {
     check_int(@size_of(Player), 16, "@size_of at run time")
     check_str(@type_info(Player).name, "Player", "@type_info name at run time")
     check_int(@type_info(Player).size, 16, "@type_info size at run time")
-    check(@type_id(i64) == type_id(i64), "@type_id matches type_id")
+    check(@type_id(i64) == @type_id(i64), "@type_id matches type_id") // OPUS-5.5: @type_id (plain form removed)
 
     buf := [@size_of(Player) * 2]u8{}
     check_int(len(buf), 32, "@size_of in an array size")

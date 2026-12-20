@@ -30,7 +30,7 @@ alias cfloat = f32
 alias usize = @target_unsigned_word
 
 alias cstring = ^byte      // NUL-terminated, for C
-alias flt = f32
+// OPUS-5.5: `alias flt = f32` removed; write f32
 
 NULL            ::          0
 MAX_I64         ::          9223372036854775807
@@ -138,7 +138,7 @@ fn write_stdout(data: []byte): i64 {
 // `any` is { data: ptr, id: i64 }; `data` points at the spilled value.
 // Returns 0 if the value isn't a T.
 fn any_as::<$T>(v: any): ^T {
-    if v.id == type_id(T) {
+    if v.id == @type_id(T) { // OPUS-5.5: @type_id (plain form removed)
         return cast(^T)v.data
     }
     return cast(^T)0

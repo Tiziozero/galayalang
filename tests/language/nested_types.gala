@@ -120,7 +120,7 @@ fn main(): i32 {
     check_int(again.nested.c.e[0].a[1], 200, "union member holding a slice of structs")
     as_value := generic_fn_2_T::<int>
     check_int(as_value(7), 7, "specialised generic as a value")
-    check_str(type_info(type_id(a3))^.name, type_info(type_id(struct_3::<int>))^.name, "alias of an instance")
-    check(type_id(a5) != type_id(a6), "different instances are different types")
+    check_str(type_info(@type_id(a3))^.name, type_info(@type_id(struct_3::<int>))^.name, "alias of an instance") // OPUS-5.5: @type_id (plain form removed)
+    check(@type_id(a5) != @type_id(a6), "different instances are different types")
     return finish()
 }

@@ -19,8 +19,7 @@ TypeKind :: enum {
     // floating point
     Flt64,
     Flt32,
-    Flt16,
-    Flt_8,
+    // OPUS-5.5: Flt16 and Flt_8 removed (f16 / f8); f32 is the smallest float for now
     // rune (just a byte/i8)
     Rune,
     // byte (i8)
@@ -147,7 +146,7 @@ is_byte_like :: proc(id: TypeId) -> bool {
 is_float :: proc(id: TypeId) -> bool {
     k := get_type(id).kind
     #partial switch k {
-    case .Flt64, .Flt32, .Flt16, .Flt_8: return true
+    case .Flt64, .Flt32: return true // OPUS-5.5: f16 / f8 removed
     }
     return false
 }
@@ -222,8 +221,8 @@ type_kind_size :: proc(k: TypeKind) -> int {
     #partial switch k {
     case .UInt64, .Int64, .Flt64:      return 8
     case .UInt32, .Int32, .Flt32:      return 4
-    case .UInt16, .Int16, .Flt16:      return 2
-    case .UInt_8, .Int_8, .Flt_8:      return 1
+    case .UInt16, .Int16:              return 2 // OPUS-5.5: f16 / f8 removed
+    case .UInt_8, .Int_8:              return 1
     case .Rune, .Byte, .Bool:          return 1
     case .Pointer, .Function:          return compilation_word_bytes
     case .String, .Slice:              return slice_header_size()
@@ -262,9 +261,9 @@ type_align_impl :: proc(type_id: TypeId, loc: runtime.Source_Code_Location) -> i
         return 8
     case .UInt32, .Int32, .Flt32:
         return 4
-    case .UInt16, .Int16, .Flt16:
+    case .UInt16, .Int16: // OPUS-5.5: f16 / f8 removed
         return 2
-    case .UInt_8, .Int_8, .Flt_8, .Byte, .Rune, .Bool:
+    case .UInt_8, .Int_8, .Byte, .Rune, .Bool: // OPUS-5.5: f8 removed
         return 1
     case .Slice, .String, .Any:
         return 8
@@ -320,9 +319,9 @@ type_size_impl :: proc(type_id: TypeId, loc: runtime.Source_Code_Location) -> in
         return 8
     case .UInt32, .Int32, .Flt32:
         return 4
-    case .UInt16, .Int16, .Flt16:
+    case .UInt16, .Int16: // OPUS-5.5: f16 / f8 removed
         return 2
-    case .UInt_8, .Int_8, .Flt_8, .Byte, .Rune, .Bool:
+    case .UInt_8, .Int_8, .Byte, .Rune, .Bool: // OPUS-5.5: f8 removed
         return 1
     case .Slice, .String, .Any:
         return slice_header_size()
@@ -479,7 +478,7 @@ type_equal :: proc(l, r: Type) -> bool {
     case .String,
          .UInt64, .UInt32, .UInt16, .UInt_8,
          .Int64, .Int32, .Int16, .Int_8,
-         .Flt64, .Flt32, .Flt16, .Flt_8,
+         .Flt64, .Flt32, // OPUS-5.5: f16 / f8 removed
          .Rune, .Byte, .Bool, .Void, .Any,
          .UntypedInteger, .UntypedFloat:
         return true
@@ -681,8 +680,7 @@ check_aggregate_cycle :: proc(root: TypeId, span: Span) {
         return false
     }
     if visit(root, &seen, &active) {
-        highlight_lines(span)
-        gala_panic("Recursive by-value field. Use a pointer to break the cycle.")
+        compile_error(span, "Recursive by-value field. Use a pointer to break the cycle.") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
     }
 }
 
@@ -702,7 +700,7 @@ type_size_align :: proc(id: TypeId) -> (size, align: int, ok: bool) {
         return 2, 2, true
     case .UInt32, .Int32, .Rune, .Flt32:
         return 4, 4, true
-    case .UInt64, .Int64, .Flt64, .Flt16, .Flt_8:
+    case .UInt64, .Int64, .Flt64: // OPUS-5.5: f16 / f8 removed (they were sized 8 here)
         return 8, 8, true
     case .Pointer, .Function:
         return compilation_word_bytes, compilation_word_bytes, true
@@ -895,7 +893,7 @@ is_concrete_type :: proc(id: TypeId) -> bool {
 
     case .UInt64, .UInt32, .UInt16, .UInt_8,
          .Int64, .Int32, .Int16, .Int_8,
-         .Flt64, .Flt32, .Flt16, .Flt_8,
+         .Flt64, .Flt32, // OPUS-5.5: f16 / f8 removed
          .Rune, .Byte, .Bool, .String, .Any, .Void,
          .Enum: // ENUM: never generic, base is always a concrete integer
 

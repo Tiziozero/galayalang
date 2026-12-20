@@ -361,7 +361,7 @@ compiler_is_msvc :: proc(tool: string, o: CliOptions) -> (bool, bool) {
     append(&cmd, "-dumpmachine")
     ps, stdout, stderr, err := os.process_exec({command = cmd[:]}, context.allocator)
     if err != nil || ps.exit_code != 0 {
-        fmt.println("Could not determine compiler target:", tool, err, string(stderr))
+        fmt.eprintln("warning: could not determine compiler target:", tool, err, string(stderr)) // OPUS-5.5: stderr, `warning:` like other diagnostics
         return false, false
     }
     triple := strings.trim_space(string(stdout))
@@ -425,14 +425,16 @@ try_cmd :: proc(cmd: []string, verbose: bool) -> bool {
     if verbose do fmt.println(cmd)
     ps, stdout, stderr, err := os.process_exec({command = cmd}, context.allocator)
     if err != nil {
-        fmt.println("Could not launch tool:", cmd[0], err)
+        fmt.eprintln("warning: could not launch tool:", cmd[0], err) // OPUS-5.5: stderr; the next tool is tried
         return false
     }
     if ps.exit_code != 0 {
-        fmt.println("Tool failed:", cmd[0], "exit code:", ps.exit_code)
-        fmt.println("Command:", cmd)
-        if len(stdout) > 0 do fmt.println(string(stdout))
-        if len(stderr) > 0 do fmt.println(string(stderr))
+        // OPUS-5.5: on stderr with a `warning:` prefix (the next tool is tried;
+        // gala_panic reports the final failure)
+        fmt.eprintln("warning: tool failed:", cmd[0], "exit code:", ps.exit_code)
+        fmt.eprintln("command:", cmd)
+        if len(stdout) > 0 do fmt.eprintln(string(stdout))
+        if len(stderr) > 0 do fmt.eprintln(string(stderr))
         return false
     }
     // Do not (yes instead, warnings show up and that's annoying) hide compiler warnings in non-verbose builds.
@@ -645,8 +647,7 @@ main :: proc() {
     new_builtin_type(&ctx, Type{name="u32", kind=.UInt32})
     new_builtin_type(&ctx, Type{name="u64", kind=.UInt64})
 
-    new_builtin_type(&ctx, Type{name="f8",  kind=.Flt_8})
-    new_builtin_type(&ctx, Type{name="f16", kind=.Flt16})
+    // OPUS-5.5: f8 and f16 removed for now; they were never lowered to C
     new_builtin_type(&ctx, Type{name="f32", kind=.Flt32})
     new_builtin_type(&ctx, Type{name="f64", kind=.Flt64})
     new_builtin_type(&ctx, Type{name="void", kind=.Void})
@@ -700,6 +701,7 @@ main :: proc() {
 
     // big moment
     resolve_and_typecheck_generics();
+    check_exports() // OPUS-5.5: export rules need every module, so they run here
 
 
     // lower_program :: proc(c: ^Context, units: []ModuleUnit) -> IRProgram
@@ -793,7 +795,7 @@ main :: proc() {
     if kind != .C_Source && !opts.keep_c {
         // ASTRA 6.2 FIX: honour -keep-c after a successful build.
         if err := os.remove(cfile); err != nil {
-            fmt.println("Warning: could not remove intermediate C file:", cfile, err)
+            fmt.eprintln("warning: could not remove intermediate C file:", cfile, err) // OPUS-5.5: stderr, lower-case like other diagnostics
         }
     }
 

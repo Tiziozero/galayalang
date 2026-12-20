@@ -8,7 +8,7 @@ package main
 // every binary operator (&& and || short-circuit, so the right side may name
 // things that only exist on another platform), len("..."), cast(T) between
 // numbers, Enum.member, `.member` against an enum value, @type_id(T),
-// @size_of(T) (also plain size_of) and @type_info(T).name / .kind / .size / .count.
+// @size_of(T) and @type_info(T).name / .kind / .size / .count. (OPUS-5.5: plain size_of removed)
 
 import "core:fmt"
 import "core:strconv"
@@ -508,15 +508,13 @@ ct_choose :: proc(env: CtEnv, node: ComptimeIf) -> (int, CtError) {
 
 // Stops compilation with the error, pointing at the expression.
 ct_report :: proc(err: CtError) -> ! {
-    highlight_lines(get_span(err.at))
-    gala_panicf("%s", err.msg)
+    compile_error(get_span(err.at), "%s", err.msg) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
 }
 
 ct_check_assert :: proc(env: CtEnv, a: ComptimeAssert, span: Span) {
     holds, err := ct_eval_bool(env, a.cond)
     if err.msg != "" do ct_report(err)
     if holds do return
-    highlight_lines(span)
-    if a.message != "" do gala_panicf("Compile-time assertion failed: %s", a.message)
-    gala_panic("Compile-time assertion failed.")
+    if a.message != "" do compile_error(span, "Compile-time assertion failed: %s", a.message) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
+    compile_error(span, "Compile-time assertion failed.")
 }

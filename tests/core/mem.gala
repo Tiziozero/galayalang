@@ -67,7 +67,7 @@ fn test_heap() {
     nothing: i64 = 0
     boxed: any = nothing
     check(copy_any(value, &boxed, a), "copy_any")
-    check(boxed.id == type_id(i64) && (cast(^i64)boxed.data)^ == 77, "copy_any copies the value")
+    check(boxed.id == @type_id(i64) && (cast(^i64)boxed.data)^ == 77, "copy_any copies the value") // OPUS-5.5: @type_id (plain form removed)
     dealloc(boxed.data, 8, a)
 }
 

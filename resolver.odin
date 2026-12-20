@@ -52,35 +52,22 @@ ModuleScope :: struct {
     ty_exports:    map[string]TypeId,
 }
 
-report_first_decl :: proc(id: $T) {
-    fmt.println("First declared here:")
-    highlight_lines(get_span(id))
+// OPUS-5.5: where `n` is already declared, in this scope or a parent. Replaces
+// report_first_decl, which printed "First declared here:" before the error.
+find_declaration :: proc(scope: ^Scope, n: string) -> (first: Span, found: bool) {
+    for s := scope; s != nil; s = s.parent {
+        if id, ok := s.types[n]; ok       do return get_span(id), true // OPUS-5.5: first declaration's span
+        if id, ok := s.objects[n]; ok     do return get_span(id), true
+        if id, ok := s.ty_forward[n]; ok  do return get_span(id), true
+        if id, ok := s.obj_forward[n]; ok do return get_span(id), true
+        if id, ok := s.ty_pending[n]; ok  do return get_span(id), true
+    }
+    return {}, false // OPUS-5.5: not declared
 }
 
-name_exists :: proc(scope: ^Scope, n: string, error := false) -> bool {
-    for s := scope; s != nil; s = s.parent {
-        if id, ok := s.types[n]; ok {
-            if error do report_first_decl(id)
-            return true
-        }
-        if id, ok := s.objects[n]; ok {
-            if error do report_first_decl(id)
-            return true
-        }
-        if id, ok := s.ty_forward[n]; ok {
-            if error do report_first_decl(id)
-            return true
-        }
-        if id, ok := s.obj_forward[n]; ok {
-            if error do report_first_decl(id)
-            return true
-        }
-        if id, ok := s.ty_pending[n]; ok {
-            if error do report_first_decl(id)
-            return true
-        }
-    }
-    return false
+name_exists :: proc(scope: ^Scope, n: string) -> bool {
+    _, found := find_declaration(scope, n)
+    return found
 }
 
 @(private="file")
@@ -108,10 +95,13 @@ add_type :: proc(t: Type, span: Span) -> TypeId {
 }
 // Names share one namespace and can't shadow, so parents are checked too.
 check_undeclared :: proc(s: ^Scope, name: string, span: Span, loc := #caller_location) {
-    if !name_exists(s, name, true) do return
-    highlight_lines(span, loc)
+    first, found := find_declaration(s, name) // OPUS-5.5: error first, then a note
+    if !found do return
     debugln(loc)
-    gala_panicf("\"%s\" is already declared (shadowing isn't allowed).", name)
+    // OPUS-5.5: error first, then a note at the earlier declaration
+    report_error(span, "\"%s\" is already declared (shadowing isn't allowed).", name)
+    compile_note(first, "\"%s\" is declared here.", name)
+    compile_error_exit()
 }
 
 new_object :: proc(s: ^Scope, o: Object, span: Span) -> ObjId {
@@ -183,16 +173,21 @@ scope_get_type :: proc(s: ^Scope, n: string) -> (TypeId, bool) {
 // Like scope_find_type, but a miss is a compile error.
 lookup_type :: proc(s: ^Scope, name: string, span: Span) -> TypeId {
     if tid, ok := scope_find_type(s, name); ok do return tid
-    highlight_lines(span)
-    gala_panicf("Type \"%s\" doesn't exist.", name)
+    compile_error(span, "Type \"%s\" doesn't exist.", name) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
 }
 
 
 panic_duplicate_arg :: proc(name: string, first, dup: Span) {
-    fmt.println("First declared here:")
-    highlight_lines(first)
-    highlight_lines(dup)
-    gala_panicf("Duplicate argument \"%s\".", name)
+    // OPUS-5.5: error, then a note (same layout as every other duplicate)
+    duplicate_name_error(dup, first, fmt.tprintf("Duplicate argument \"%s\".", name))
+}
+
+// OPUS-5.5: shared by every "this name is used twice" error: the error points
+// at the second use, a note at the first.
+duplicate_name_error :: proc(dup, first: Span, message: string) -> ! {
+    report_error(dup, message)
+    compile_note(first, "First declared here.")
+    compile_error_exit()
 }
 
 
@@ -225,8 +220,7 @@ const_decl_scope :: proc(oid: ObjId) -> ^Scope {
 check_const_value :: proc(oid: ObjId, span: Span) {
     ctx := get_ctx()
     if const_active[oid] {
-        highlight_lines(span)
-        gala_panicf("Constant \"%s\" is defined in terms of itself.", get_obj(oid).name)
+        compile_error(span, "Constant \"%s\" is defined in terms of itself.", get_obj(oid).name) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
     }
     const_active[oid] = true
     defer delete_key(&const_active, oid)
@@ -238,8 +232,7 @@ check_const_value :: proc(oid: ObjId, span: Span) {
 inline_constant :: proc(use_id: ExprId, oid: ObjId) {
     ctx := get_ctx()
     if const_active[oid] {
-        highlight_lines(get_span(use_id))
-        gala_panicf("Constant \"%s\" is defined in terms of itself.", get_obj(oid).name)
+        compile_error(get_span(use_id), "Constant \"%s\" is defined in terms of itself.", get_obj(oid).name) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
     }
     const_active[oid] = true
     defer delete_key(&const_active, oid)
@@ -358,8 +351,7 @@ forward_items :: proc(s: ^ModuleScope, items: []ItemId) {
             resolved := handle_file(cm.path, i.fname)
             imid, ok := ctx.modules[resolved]
             if !ok {
-                highlight_lines(span)
-                gala_panicf("Module \"%s\" isn't available (missing file or cyclic import).", i.fname)
+                compile_error(span, "Module \"%s\" isn't available (missing file or cyclic import).", i.fname) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
             }
             decs := ctx.mods[imid].declarations
 
@@ -371,8 +363,7 @@ forward_items :: proc(s: ^ModuleScope, items: []ItemId) {
                     oid, is_obj := decs.obj_exports[n]
                     tid, is_ty  := decs.ty_exports[n]
                     if !is_obj && !is_ty {
-                        highlight_lines(span)
-                        gala_panicf("Module \"%s\" has no exported symbol \"%s\".", i.fname, n)
+                        compile_error(span, "Module \"%s\" has no exported symbol \"%s\".", i.fname, n) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
                     }
                     if is_obj do import_obj(s, n, oid, span)
                     if is_ty  do import_type(s, n, tid, span)
@@ -390,8 +381,7 @@ forward_items :: proc(s: ^ModuleScope, items: []ItemId) {
             resolved := handle_file(cm.path, imp.fname)
             imid, ok := ctx.modules[resolved]
             if !ok {
-                highlight_lines(span)
-                gala_panicf("Module \"%s\" isn't available (missing file or cyclic import).", imp.fname)
+                compile_error(span, "Module \"%s\" isn't available (missing file or cyclic import).", imp.fname) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
             }
 
             decs := ctx.mods[imid].declarations
@@ -431,9 +421,7 @@ resolve_named_union :: proc(s: ^Scope, tid: TypeId, i: StructDec) {
     fields := make([]Field, len(i.fields))
     for f, index in i.fields {
         if first, dup := declared[f.name]; dup {
-            highlight_lines(first)
-            highlight_lines(f.span)
-            gala_panicf("Duplicate name \"{}\" in union {}.", f.name, i.name)
+            duplicate_name_error(f.span, first, fmt.tprintf("Duplicate name \"%s\" in union %s.", f.name, i.name)) // OPUS-5.5
         }
         declared[f.name] = f.span
         fields[index] = {f.name, resolve_type_specifier(s, f.t, allow_generic_dec=false)}
@@ -451,13 +439,10 @@ resolve_alias :: proc(s: ^Scope, id: ItemId) -> TypeId {
     a := get(id).(TypeAlias)
     if t, done := s.types[a.new_name]; done do return t
     if alias_active[id] {
-        highlight_lines(get_span(id))
-
-        gala_panicf("Type alias \"%s\" is cyclic.", a.new_name)
+        compile_error(get_span(id), "Type alias \"%s\" is cyclic.", a.new_name) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
     }
     if ts_is_generic(a.ty) {
-        highlight_lines(get_span(id))
-        gala_panic("Can't have generics in type aliases.")
+        compile_error(get_span(id), "Can't have generics in type aliases.") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
     }
     alias_active[id] = true
     // no_declare_generic: an alias has nowhere to bind a `$T`
@@ -472,8 +457,7 @@ resolve_type_specifier_old :: proc(s: ^Scope, t: TypeSpecifier, allow_generic_de
     #partial switch k in t {
     case GenericSpecifier: {
         if ! allow_generic_dec {
-            highlight_lines(k.span);
-            gala_panic("can't specify generic item here")
+            compile_error(k.span, "can't specify generic item here") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
         check_undeclared(s, k.name, k.span)
         // return new generic type - do not intern
@@ -504,8 +488,7 @@ resolve_type_specifier_old :: proc(s: ^Scope, t: TypeSpecifier, allow_generic_de
         // assert(!allow_generic_dec) // no generics in fn specifiers for now
         if !allow_generic_dec {
             if ts_is_generic(t) {
-                highlight_lines(k.span)
-                gala_panicf("can't declare generics here.")
+                compile_error(k.span, "can't declare generics here.") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
             }
         }
         ty := Type{};
@@ -514,14 +497,10 @@ resolve_type_specifier_old :: proc(s: ^Scope, t: TypeSpecifier, allow_generic_de
         fields := make([]FnParam, len(k.params))
         for a, i in k.params {
             if a.default != nil {
-                highlight_lines(a.span)
-                gala_panic("Function types can't have default parameters.")
+                compile_error(a.span, "Function types can't have default parameters.") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
             }
             if f, d := declared[a.name]; d {
-                highlight_lines(f.span)
-                gala_info("First declared here ^")
-                highlight_lines(a.span)
-                gala_panicf("Duplicate name \"{}\".", a.name)
+                duplicate_name_error(a.span, f.span, fmt.tprintf("Duplicate name \"%s\".", a.name)) // OPUS-5.5
             }
             assert(a.default == nil)
             t := resolve_type_specifier(s, a.t, allow_generic_dec) // forward this, sure
@@ -547,12 +526,10 @@ resolve_type_specifier_old :: proc(s: ^Scope, t: TypeSpecifier, allow_generic_de
     case GenericInstSpecifier: {
         tid := lookup_type(s, k.name, k.span)
         if get_type(tid).kind != .Struct {
-            highlight_lines(k.span)
-            gala_panicf("\"{}\" is not a generic struct.", k.name)
+            compile_error(k.span, "\"{}\" is not a generic struct.", k.name) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
         if _, has := get_ctx().struct_templates[tid]; !has {
-            highlight_lines(k.span)
-            gala_panicf("Struct \"{}\" is used before it's resolved.", k.name)
+            compile_error(k.span, "Struct \"{}\" is used before it's resolved.", k.name) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
         args := make([]TypeId, len(k.args))
         for a, i in k.args {
@@ -563,20 +540,16 @@ resolve_type_specifier_old :: proc(s: ^Scope, t: TypeSpecifier, allow_generic_de
     }
     case UnionSpecifier: {
         if ts_is_generic(t) {
-            highlight_lines(k.span)
-            gala_panic("Unions can't be generic.")
+            compile_error(k.span, "Unions can't be generic.") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
         if len(k.fields) == 0 {
-            highlight_lines(k.span)
-            gala_panic("A union needs at least one field.")
+            compile_error(k.span, "A union needs at least one field.") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
         declared: map[string]Span
         fields := make([]Field, len(k.fields))
         for f, i in k.fields {
             if first, dup := declared[f.name]; dup {
-                highlight_lines(first)
-                highlight_lines(f.span)
-                gala_panicf("Duplicate name \"{}\" in union.", f.name)
+                duplicate_name_error(f.span, first, fmt.tprintf("Duplicate name \"%s\" in union.", f.name)) // OPUS-5.5
             }
             declared[f.name] = f.span
             fields[i] = {f.name, resolve_type_specifier(s, f.t, false)}
@@ -592,18 +565,14 @@ resolve_type_specifier_old :: proc(s: ^Scope, t: TypeSpecifier, allow_generic_de
 // field types resolved with no generic declarations allowed.
 resolve_anon_fields :: proc(s: ^Scope, fields: []StructField, what: string, span: Span) -> []Field {
     if len(fields) == 0 {
-        highlight_lines(span)
-        gala_panicf("A %s needs at least one field.", what)
+        compile_error(span, "A %s needs at least one field.", what) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
     }
     declared: map[string]Span
     defer delete(declared)
     out := make([]Field, len(fields))
     for f, i in fields {
         if first, dup := declared[f.name]; dup {
-            highlight_lines(first)
-            gala_info("First declared here ^")
-            highlight_lines(f.span)
-            gala_panicf("Duplicate name \"%s\" in %s.", f.name, what)
+            duplicate_name_error(f.span, first, fmt.tprintf("Duplicate name \"%s\" in %s.", f.name, what)) // OPUS-5.5
         }
         declared[f.name] = f.span
         out[i] = {f.name, resolve_type_specifier(s, f.t, false)}
@@ -637,13 +606,11 @@ resolve_type_specifier :: proc(s: ^Scope, t: TypeSpecifier, allow_generic_dec :=
     case GenericSpecifier: {
         if !INFERRED_GENERICS_ENABLED {
             debugln(loc)
-            highlight_lines(k.span)
-            gala_panicf("Inferred generics (`${}`) are disabled. Declare `{}` in `::<...>` and refer to it by name.", k.name, k.name)
+            compile_error(k.span, "Inferred generics (`${}`) are disabled. Declare `{}` in `::<...>` and refer to it by name.", k.name, k.name) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
         if ! allow_generic_dec {
             debugln(loc)
-            highlight_lines(k.span);
-            gala_panic("can't specify generic item here")
+            compile_error(k.span, "can't specify generic item here") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
         check_undeclared(s, k.name, k.span, loc)
         // return new generic type - do not intern
@@ -661,8 +628,7 @@ resolve_type_specifier :: proc(s: ^Scope, t: TypeSpecifier, allow_generic_dec :=
     case BaseType: { // will get declared type id
         ty := lookup_type(s, string(k.ident), k.span)
         if tmpl, is_tmpl := get_ctx().struct_templates[ty]; is_tmpl && len(tmpl.params) > 0 {
-            highlight_lines(k.span)
-            gala_panicf("Generic struct \"{}\" needs type arguments, e.g. {}::<i64>.", k.ident, k.ident)
+            compile_error(k.span, "Generic struct \"{}\" needs type arguments, e.g. {}::<i64>.", k.ident, k.ident) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
         return ty
     }
@@ -682,8 +648,7 @@ resolve_type_specifier :: proc(s: ^Scope, t: TypeSpecifier, allow_generic_dec :=
         // assert(!allow_generic_dec) // no generics in fn specifiers for now
         if !allow_generic_dec {
             if ts_is_generic(t) {
-                highlight_lines(k.span)
-                gala_panicf("can't declare generics here.")
+                compile_error(k.span, "can't declare generics here.") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
             }
         }
         ty := Type{};
@@ -692,14 +657,10 @@ resolve_type_specifier :: proc(s: ^Scope, t: TypeSpecifier, allow_generic_dec :=
         fields := make([]FnParam, len(k.params))
         for a, i in k.params {
             if a.default != nil {
-                highlight_lines(a.span)
-                gala_panic("Function types can't have default parameters.")
+                compile_error(a.span, "Function types can't have default parameters.") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
             }
             if f, d := declared[a.name]; d {
-                highlight_lines(f.span)
-                gala_info("First declared here ^")
-                highlight_lines(a.span)
-                gala_panicf("Duplicate name \"{}\".", a.name)
+                duplicate_name_error(a.span, f.span, fmt.tprintf("Duplicate name \"%s\".", a.name)) // OPUS-5.5
             }
             assert(a.default == nil)
             t := resolve_type_specifier(s, a.t, allow_generic_dec) // forward this, sure
@@ -725,12 +686,10 @@ resolve_type_specifier :: proc(s: ^Scope, t: TypeSpecifier, allow_generic_dec :=
     case GenericInstSpecifier: {
         tid := lookup_type(s, k.name, k.span)
         if get_type(tid).kind != .Struct {
-            highlight_lines(k.span)
-            gala_panicf("\"{}\" is not a generic struct.", k.name)
+            compile_error(k.span, "\"{}\" is not a generic struct.", k.name) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
         if _, has := get_ctx().struct_templates[tid]; !has {
-            highlight_lines(k.span)
-            gala_panicf("Struct \"{}\" is used before it's resolved.", k.name)
+            compile_error(k.span, "Struct \"{}\" is used before it's resolved.", k.name) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
         args := make([]TypeId, len(k.args))
         for a, i in k.args {
@@ -743,15 +702,13 @@ resolve_type_specifier :: proc(s: ^Scope, t: TypeSpecifier, allow_generic_dec :=
     case StructSpecifier: {
         // anonymous struct: structural, so it is interned (see intern_type)
         if ts_is_generic(t) {
-            highlight_lines(k.span)
-            gala_panic("Anonymous structs can't be generic.")
+            compile_error(k.span, "Anonymous structs can't be generic.") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
         fields := resolve_anon_fields(s, k.fields, "struct", k.span)
         if len(fields) >= 2 && fields[0].name == result_slot(len(fields), 0) {
             for field, index in fields {
                 if is_void(field.type) {
-                    highlight_lines(k.fields[index].span)
-                    gala_panic("A result slot cannot have type void.")
+                    compile_error(k.fields[index].span, "A result slot cannot have type void.") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
                 }
             }
         }
@@ -764,8 +721,7 @@ resolve_type_specifier :: proc(s: ^Scope, t: TypeSpecifier, allow_generic_dec :=
     // 100% claude
     case UnionSpecifier: {
         if ts_is_generic(t) {
-            highlight_lines(k.span)
-            gala_panic("Unions can't be generic.")
+            compile_error(k.span, "Unions can't be generic.") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
         fields := resolve_anon_fields(s, k.fields, "union", k.span)
         if k.tagged do return anonymous_tagged_union(fields) // OPUS-5.5
@@ -801,8 +757,7 @@ split_params :: proc(params: []FnDecParam) -> (fixed, defaults: []FnDecParam) {
     }
     for p in params[split:] {
         if p.default == nil {
-            highlight_lines(p.span)
-            gala_panicf("Parameter \"{}\" has no default value but follows one that does.", p.name)
+            compile_error(p.span, "Parameter \"{}\" has no default value but follows one that does.", p.name) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
     }
     return params[:split], params[split:]
@@ -824,8 +779,7 @@ resolve_default_params :: proc(decl_scope, fn_scope: ^Scope, params: []FnDecPara
         } else {
             t = resolve_type_specifier(fn_scope, a.t, allow_generic_dec = false)
             if is_generic(t) {
-                highlight_lines(a.span)
-                gala_panicf("Parameter \"{}\" has a default value, so its type can't be generic.", a.name)
+                compile_error(a.span, "Parameter \"{}\" has a default value, so its type can't be generic.", a.name) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
             }
         }
 
@@ -896,8 +850,7 @@ signature_is_generic :: proc(sig: FnDecSignature) -> bool {
     // can't do that
     if ts, ok := sig.ret_ty.(TypeSpecifier); ok {
         if ts_is_generic(ts) {
-            highlight_lines(type_specifier_span(ts));
-            gala_panicf("Can't specify Generic Type in return type.")
+            compile_error(type_specifier_span(ts), "Can't specify Generic Type in return type.") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
     }
     if sig.is_variadic {
@@ -929,12 +882,10 @@ resolve_function_signature :: proc(s: ^Scope, sig: FnDecSignature, is_extern := 
     ty.fn.is_extern = is_extern
     fixed, defaults := split_params(sig.params)
     if is_extern && sig.is_variadic && len(fixed) == 0 {
-        highlight_lines(sig.variadic_param_span)
-        gala_panic("A C variadic function needs a fixed parameter.")
+        compile_error(sig.variadic_param_span, "A C variadic function needs a fixed parameter.") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
     }
     if is_extern && len(defaults) > 0 {
-        highlight_lines(defaults[0].span)
-        gala_panicf("Extern functions can't have default parameters.")
+        compile_error(defaults[0].span, "Extern functions can't have default parameters.") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
     }
 
     args := make([]FnParam, len(fixed))
@@ -976,8 +927,7 @@ resolve_function_signature :: proc(s: ^Scope, sig: FnDecSignature, is_extern := 
 resolve_function_item_signature :: proc(s: ^Scope, sig: FnDecSignature, id: ItemId, is_extern := false) -> (TypeId, Scope, bool) {
     if signature_is_generic(sig) {
         if is_extern {
-            highlight_lines(get_span(id))
-            gala_panicf("Extern functions can't be generic.")
+            compile_error(get_span(id), "Extern functions can't be generic.") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
         return resolve_generic_function_signature(s, sig, id)
     }
@@ -1148,8 +1098,7 @@ resolve_and_typecheck_generics :: proc() {
                 }
 
                 if !ok {
-                    highlight_lines(get_span(d.obj))
-                    gala_panicf("Default argument error: \"{}\": {}.", d.name, msg)
+                    compile_error(get_span(d.obj), "Default argument error: \"{}\": {}.", d.name, msg) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
                 }
 
                 propagate_type(t, d.expr)
@@ -1224,8 +1173,7 @@ resolve_expr :: proc(s: ^Scope, id: ExprId) {
             // not a value, maybe a type name (`Color` in `Color.RED`)
             tid, is_type := scope_find_type(s, i.name)
             if !is_type {
-                highlight_lines(get_span(id))
-                gala_panicf("Symbol \"{}\" doesn't exist.", i.name)
+                compile_error(get_span(id), "Symbol \"{}\" doesn't exist.", i.name) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
             }
             reject_bare_generic(tid, get_span(id))
             ctx.expr_types[id] = tid // marks this node as "names a type"
@@ -1245,16 +1193,13 @@ resolve_expr :: proc(s: ^Scope, id: ExprId) {
             ctx.expr_types[id] = t
         }
         if len(i.fields) != 0 && len(i.positional) != 0 {
-            highlight_lines(get_span(id));
-            gala_panicf("Can't have both positional and named fields in aggregate literal.");
+            compile_error(get_span(id), "Can't have both positional and named fields in aggregate literal."); // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
         if len(i.fields) != 0 {
             declared := make(map[string]struct{span: Span});
             for n, f  in i.fields {
                 if s, ok := declared[n]; ok {
-                    highlight_lines(f.span);
-                    highlight_lines(s.span);
-                    gala_panicf("Duplicate name \"{}\" in struct dec. First declared here.", n);
+                    duplicate_name_error(f.span, s.span, fmt.tprintf("Duplicate field \"%s\" in struct literal.", n)) // OPUS-5.5
                 }
                 declared[n] = { f.span }
                 resolve_expr(s, f.expr)
@@ -1378,8 +1323,7 @@ resolve_expr :: proc(s: ^Scope, id: ExprId) {
 
         tid, found := scope_find_type(s, "TypeInfo")
         if !found || get_type(tid).kind != .Struct {
-            highlight_lines(get_span(id))
-            gala_panic("`type_info` needs the struct `TypeInfo` in scope (import core).")
+            compile_error(get_span(id), "`type_info` needs the struct `TypeInfo` in scope (import core).") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
         get_ctx().expr_types[id] = intern_type(Type{kind = .Pointer, ptr = tid})
     }
@@ -1392,8 +1336,7 @@ resolve_expr :: proc(s: ^Scope, id: ExprId) {
         node.size = resolve_array_size(s, node.size, node.size_expr, get_span(id))
         node.size_expr = nil
         if len(node.initialiser) > node.size {
-            highlight_lines(get_span(id))
-            gala_panicf("Too many elements in array initialiser: the array holds %d, got %d.",
+            compile_error(get_span(id), "Too many elements in array initialiser: the array holds %d, got %d.", // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
                 node.size, len(node.initialiser))
         }
         get_expr(id)^ = node
@@ -1422,8 +1365,7 @@ resolve_expr :: proc(s: ^Scope, id: ExprId) {
     case FnLit: {
         // ASTRA-6.2 FIX: Resolve literal defaults, parameters and body across the same boundary,
         if signature_is_generic(i.signature) {
-            highlight_lines(get_span(id))
-            gala_panic("Function literals cannot declare type parameters.")
+            compile_error(get_span(id), "Function literals cannot declare type parameters.") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
         visible := literal_decl_scope(s)
         t, fs, is_generic := resolve_function_signature(&visible, i.signature, false)
@@ -1473,8 +1415,7 @@ bare_name_as_type :: proc(s: ^Scope, inner: ExprId, span: Span) -> (TypeId, bool
 reject_bare_generic :: proc(tid: TypeId, span: Span) {
     ty := get_type(tid)
     if ty.kind == .Struct && ty.structure.is_generic {
-        highlight_lines(span)
-        gala_panicf("Generic struct \"%s\" needs type arguments, e.g. %s(i64).",
+        compile_error(span, "Generic struct \"%s\" needs type arguments, e.g. %s(i64).", // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
             ty.name, ty.name)
     }
 }
@@ -1496,8 +1437,7 @@ resolve_stmt :: proc(s: ^Scope, id: StmtId) {
         // the target would otherwise be silently inlined into a literal
         if sym, is_sym := get_expr(i.target).(Symbol); is_sym {
             if oid, found := scope_get_object(s, sym.name); found && get_obj(oid).kind == .Constant {
-                highlight_lines(get_span(i.target))
-                gala_panicf("Can't assign to constant \"%s\".", sym.name)
+                compile_error(get_span(i.target), "Can't assign to constant \"%s\".", sym.name) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
             }
         }
         resolve_expr(s, i.target);
@@ -1578,14 +1518,12 @@ resolve_array_size :: proc(s: ^Scope, size: int, size_expr: Maybe(ExprId), span:
     if se, has_size_expr := size_expr.(ExprId); has_size_expr {
         v, ok, why := fold_const_int(s, se)
         if !ok {
-            highlight_lines(get_span(se))
-            gala_panicf("Array size must be a constant integer expression: %s.", why)
+            compile_error(get_span(se), "Array size must be a constant integer expression: %s.", why) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
         n = int(v)
     }
     if n <= 0 {
-        highlight_lines(span)
-        gala_panicf("Array size must be greater than 0 (got %d).", n)
+        compile_error(span, "Array size must be greater than 0 (got %d).", n) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
     }
     return n
 }
@@ -1596,8 +1534,7 @@ resolve_array_size :: proc(s: ^Scope, size: int, size_expr: Maybe(ExprId), span:
 // memory, so it's rejected wherever one of those is declared.
 check_member_type :: proc(t: TypeId, span: Span, what: string) {
     if !is_void(t) do return
-    highlight_lines(span)
-    gala_panicf("%s can't have type void: it takes no memory, and every field, variant and array element must.", what)
+    compile_error(span, "%s can't have type void: it takes no memory, and every field, variant and array element must.", what) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
 }
 
 // Shared by `enum Name {..}` items and anonymous `enum {..}` specifiers.
@@ -1611,21 +1548,18 @@ resolve_enum_body :: proc(
 ) -> (base: TypeId, variants: []EnumVariant) {
     if backing != nil {
         if ts_is_generic(backing^) {
-            highlight_lines(span)
-            gala_panicf("The base type of enum \"{}\" can't be generic.", name)
+            compile_error(span, "The base type of enum \"{}\" can't be generic.", name) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
         base = resolve_type_specifier(s, backing^, allow_generic_dec=false)
         if !is_valid_enum_base(base) {
-            highlight_lines(span)
-            gala_panicf("The base type of enum \"{}\" must be an integer type.", name)
+            compile_error(span, "The base type of enum \"{}\" must be an integer type.", name) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
     } else {
         base = ty_from_name("i64") // default base
     }
 
     if len(members) == 0 {
-        highlight_lines(span)
-        gala_panicf("Enum \"{}\" has no variants.", name)
+        compile_error(span, "Enum \"{}\" has no variants.", name) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
     }
 
     variants = make([]EnumVariant, len(members))
@@ -1634,9 +1568,7 @@ resolve_enum_body :: proc(
 
     for m, idx in members {
         if first, dup := declared[m.name]; dup {
-            highlight_lines(m.span)
-            highlight_lines(first)
-            gala_panicf("Duplicate variant \"{}\" in enum \"{}\". First declared here.", m.name, name)
+            duplicate_name_error(m.span, first, fmt.tprintf("Duplicate variant \"%s\" in enum \"%s\".", m.name, name)) // OPUS-5.5
         }
         declared[m.name] = m.span
 
@@ -1644,22 +1576,19 @@ resolve_enum_body :: proc(
         if expr, has := m.value.(ExprId); has {
             v, ok, why := fold_const_int(s, expr) // same folding as `::` constants
             if !ok {
-                highlight_lines(m.span)
-                gala_panicf("Value of variant \"{}\" must be a constant integer {}.", m.name, why)
+                compile_error(m.span, "Value of variant \"{}\" must be a constant integer {}.", m.name, why) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
             }
             value = v
         } else if idx > 0 {
             prev := variants[idx - 1].value
             if prev == max(i64) {
-                highlight_lines(m.span)
-                gala_panicf("Variant \"{}\" overflows: the previous value is already the largest i64.", m.name)
+                compile_error(m.span, "Variant \"{}\" overflows: the previous value is already the largest i64.", m.name) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
             }
             value = prev + 1
         } // else: first member, value stays 0
 
         if !enum_value_fits(base, value) {
-            highlight_lines(m.span)
-            gala_panicf("Value {} of variant \"{}\" doesn't fit in the base type of enum \"{}\".", value, m.name, name)
+            compile_error(m.span, "Value {} of variant \"{}\" doesn't fit in the base type of enum \"{}\".", value, m.name, name) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
         variants[idx] = {m.name, value}
     }
@@ -1680,8 +1609,7 @@ resolve_items :: proc(s: ^ModuleScope, items: []ItemId) {
             oid, ok := ctx.item_objects[id]; assert(ok);
             tyid, fn_scope, is_generic := resolve_function_item_signature(s, i.signature, id)
             if i.name == "main" && is_result_record(get_type(get_type(tyid).fn.ret_ty)) {
-                highlight_lines(get_span(id))
-                gala_panic("The entry point cannot return multiple values.")
+                compile_error(get_span(id), "The entry point cannot return multiple values.") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
             }
             get_obj(oid).type = tyid
             if is_generic { 
@@ -1742,9 +1670,7 @@ resolve_items :: proc(s: ^ModuleScope, items: []ItemId) {
             struct_name := i.name // OPUS-5.5: the loop below shadows `i`
             for a, i in i.fields {
                 if loc, ok := declared[a.name]; ok {
-                    highlight_lines(a.span);
-                    highlight_lines(loc.span);
-                    gala_panicf("Duplicate name \"{}\" in struct dec. First declared here.", a.name);
+                    duplicate_name_error(a.span, loc.span, fmt.tprintf("Duplicate field \"%s\" in struct %s.", a.name, struct_name)) // OPUS-5.5
                 }
                 declared[a.name] = {a.span}
                 if ts_is_generic(a.t) do is_generic = true
@@ -1833,8 +1759,7 @@ resolve_module_ast :: proc(ast: ^AST, path: string) -> ModId {
         if !is_tagged_union(st) do continue
         for variant in get_type(st.structure.fields[1].type).union_fields {
             if _, _, sized := type_size_align(variant.type); !sized {
-                highlight_lines(get_span(id))
-                gala_panicf("Variant {} needs a sized payload. Use a pointer for recursion.", variant.name)
+                compile_error(get_span(id), "Variant {} needs a sized payload. Use a pointer for recursion.", variant.name) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
             }
         }
     }

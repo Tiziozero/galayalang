@@ -1,0 +1,5 @@
+// OPUS-5.5: new helper for tests/reject/export.gala. Importers take only
+// `unrelated`, so the names below clash as C symbols, not as Gala names.
+export fn shared_symbol(): i64 { return 1 }
+extern fn abs(value: i32): i32
+fn unrelated(): i64 { return 2 }

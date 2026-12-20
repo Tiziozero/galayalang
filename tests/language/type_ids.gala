@@ -45,87 +45,87 @@ fn id_of(value: any): i64 { return value.id }
 
 fn main(): i32 {
     // builtins and aliases
-    check(type_id(Count) == type_id(i64), "alias is its target")
-    check(type_id(Count2) == type_id(i64), "alias of an alias")
-    check(type_id(i64) != type_id(i32), "i64 is not i32")
-    check(type_id(u8) != type_id(byte), "u8 is not byte")
-    check(type_id(f32) != type_id(f64), "f32 is not f64")
-    check(type_id(string) != type_id([]byte), "string is not []byte")
+    check(@type_id(Count) == @type_id(i64), "alias is its target") // OPUS-5.5: @type_id (plain form removed)
+    check(@type_id(Count2) == @type_id(i64), "alias of an alias")
+    check(@type_id(i64) != @type_id(i32), "i64 is not i32")
+    check(@type_id(u8) != @type_id(byte), "u8 is not byte")
+    check(@type_id(f32) != @type_id(f64), "f32 is not f64")
+    check(@type_id(string) != @type_id([]byte), "string is not []byte")
 
     // pointers, slices, arrays: same shape, same id
-    check(type_id(^i64) == type_id(^Count), "pointer through an alias")
-    check(type_id(^i64) != type_id(^i32), "pointers to different types")
-    check(type_id(^^i64) == type_id(^^Count), "pointer to pointer")
-    check(type_id(rawptr) == type_id(^void), "rawptr is ^void")
-    check(type_id([]i64) == type_id([]Count), "slice through an alias")
-    check(type_id([]i64) != type_id([4]i64), "slice is not an array")
-    check(type_id([4]i64) == type_id([CAP]i64), "array size from a constant")
-    check(type_id([4]i64) == type_id([2 + 2]i64), "array size from an expression")
-    check(type_id([4]i64) != type_id([5]i64), "array sizes differ")
-    check(type_id([4]i32) != type_id([4]i64), "array elements differ")
-    check(type_id([2][3]i64) != type_id([3][2]i64), "nested arrays")
+    check(@type_id(^i64) == @type_id(^Count), "pointer through an alias") // OPUS-5.5: @type_id (plain form removed)
+    check(@type_id(^i64) != @type_id(^i32), "pointers to different types")
+    check(@type_id(^^i64) == @type_id(^^Count), "pointer to pointer")
+    check(@type_id(rawptr) == @type_id(^void), "rawptr is ^void")
+    check(@type_id([]i64) == @type_id([]Count), "slice through an alias")
+    check(@type_id([]i64) != @type_id([4]i64), "slice is not an array")
+    check(@type_id([4]i64) == @type_id([CAP]i64), "array size from a constant")
+    check(@type_id([4]i64) == @type_id([2 + 2]i64), "array size from an expression")
+    check(@type_id([4]i64) != @type_id([5]i64), "array sizes differ")
+    check(@type_id([4]i32) != @type_id([4]i64), "array elements differ")
+    check(@type_id([2][3]i64) != @type_id([3][2]i64), "nested arrays")
 
     // named vs anonymous structs and enums
-    check(type_id(Point) != type_id(Point2), "named structs are distinct")
-    check(type_id(AnonS) == type_id(AnonS2), "same anonymous struct")
-    check(type_id(AnonS) == type_id(struct { x: i64 }), "anonymous struct written inline")
-    check(type_id(AnonS) != type_id(Point), "anonymous is not named")
-    check(type_id(AnonSOrder) != type_id(AnonSOrder2), "field order matters")
-    check(type_id(Mode) != type_id(Mode2), "named enums are distinct")
-    check(type_id(AnonE) == type_id(AnonE2), "same anonymous enum")
-    check(type_id(AnonE) == type_id(enum { a, b }), "anonymous enum written inline")
-    check(type_id(AnonE) != type_id(AnonE8), "enum backing type matters")
-    check(type_id(AnonE) != type_id(Mode), "anonymous enum is not named")
+    check(@type_id(Point) != @type_id(Point2), "named structs are distinct") // OPUS-5.5: @type_id (plain form removed)
+    check(@type_id(AnonS) == @type_id(AnonS2), "same anonymous struct")
+    check(@type_id(AnonS) == @type_id(struct { x: i64 }), "anonymous struct written inline")
+    check(@type_id(AnonS) != @type_id(Point), "anonymous is not named")
+    check(@type_id(AnonSOrder) != @type_id(AnonSOrder2), "field order matters")
+    check(@type_id(Mode) != @type_id(Mode2), "named enums are distinct")
+    check(@type_id(AnonE) == @type_id(AnonE2), "same anonymous enum")
+    check(@type_id(AnonE) == @type_id(enum { a, b }), "anonymous enum written inline")
+    check(@type_id(AnonE) != @type_id(AnonE8), "enum backing type matters")
+    check(@type_id(AnonE) != @type_id(Mode), "anonymous enum is not named")
 
     // the four kinds of union
-    ids := [4]i64{type_id(Raw), type_id(Tag), type_id(AnonRaw), type_id(AnonTag)}
+    ids := [4]i64{@type_id(Raw), @type_id(Tag), @type_id(AnonRaw), @type_id(AnonTag)} // OPUS-5.5: @type_id (plain form removed)
     for i in 4 {
         for j in 4 {
             if i != j { check(ids[i] != ids[j], "union kinds are distinct") }
         }
     }
-    check(type_id(AnonRaw) == type_id(union { a: i32, b: f32 }), "anonymous union written inline")
-    check(type_id(AnonTag) == type_id(union tagged { a: i32, b: f32 }), "anonymous tagged union written inline")
+    check(@type_id(AnonRaw) == @type_id(union { a: i32, b: f32 }), "anonymous union written inline") // OPUS-5.5: @type_id (plain form removed)
+    check(@type_id(AnonTag) == @type_id(union tagged { a: i32, b: f32 }), "anonymous tagged union written inline")
 
     // generics
-    check(type_id(Box::<i64>) == type_id(Box::<i64>), "same instance")
-    check(type_id(Box::<Count>) == type_id(Box::<i64>), "instance through an alias")
-    check(type_id(Box::<i64>) != type_id(Box::<i32>), "different arguments")
-    check(type_id(Box::<i64>) != type_id(AnonS), "instance is not an anonymous struct")
-    check(type_id(Box::<F1>) == type_id(Box::<F2>), "instance over equal function types")
-    check(type_id(first(([2]i32{1, 2}))) == type_id(i32), "inferred generic result")
+    check(@type_id(Box::<i64>) == @type_id(Box::<i64>), "same instance") // OPUS-5.5: @type_id (plain form removed)
+    check(@type_id(Box::<Count>) == @type_id(Box::<i64>), "instance through an alias")
+    check(@type_id(Box::<i64>) != @type_id(Box::<i32>), "different arguments")
+    check(@type_id(Box::<i64>) != @type_id(AnonS), "instance is not an anonymous struct")
+    check(@type_id(Box::<F1>) == @type_id(Box::<F2>), "instance over equal function types")
+    check(@type_id(first(([2]i32{1, 2}))) == @type_id(i32), "inferred generic result")
 
     // functions
-    check(type_id(F1) == type_id(F2), "parameter names don't matter")
-    check(type_id(F1) != type_id(F3), "result type matters")
-    check(type_id(F1) != type_id(F4), "parameters matter")
-    check(type_id(plus) == type_id(F1), "function value and function type")
-    check(type_id(plus) == type_id(minus), "two functions, one signature")
-    check(type_id(fn(a: i64): i64) == type_id(F1), "function type written inline")
-    check(type_id(defaulted) != type_id(F4), "a default argument is part of the type")
+    check(@type_id(F1) == @type_id(F2), "parameter names don't matter") // OPUS-5.5: @type_id (plain form removed)
+    check(@type_id(F1) != @type_id(F3), "result type matters")
+    check(@type_id(F1) != @type_id(F4), "parameters matter")
+    check(@type_id(plus) == @type_id(F1), "function value and function type")
+    check(@type_id(plus) == @type_id(minus), "two functions, one signature")
+    check(@type_id(fn(a: i64): i64) == @type_id(F1), "function type written inline")
+    check(@type_id(defaulted) != @type_id(F4), "a default argument is part of the type")
     check(plus != minus && plus == plus, "function values compare by address")
     box: Box::<F2> = Box::<F1>{v = plus}
     check_int(box.v(1), 2, "instances over equal function types are one type")
 
     // expressions
     c: Count = 1
-    check(type_id(c) == type_id(i64), "variable of an alias type")
-    check(type_id(5) == type_id(i64), "integer literal defaults to i64")
-    check(type_id(2.5) == type_id(f64), "float literal defaults to f64")
-    check(type_id("s") == type_id(string), "string literal")
-    check(type_id(true) == type_id(bool), "bool literal")
-    check(type_id(Box::<i64>{v = 1}) == type_id(Box::<i64>), "generic literal")
-    check(type_id(&c) == type_id(^i64), "address of")
+    check(@type_id(c) == @type_id(i64), "variable of an alias type") // OPUS-5.5: @type_id (plain form removed)
+    check(@type_id(5) == @type_id(i64), "integer literal defaults to i64")
+    check(@type_id(2.5) == @type_id(f64), "float literal defaults to f64")
+    check(@type_id("s") == @type_id(string), "string literal")
+    check(@type_id(true) == @type_id(bool), "bool literal")
+    check(@type_id(Box::<i64>{v = 1}) == @type_id(Box::<i64>), "generic literal")
+    check(@type_id(&c) == @type_id(^i64), "address of")
 
     // any carries the same ids
-    check(id_of(c) == type_id(i64), "any of an alias")
-    check(id_of(Point{x = 1}) == type_id(Point), "any of a named struct")
-    check(id_of(AnonTag{a = 1}) == type_id(AnonTag), "any of an anonymous tagged union")
-    check(id_of(plus) == type_id(F2), "any of a function")
+    check(id_of(c) == @type_id(i64), "any of an alias") // OPUS-5.5: @type_id (plain form removed)
+    check(id_of(Point{x = 1}) == @type_id(Point), "any of a named struct")
+    check(id_of(AnonTag{a = 1}) == @type_id(AnonTag), "any of an anonymous tagged union")
+    check(id_of(plus) == @type_id(F2), "any of a function")
 
     // one type_info entry per type id
-    check(type_info(type_id(F1)) == type_info(type_id(F2)), "equal function types share type_info")
-    check(type_info(type_id(Count)) == type_info(type_id(i64)), "alias shares type_info")
+    check(type_info(@type_id(F1)) == type_info(@type_id(F2)), "equal function types share type_info") // OPUS-5.5: @type_id (plain form removed)
+    check(type_info(@type_id(Count)) == type_info(@type_id(i64)), "alias shares type_info")
 
     // compile time agrees with run time
     @assert(@type_id(Count) == @type_id(i64), "comptime alias")
@@ -136,9 +136,9 @@ fn main(): i32 {
     @assert(@type_id(AnonTag) != @type_id(AnonRaw), "comptime unions")
 
     // across modules
-    check(type_id(Shared) == shared_id(), "named type from another module")
-    check(type_id(SharedAnon) == anon_id(), "anonymous type from another module")
-    check(type_id(SharedAnon) == type_id(AnonS), "anonymous types match across modules")
-    check(type_id(SharedAnonTagged) != type_id(SharedTagged), "imported tagged unions")
+    check(@type_id(Shared) == shared_id(), "named type from another module") // OPUS-5.5: @type_id (plain form removed)
+    check(@type_id(SharedAnon) == anon_id(), "anonymous type from another module")
+    check(@type_id(SharedAnon) == @type_id(AnonS), "anonymous types match across modules")
+    check(@type_id(SharedAnonTagged) != @type_id(SharedTagged), "imported tagged unions")
     return finish()
 }

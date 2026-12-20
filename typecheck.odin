@@ -5,6 +5,7 @@ import "core:slice"
 import "core:strconv"
 import "core:fmt"
 import "core:reflect"
+import "core:strings" // OPUS-5.5: check_exports
 // try global context
 TcContext :: struct {
     in_function: bool,
@@ -113,9 +114,11 @@ assignable :: proc(to, target: TypeId, loc:=#caller_location) -> (TypeId, bool, 
                 return 0, false, fmt.aprintf("rhs doesn't have a concrete/is generic type ({}).", tts(target))
             }
             return to, true, "ok2"
-        } else do return 0, false, fmt.aprintf("Can't coerce type {} to {}", tts(target), tts(to))
+        } else if get_type(target).kind == .UntypedSelector {
+            return 0, false, selector_mismatch(to, target) // OPUS-5.5: `.zz` for an enum without zz (said "Can't coerce type zz to E")
+        } else do return 0, false, fmt.aprintf("Can't use {} as {}.", tts(target), tts(to)) // OPUS-5.5: was "Can't coerce type {} to {}"
     }
-    return 0, false, fmt.aprintf("types {} and {} don't match.", tts(target), tts(to)) 
+    return 0, false, fmt.aprintf("Types {} and {} don't match.", tts(target), tts(to)) // OPUS-5.5: capitalised; now the whole message
 }
 
 //. 100% claude
@@ -166,8 +169,154 @@ coerce_lit_value :: proc(e: ExprId, want: TypeId) {
     if !ok do gala_panicf("compiler bug: literal value no longer fits: {}", msg)
     propagate_type(r, e)
 }
+// OPUS-5.5: integer literals no longer overflow silently.
+//
+// An untyped integer expression (`300`, `-128`, `1 << 40`, `MAX - 1`) is
+// worked out exactly once it gets its final type, and must fit that type:
+// `x: i8 = 300` and `x := 18446744073709551616` are errors, `x: i8 = -128`
+// and `y: u64 = 18446744073709551615` are fine. Like Odin and Go, the whole
+// constant expression is checked, not each literal in it, so `-128` passes
+// for i8 although `128` alone wouldn't. Intermediate values use i128, which
+// holds every i64 and u64 value with room to spare.
+//
+// Expressions that aren't known while compiling (`len(s) + 1`) aren't
+// checked; their arithmetic happens at run time in the chosen type.
+
+// What an untyped integer expression adds up to.
+@(private="file")
+UntypedIntValue :: struct {
+    value:    i128,
+    known:    bool,   // false: not a compile-time value, nothing to check
+    err:      string, // set: the expression itself is invalid (overflow, / 0)
+    err_at:   ExprId,
+}
+
+// Exact value of an integer literal. Hex and binary literals are read as
+// unsigned numbers, so 0xFFFFFFFFFFFFFFFF is 18446744073709551615 and only
+// fits u64 (it used to wrap to -1).
+parse_integer_literal_exact :: proc(text: string) -> (v: i128, ok: bool) {
+    base: i128 = 10
+    digits := text
+    if len(text) > 2 && text[0] == '0' {
+        switch text[1] {
+        case 'x', 'X': base = 16; digits = text[2:]
+        case 'b', 'B': base = 2;  digits = text[2:]
+        }
+    }
+    if len(digits) == 0 do return 0, false
+    for ch in digits {
+        d := i128(hex_digit_val(byte(ch)))
+        if d < 0 || d >= base do return 0, false
+        v = v * base + d
+        if v > i128(max(u64)) do return 0, false // larger than any integer type
+    }
+    return v, true
+}
+
+@(private="file")
+untyped_int_value :: proc(id: ExprId) -> UntypedIntValue {
+    fail :: proc(at: ExprId, msg: string) -> UntypedIntValue {
+        return {err = msg, err_at = at}
+    }
+    // everything stays well inside i128; this only trips on absurd chains
+    LIMIT :: i128(1) << 100
+
+    #partial switch e in get_expr(id) {
+    case Number:
+        if is_float_literal(e.text) do return {}
+        v, ok := parse_integer_literal_exact(e.text)
+        if !ok do return fail(id, fmt.tprintf("Integer literal %s is too large for any integer type (the largest is u64).", e.text))
+        return {value = v, known = true}
+
+    case UnNegative:
+        r := untyped_int_value(e.expr)
+        if r.err != "" || !r.known do return r
+        return {value = -r.value, known = true}
+
+    case SizeOf:
+        if t, has := get_ctx().expr_types[id]; has && !is_generic(t) {
+            return {value = i128(type_size(t)), known = true}
+        }
+        return {}
+
+    case Binop:
+        l := untyped_int_value(e.left)
+        if l.err != "" do return l
+        r := untyped_int_value(e.right)
+        if r.err != "" do return r
+        if !l.known || !r.known do return {}
+        a, b := l.value, r.value
+        res: i128
+        #partial switch e.kind {
+        case .Addition:    res = a + b
+        case .Subtraction: res = a - b
+        case .Multiply:
+            if a != 0 && (abs(a) > LIMIT / max(abs(b), 1)) do return fail(id, "Integer constant is too large.")
+            res = a * b
+        case .Divide, .Modulo:
+            if b == 0 do return fail(id, "Division by zero.")
+            res = a / b if e.kind == .Divide else a % b
+        case .BitAnd: res = a & b
+        case .BitOr:  res = a | b
+        case .BitXor: res = a ~ b
+        case .ShiftLeft, .ShiftRight:
+            if b < 0 || b >= 64 do return fail(id, fmt.tprintf("Shift count %v is out of range (0 to 63).", b))
+            res = a << u64(b) if e.kind == .ShiftLeft else a >> u64(b)
+        case: return {} // comparisons and && || give a bool, not an integer
+        }
+        if abs(res) > LIMIT do return fail(id, "Integer constant is too large.")
+        return {value = res, known = true}
+    }
+    return {} // Len, Ternary (each branch is checked on its own), ...
+}
+
+// The values an integer type can hold. ok is false for non-integer types.
+integer_type_range :: proc(t: TypeId) -> (lo, hi: i128, ok: bool) {
+    #partial switch get_type(t).kind {
+    case .Int_8:  return i128(min(i8)),  i128(max(i8)),  true
+    case .Int16:  return i128(min(i16)), i128(max(i16)), true
+    case .Int32:  return i128(min(i32)), i128(max(i32)), true
+    case .Int64:  return i128(min(i64)), i128(max(i64)), true
+    case .UInt_8, .Byte: return 0, i128(max(u8)),  true
+    case .UInt16: return 0, i128(max(u16)), true
+    case .UInt32: return 0, i128(max(u32)), true
+    case .UInt64: return 0, i128(max(u64)), true
+    }
+    return 0, 0, false
+}
+
+// Called where an untyped integer expression gets its final type `t`.
+check_untyped_int_fits :: proc(t: TypeId, id: ExprId) {
+    own, has := try_expr_ty(id)
+    if !has || get_type(own).kind != .UntypedInteger do return
+    lo, hi, is_int := integer_type_range(t)
+    if !is_int do return // pointers (`p != 0`), floats, `any`: not a range question
+    r := untyped_int_value(id)
+    if r.err != "" do compile_error(get_span(r.err_at), r.err)
+    if !r.known do return
+    if r.value < lo || r.value > hi {
+        compile_error(get_span(id), "%v doesn't fit in %s (%v to %v).", r.value, tts(t), lo, hi)
+    }
+}
+
+// OPUS-5.5: `a := u.name` on a tagged union is fully lowered (tag check plus a
+// runtime panic on the wrong variant), but rejected for now: with this false,
+// the type checker reports such a read. Set it to true to allow them.
+// (Moved here from lower.odin, so every language rule is checked before lowering.)
+ALLOW_UNCHECKED_VARIANT_READS :: false
+
 // ASTRA-6.2 Keep constructed slices concrete and let len() and size_of() adopt the expected type.
+// OPUS-5.5: the entry point checks that an untyped integer fits `t`
+// (check_untyped_int_fits), then settles the types. The parts of one
+// expression (Binop, UnNegative) are settled with settle_type, so the range
+// check sees the whole expression once.
 propagate_type :: proc(t: TypeId, id: ExprId) {
+    check_untyped_int_fits(t, id) // OPUS-5.5: range check before settling
+    settle_type(t, id)
+}
+
+@(private="file")
+settle_type :: proc(t: TypeId, id: ExprId) {
     #partial switch i in get_expr(id) {
     case UnNot, BoolLitFalse, BoolLitTrue, String, Reference, Deref, TakeSlice, SliceFrom,
          Index, FixedSizeArray, SliceLit, Cast, Transmute, // OPUS-5.5: + SliceLit
@@ -184,15 +333,14 @@ propagate_type :: proc(t: TypeId, id: ExprId) {
         }
     }
     case UnNegative: {
-        propagate_type(t, i.expr)
+        settle_type(t, i.expr) // OPUS-5.5: part of the same constant
     }
     case Ternary: { // OPUS-5.5: an untyped `c ? 1 : 2` hands its final type to both branches
         if !is_untyped(expr_ty(id)) do return
         for side in ([2]ExprId{i.then_expr, i.else_expr}) {
             st := expr_ty(side)
             if get_type(st).kind == .UntypedSelector && !can_coerce_to(t, st) {
-                highlight_lines(get_span(side))
-                gala_panic(selector_mismatch(t, st))
+                compile_error(get_span(side), "%s", selector_mismatch(t, st)) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
             }
             propagate_type(t, side)
         }
@@ -201,8 +349,8 @@ propagate_type :: proc(t: TypeId, id: ExprId) {
         own := expr_ty(id)
         if is_bool(own) do return
             if !is_untyped(own) do return // skip if it's been assigned a type
-        propagate_type(t, i.left)
-        propagate_type(t, i.right)
+        settle_type(t, i.left)  // OPUS-5.5: part of the same constant
+        settle_type(t, i.right)
     }
     case Len, SizeOf, Number:
         get_ctx().tc_types[id] = t
@@ -253,7 +401,7 @@ binop :: proc(kind: BinopKind, e1, e2: ExprId, loc:=#caller_location) -> (TypeId
             return t, ok, msg
 
         }
-        else do return 0, false, fmt.aprintf("Can't binop type {} with op {}", tts(t1), kind)
+        else do return 0, false, fmt.aprintf("Can't use `%s` on %s.", ct_op_text(kind), tts(t1)) // OPUS-5.5: operator symbol, not its enum name
     }
         // pointer vs untyped integer (`p != 0`, `0 == p`): comparisons only.
     // can_binop already rejects arithmetic on pointers (is_numeric is false for them)
@@ -262,7 +410,7 @@ binop :: proc(kind: BinopKind, e1, e2: ExprId, loc:=#caller_location) -> (TypeId
     if t1_ptr_t2_int || t1_int_t2_ptr {
         ptr := t1 if t1_ptr_t2_int else t2
         if !can_binop(ptr, kind) {
-            return 0, false, fmt.aprintf("Can't binop type {} with op {}", tts(ptr), kind)
+            return 0, false, fmt.aprintf("Can't use `%s` on %s.", ct_op_text(kind), tts(ptr)) // OPUS-5.5: operator symbol, not its enum name
         }
         t, to, ok, msg := binop_res_ty(kind, ptr)
         // `to` is the pointer type, so the literal becomes a pointer-typed constant
@@ -277,7 +425,7 @@ binop :: proc(kind: BinopKind, e1, e2: ExprId, loc:=#caller_location) -> (TypeId
         en    := t1 if is_enum(t1) else t2
         other := t2 if is_enum(t1) else t1
         if !can_binop(en, kind) {
-            return 0, false, fmt.aprintf("Can't binop type {} with op {}", tts(en), kind)
+            return 0, false, fmt.aprintf("Can't use `%s` on %s.", ct_op_text(kind), tts(en)) // OPUS-5.5: operator symbol, not its enum name
         }
         if !can_coerce_to(en, other) do return 0, false, selector_mismatch(en, other)
         t, to, ok, msg := binop_res_ty(kind, en)
@@ -293,23 +441,21 @@ binop :: proc(kind: BinopKind, e1, e2: ExprId, loc:=#caller_location) -> (TypeId
         return 0, false, fmt.aprintf("{} and {} are different types.", tts(t1), tts(t2))
     }
     if !is_numeric(t1) {
-        highlight_lines(get_span(e1))
-        gala_panicf("Expression is not numeric (got {})", tts(t1));
+        compile_error(get_span(e1), "Expression is not numeric (got {})", tts(t1)); // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
     }
     if !is_numeric(t2) {
-        highlight_lines(get_span(e2))
-        gala_panicf("Expression is not numeric (got {})", tts(t2));
+        compile_error(get_span(e2), "Expression is not numeric (got {})", tts(t2)); // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
     }
     
     r: TypeId = 0
     if is_untyped(t1) && !is_untyped(t2) {
         if is_integer(t2) && get_type(t1).kind == .UntypedFloat {
-            return 0, false, fmt.aprintf("Can't binop Untyped Float (lhs) to {} (rhs) ", tts(r))
+            return 0, false, fmt.aprintf("Can't use `%s` on a float literal and %s.", ct_op_text(kind), tts(t2)) // OPUS-5.5: printed tts(r) while r was still 0
         }
         r = t2
     } else if is_untyped(t2) && !is_untyped(t1) {
         if is_integer(t1) && get_type(t2).kind == .UntypedFloat {
-            return 0, false, fmt.aprintf("Can't binop Untyped Float (rhs) to {} (lhs) ", tts(r))
+            return 0, false, fmt.aprintf("Can't use `%s` on %s and a float literal.", ct_op_text(kind), tts(t1)) // OPUS-5.5: printed tts(r) while r was still 0
         }
         r = t1
     } else if is_untyped(t1) && is_untyped(t2) {
@@ -319,10 +465,10 @@ binop :: proc(kind: BinopKind, e1, e2: ExprId, loc:=#caller_location) -> (TypeId
             r = intern_type({kind=.UntypedInteger})
         }
     } else {
-        return 0, false, fmt.aprintf("can't compare {} and {}", tts(t1), tts(t2))
+        return 0, false, fmt.aprintf("Can't use `%s` on %s and %s; convert one with cast.", ct_op_text(kind), tts(t1), tts(t2)) // OPUS-5.5: said "compare" for every operator
     }
     if !can_binop(r, kind) {
-        return 0, false, fmt.aprintf("Can't binop type {} with op {}", tts(r), kind)
+        return 0, false, fmt.aprintf("Can't use `%s` on %s.", ct_op_text(kind), tts(r)) // OPUS-5.5: operator symbol, not its enum name
     }
     // t, to, ok, msg := binop_res_ty(kind, t1)
     t, to, ok, msg := binop_res_ty(kind, r)
@@ -368,8 +514,7 @@ instantiate_generic_fn :: proc(template: TypeId, ty_args, args: []TypeId, explic
     bindings: map[TypeId]TypeId
     ok, msg := solve_generic_bindings(template, ty_args, args, explicit_only, &bindings)
     if !ok {
-        highlight_lines(span)
-        gala_panicf("Generic bindings error: {}.", msg)
+        compile_error(span, "Generic bindings error: {}.", msg) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
     }
 
     // reuse an instance with identical bindings
@@ -395,8 +540,7 @@ instantiate_generic_fn :: proc(template: TypeId, ty_args, args: []TypeId, explic
     // ASTRA-6.2 FIX: Queue each new instance once and diagnose unbounded specialization,
     key := len(temp.instances) - 1
     if c.generic_depth >= 128 {
-        highlight_lines(span)
-        gala_panic("Generic function instantiation depth exceeds 128.")
+        compile_error(span, "Generic function instantiation depth exceeds 128.") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
     }
     append(&c.pending_functions, {template, key, c.generic_depth + 1})
     return key
@@ -415,7 +559,7 @@ ty_has_generic :: proc(id: TypeId) -> (TypeId, bool) {
     }
     case .UInt64, .UInt32, .UInt16, .UInt_8,
          .Int64,.Int32,.Int16,.Int_8,
-         .Flt64,.Flt32,.Flt16,.Flt_8,
+         .Flt64,.Flt32, // OPUS-5.5: f16 / f8 removed
          .Rune, .Byte, .Bool, .Any, .Void: 
         return 0, false
     case .Slice: return ty_has_generic(t.slice.type)
@@ -479,7 +623,7 @@ ty_fill_from_generics :: proc(g: TypeId, bindings: map[TypeId]TypeId) -> TypeId 
     }
     case .UInt64, .UInt32, .UInt16, .UInt_8,
          .Int64,.Int32,.Int16,.Int_8,
-         .Flt64,.Flt32,.Flt16,.Flt_8,
+         .Flt64,.Flt32, // OPUS-5.5: f16 / f8 removed
          .Rune,.Byte,.Bool, .Any, .Void: 
         return g
     case .Slice:
@@ -918,8 +1062,7 @@ tc_arg_against :: proc(f: FnCall, call_idx: int, want: TypeId) {
     a := f.args[call_idx]
     t, ok, msg := assignable(want, expr_ty(a.expr))
     if !ok {
-        highlight_lines(expr_span(a.expr))
-        gala_panicf("Failed to tc fn call (arg {}): {}", call_idx, msg)
+        compile_error(expr_span(a.expr), "Argument {}: {}", call_idx + 1, msg) // OPUS-5.5: was "Failed to tc fn call (arg {0-based}): ..."
     }
     propagate_type(t, a.expr)
 }
@@ -947,22 +1090,18 @@ tc_generic_inst_head :: proc(id: ExprId) -> (template: TypeId, explicit: []TypeI
     tt := expr_ty(gi.target)
     tty := get_type(tt)
     if tty.kind != .Function || !tty.fn.is_generic {
-        highlight_lines(get_span(gi.target))
-        gala_panicf("Type arguments can only be given to a generic function (got {}).", tts(tt))
+        compile_error(get_span(gi.target), "Type arguments can only be given to a generic function (got {}).", tts(tt)) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
     }
     n := len(tty.fn.type_args)
     if len(gi.type_arg_ids) > n {
-        highlight_lines(get_span(id))
-        gala_panicf("This function takes {} explicit type argument(s), got {}.", n, len(gi.type_arg_ids))
+        compile_error(get_span(id), "This function takes {} explicit type argument(s), got {}.", n, len(gi.type_arg_ids)) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
     }
     for a, i in gi.type_arg_ids {
         if !is_concrete_type(a) {
-            highlight_lines(get_span(id))
-            gala_panicf("Type argument {} ({}) must be a concrete type.", i, tts(a))
+            compile_error(get_span(id), "Type argument {} ({}) must be a concrete type.", i, tts(a)) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
         if is_untyped(a) || is_void(a) {
-            highlight_lines(get_span(id))
-            gala_panicf("Can't use {} as a type argument.", tts(a))
+            compile_error(get_span(id), "Can't use {} as a type argument.", tts(a)) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
     }
     return tt, gi.type_arg_ids
@@ -1017,14 +1156,12 @@ tc_fn_call :: proc(id: ExprId) {
     tc_expr(f.target)
     tid := expr_ty(f.target)
     if _, has := get_ctx().tc_types[f.target]; !has {
-        highlight_lines(get_span(f.target))
         debugln("callee expr:", get_expr(f.target))
-        gala_panicf("compiler bug: call target was never typechecked (expr {}).", f.target)
+        compile_error(get_span(f.target), "compiler bug: call target was never typechecked (expr {}).", f.target) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
     }
     ct := get_type(tid)
     if ct.kind != .Function {
-        highlight_lines(get_span(f.target))
-        gala_panicf("Can't call a value of type {}.", tts(tid))
+        compile_error(get_span(f.target), "Can't call a value of type {}.", tts(tid)) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
     }
     fn := ct.fn
     if fn.is_generic {
@@ -1074,8 +1211,7 @@ tc_lit_value :: proc(e: ExprId, want: TypeId, span: Span, what: string) {
     tc_expr(e)
     t, ok, msg := assignable(want, expr_ty(e))
     if !ok {
-        highlight_lines(span)
-        gala_panicf("{} error: {}.", what, msg)
+        compile_error(span, "{} error: {}.", what, msg) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
     }
     propagate_type(t, e)
 }
@@ -1089,16 +1225,14 @@ tc_struct_lit :: proc(lit: AggregateLit, t: TypeId, span: Span) {
         for n, f in lit.fields {
             idx, found := find_field(fields, n)
             if !found {
-                highlight_lines(f.span)
-                gala_panicf("Struct \"{}\" has no field \"{}\".", tts(t), n)
+                compile_error(f.span, "Struct \"{}\" has no field \"{}\".", tts(t), n) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
             }
             tc_lit_value(f.expr, fields[idx].type, f.span, "Struct")
         }
         if len(lit.fields) != len(fields) {
             for sf in fields {
                 if sf.name not_in lit.fields {
-                    highlight_lines(span)
-                    gala_panicf("Missing field \"{}\" in literal of struct \"{}\".", sf.name, tts(t))
+                    compile_error(span, "Missing field \"{}\" in literal of struct \"{}\".", sf.name, tts(t)) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
                 }
             }
         }
@@ -1107,8 +1241,7 @@ tc_struct_lit :: proc(lit: AggregateLit, t: TypeId, span: Span) {
 
     // positional (also covers `Foo{}`)
     if len(lit.positional) != len(fields) {
-        highlight_lines(span)
-        gala_panicf("Struct \"{}\" has {} fields, got {}.", tts(t), len(fields), len(lit.positional))
+        compile_error(span, "Struct \"{}\" has {} fields, got {}.", tts(t), len(fields), len(lit.positional)) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
     }
     for e, index in lit.positional {
         tc_lit_value(e.expr, fields[index].type, e.span, "Struct")
@@ -1120,14 +1253,12 @@ tc_struct_lit :: proc(lit: AggregateLit, t: TypeId, span: Span) {
 tc_union_lit :: proc(lit: AggregateLit, t: TypeId, span: Span) {
     fields := get_type(t).union_fields
     if len(lit.fields) != 1 || len(lit.positional) != 0 {
-        highlight_lines(span)
-        gala_panicf("A union literal must set exactly one field by name.")
+        compile_error(span, "A union literal must set exactly one field by name.") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
     }
     for n, f in lit.fields {
         idx, found := find_field(fields, n)
         if !found {
-            highlight_lines(f.span)
-            gala_panicf("Union \"{}\" has no field \"{}\".", tts(t), n)
+            compile_error(f.span, "Union \"{}\" has no field \"{}\".", tts(t), n) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
         tc_lit_value(f.expr, fields[idx].type, f.span, "Union")
     }
@@ -1148,8 +1279,7 @@ tc_aggregate_lit :: proc(id: ExprId) {
     }
 
     if is_generic(t) {
-        highlight_lines(span)
-        gala_panicf("Generic struct \"{}\" needs type arguments in a literal.", tts(t))
+        compile_error(span, "Generic struct \"{}\" needs type arguments in a literal.", tts(t)) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
     }
 
     #partial switch get_type(t).kind {
@@ -1161,8 +1291,7 @@ tc_aggregate_lit :: proc(id: ExprId) {
         }
     case .Union:  tc_union_lit(lit, t, span)
     case:
-        highlight_lines(span)
-        gala_panicf("Aggregate literal type can't be {}.", tts(t))
+        compile_error(span, "Aggregate literal type can't be {}.", tts(t)) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
     }
     ctx.tc_types[id] = t
 }
@@ -1192,24 +1321,20 @@ instantiate_struct :: proc(template: TypeId, args: []TypeId, span: Span) -> Type
     struct_instantiation_depth += 1
     defer struct_instantiation_depth -= 1
     if struct_instantiation_depth > 128 {
-        highlight_lines(span)
-        gala_panic("Generic structure instantiation depth exceeded.")
+        compile_error(span, "Generic structure instantiation depth exceeded.") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
     }
     c := get_ctx()
     tmpl, has := &c.struct_templates[template]
     if !has {
-        highlight_lines(span)
-        gala_panicf("\"{}\" is not a generic struct.", tts(template))
+        compile_error(span, "\"{}\" is not a generic struct.", tts(template)) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
     }
     if len(args) != len(tmpl.params) {
-        highlight_lines(span)
-        gala_panicf("Struct \"{}\" takes {} type argument(s), got {}.",
+        compile_error(span, "Struct \"{}\" takes {} type argument(s), got {}.", // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
             get_type(template).name, len(tmpl.params), len(args))
     }
     for a in args {
         if is_untyped(a) || is_void(a) {
-            highlight_lines(span)
-            gala_panicf("Can't use {} as a type argument.", tts(a))
+            compile_error(span, "Can't use {} as a type argument.", tts(a)) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
     }
 
@@ -1217,8 +1342,7 @@ instantiate_struct :: proc(template: TypeId, args: []TypeId, span: Span) -> Type
     if slice.equal(args, tmpl.params) do return template
     // ASTRA-6.2 FIX: Never specialize incomplete fields under different recursive arguments,
     if len(get_type(template).structure.fields) == 0 {
-        highlight_lines(span)
-        gala_panic("Recursive generic field must use the declaring type parameters.")
+        compile_error(span, "Recursive generic field must use the declaring type parameters.") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
     }
 
     // args are interned/nominal TypeIds, so id equality is enough
@@ -1233,8 +1357,7 @@ instantiate_struct :: proc(template: TypeId, args: []TypeId, span: Span) -> Type
     for p, i in tmpl.params {
         _, ok, msg := unify(p, args[i], &bindings)
         if !ok {
-            highlight_lines(span)
-            gala_panicf("Struct type argument {}: {}", i, msg)
+            compile_error(span, "Struct type argument {}: {}", i, msg) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
     }
 
@@ -1296,18 +1419,15 @@ tc_expr :: proc(id: ExprId) {
             union_ty := get_type(expr_ty(value))
             // OPUS-5.5: a C union has no tag to compare
             if union_ty.kind == .Union && get_type(expr_ty(sel)).kind == .UntypedSelector {
-                highlight_lines(span)
-                gala_panicf("`== .{}` needs a tagged union (`union Name tagged {{ ... }}`); a C union doesn't know which field it holds.", get_type(expr_ty(sel)).name)
+                compile_error(span, "`== .{}` needs a tagged union (`union Name tagged {{ ... }}`); a C union doesn't know which field it holds.", get_type(expr_ty(sel)).name) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
             }
             if !is_tagged_union(union_ty) || get_type(expr_ty(sel)).kind != .UntypedSelector do continue
             if i.kind != .Equal && i.kind != .NotEqual {
-                highlight_lines(span)
-                gala_panic("A variant test requires == or !=.")
+                compile_error(span, "A variant test requires == or !=.") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
             }
             tag_ty := union_ty.structure.fields[0].type
             if !can_coerce_to(tag_ty, expr_ty(sel)) {
-                highlight_lines(get_span(sel))
-                gala_panicf("Unknown variant {} for {}.", get_type(expr_ty(sel)).name, union_ty.name)
+                compile_error(get_span(sel), "Unknown variant {} for {}.", get_type(expr_ty(sel)).name, union_ty.name) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
             }
             propagate_type(tag_ty, sel)
             ctx.tc_types[id] = bool_ty()
@@ -1315,8 +1435,7 @@ tc_expr :: proc(id: ExprId) {
         }
         ty, ok, msg := binop(i.kind, i.left, i.right)
         if !ok {
-            highlight_lines(span)
-            gala_panic("Failed binop:", msg)
+            compile_error(span, msg) // OPUS-5.5: was "Failed binop: " + msg
         }
         // if it's a bool, it can be something like "1 == len(s)", where both are untyped
         // propagating down a "bool" wouldn't work, so we check if they're untyped numbers,
@@ -1353,8 +1472,7 @@ tc_expr :: proc(id: ExprId) {
         t := expr_ty(i.target)
         k := get_type(t).kind
         if k != .Slice && k != .String && k != .FixedSizeArray {
-            highlight_lines(get_span_expr(id))
-            gala_panicf("Can't take len of an expression of type %s.", tts(t))
+            compile_error(get_span_expr(id), "Can't take len of an expression of type %s.", tts(t)) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
         // ASTRA-6.2 len() is an untyped integer for every supported collection.
         ctx.tc_types[id] = intern_type({kind=.UntypedInteger})
@@ -1364,26 +1482,23 @@ tc_expr :: proc(id: ExprId) {
         if !syntactic && !i.names_type {
             ex := i.expr.(ExprId)
             tc_expr(ex)
-            require_typed_value(ex, "take the type_id")   // was "take the size_of"
+            require_typed_value(ex, "take the @type_id") // OPUS-5.5: only @type_id exists
             // type_id(1) is i64, like `x := 1`. Lowering reads the type from
             // expr_types, same as for the type form.
             t, ok, msg := get_assignable_default_type(expr_ty(ex))
             // ASTRA 6.2 FIX: Report invalid default type inference as a source error.
             if !ok {
-                highlight_lines(span)
-                gala_panicf("{}", msg)
+                compile_error(span, "{}", msg) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
             }
             ctx.expr_types[id] = t                         // was ctx.tc_types[id]
         }
         // type_id(int) / type_id(Foo): the resolver already stored the type
         t, has := ctx.expr_types[id]
         if !has {
-            highlight_lines(span)
-            gala_panic("type_id: no type was resolved")
+            compile_error(span, "type_id: no type was resolved") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
         if !is_concrete_type(t) {
-            highlight_lines(span)
-            gala_panicf("Can't take the type_id of non-concrete type {}.", tts(t))
+            compile_error(span, "Can't take the @type_id of non-concrete type {}.", tts(t)) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
         ctx.tc_types[id] = intern_type(Type{kind=.UntypedInteger})
     }
@@ -1392,14 +1507,13 @@ tc_expr :: proc(id: ExprId) {
         if !syntactic && !i.names_type {
             ex := i.expr.(ExprId)
             tc_expr(ex)
-            require_typed_value(ex, "take the size_of")
+            require_typed_value(ex, "take the @size_of") // OPUS-5.5: only @size_of exists
             // size_of(1) is i64, like `x := 1`. Codegen reads the type from
             // here, same as for the type form.
             t, ok, msg := get_assignable_default_type(expr_ty(ex))
             // ASTRA 6.2 FIX: Report invalid default type inference as a source error.
             if !ok {
-                highlight_lines(span)
-                gala_panicf("{}", msg)
+                compile_error(span, "{}", msg) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
             }
             ctx.expr_types[id] = t
         }
@@ -1411,8 +1525,7 @@ tc_expr :: proc(id: ExprId) {
         t := expr_ty(i.expr)
         r, ok, err := assignable(ty_from_name("i64"), t)
         if !ok {
-            highlight_lines(get_span_expr(id))
-            gala_panicf("`type_info` takes an i64 type id, got %s (%s).", tts(t), err)
+            compile_error(get_span_expr(id), "`type_info` takes an i64 type id, got %s (%s).", tts(t), err) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
         propagate_type(r, i.expr)
         // ASTRA 6.2 FIX: Reuse the type resolved in the expression scope.
@@ -1425,8 +1538,7 @@ tc_expr :: proc(id: ExprId) {
         template_ty, explicit := tc_generic_inst_head(id)
         n := len(get_type(template_ty).fn.type_args)
         if len(explicit) != n {
-            highlight_lines(span)
-            gala_panicf("Instantiating a generic function without calling it needs all {} type argument(s), got {}. Call it to infer the rest.",
+            compile_error(span, "Instantiating a generic function without calling it needs all {} type argument(s), got {}. Call it to infer the rest.", // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
                 n, len(explicit))
         }
         key := instantiate_generic_fn(template_ty, explicit, nil, true, span)
@@ -1439,12 +1551,10 @@ tc_expr :: proc(id: ExprId) {
         if _, is_sym := get_expr(i.target).(Symbol); is_sym {
             if tid, names_type := ctx.expr_types[i.target]; names_type {
                 if !is_enum(tid) {
-                    highlight_lines(span)
-                    gala_panicf("Can't access \"{}\" on type {}, only enums have members.", i.field, tts(tid))
+                    compile_error(span, "Can't access \"{}\" on type {}, only enums have members.", i.field, tts(tid)) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
                 }
                 if _, found := enum_variant_value(tid, i.field); !found {
-                    highlight_lines(span)
-                    gala_panicf("Enum {} has no variant \"{}\".", tts(tid), i.field)
+                    compile_error(span, "Enum {} has no variant \"{}\".", tts(tid), i.field) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
                 }
                 ctx.tc_types[id] = tid
                 return
@@ -1455,12 +1565,10 @@ tc_expr :: proc(id: ExprId) {
         if i.unpack_count != 0 {
             record := get_type(tid)
             if !is_result_record(record) {
-                highlight_lines(span)
-                gala_panic("Expected a multiple-result value to unpack.")
+                compile_error(span, "Expected a multiple-result value to unpack.") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
             }
             if len(record.structure.fields) != i.unpack_count {
-                highlight_lines(span)
-                gala_panicf("Unpack target count does not match the {} returned values.", len(record.structure.fields))
+                compile_error(span, "Unpack target count does not match the {} returned values.", len(record.structure.fields)) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
             }
         }
         if is_tagged_union(get_type(tid)) {
@@ -1468,13 +1576,17 @@ tc_expr :: proc(id: ExprId) {
             variants := get_type(representation[1].type).union_fields
             index, exists := find_field(variants, i.field)
             if !exists {
-                highlight_lines(span)
-                gala_panicf("Tagged union {} has no variant {}.", tts(tid), i.field)
+                compile_error(span, "Tagged union {} has no variant {}.", tts(tid), i.field) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
             }
             // OPUS-5.5: was always an {ok, value} struct. Now:
             //   a := u.name       -> the variant's type (runtime check in lowering)
             //   a, ok := u.name   -> a two-result record (value, ok), unpacked like a call
             if i.variant_read != .With_Ok {
+                // OPUS-5.5: the gate, here so no language rule is left for
+                // lowering (it used to collect these and report them there)
+                if i.variant_read == .Assert && !ALLOW_UNCHECKED_VARIANT_READS {
+                    compile_error(span, "Reading a tagged union variant without `ok` isn't enabled yet. Use `value, ok := u.name`, or `switch v := u`.")
+                }
                 ctx.tc_types[id] = variants[index].type
                 return
             }
@@ -1486,13 +1598,11 @@ tc_expr :: proc(id: ExprId) {
         }
         // OPUS-5.5: `a, ok := s.field` on anything but a tagged union
         if i.variant_read == .With_Ok {
-            highlight_lines(span)
-            gala_panicf("`a, ok := x.{}` needs x to be a tagged union (`union Name tagged {{ ... }}`), got {}.", i.field, tts(tid))
+            compile_error(span, "`a, ok := x.{}` needs x to be a tagged union (`union Name tagged {{ ... }}`), got {}.", i.field, tts(tid)) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
         fields, ok := struct_fields(tid)
         if !ok {
-            highlight_lines(span)
-            gala_panicf("Can't access field \"{}\" of type {}.", i.field, tts(tid))
+            compile_error(span, "Can't access field \"{}\" of type {}.", i.field, tts(tid)) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
         found := false
         for f in fields {
@@ -1503,8 +1613,7 @@ tc_expr :: proc(id: ExprId) {
             }
         }
         if !found {
-            highlight_lines(span)
-            gala_panicf("Can't find field \"{}\" in type {}.", i.field, tts(tid))
+            compile_error(span, "Can't find field \"{}\" in type {}.", i.field, tts(tid)) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
     }
     case AggregateLit: tc_aggregate_lit(id)
@@ -1517,60 +1626,61 @@ tc_expr :: proc(id: ExprId) {
         tc_expr(i.target)
         t, aok, msg := get_assignable_default_type(expr_ty(i.target))
         if !aok {
-            highlight_lines(get_span(i.target))
-            gala_panicf("Default type error (since target is untyped): {}.", msg)
+            compile_error(get_span(i.target), "Default type error (since target is untyped): {}.", msg) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
         propagate_type(t, i.target)
         if! can_transmute_to(expr_ty(i.target), to) {
-            highlight_lines(span)
-            gala_panicf("Can't transmute expression of type {} to {}.", tts(expr_ty(i.target)), tts(to))
+            compile_error(span, "Can't transmute expression of type {} to {}.", tts(expr_ty(i.target)), tts(to)) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
         ctx.tc_types[id] = to
     }
     case Cast: {
         to, ok := ctx.expr_types[id]; assert(ok)
         tc_expr(i.target)
-        t, aok, msg := get_assignable_default_type(expr_ty(i.target))
-        if !aok {
-            highlight_lines(get_span(i.target))
-            gala_panicf("Default type error (since target is untyped): {}.", msg)
+        // OPUS-5.5: `cast(u64)14695981039346656037` converts the untyped
+        // integer straight to the integer type it's cast to, so it is range
+        // checked against that type (like Odin): `cast(u8)300` is an error.
+        // It used to become i64 first, which wrapped large u64 values.
+        _, _, to_is_int := integer_type_range(to)
+        if get_type(expr_ty(i.target)).kind == .UntypedInteger && to_is_int {
+            propagate_type(to, i.target)
+        } else {
+            t, aok, msg := get_assignable_default_type(expr_ty(i.target))
+            if !aok {
+                compile_error(get_span(i.target), "Default type error (since target is untyped): {}.", msg)
+            }
+            propagate_type(t, i.target)
         }
-        propagate_type(t, i.target)
         if !can_cast_to(expr_ty(i.target), to) {
-            highlight_lines(span)
-            gala_panicf("can't cast form type {} to {}.", tts(expr_ty(i.target)), tts(to))
+            compile_error(span, "Can't cast from type {} to {}.", tts(expr_ty(i.target)), tts(to)) // OPUS-5.5: was "can't cast form type"
         }
         ctx.tc_types[id] = to
     }
     case Symbol: {
         if _, names_type := ctx.expr_types[id]; names_type {
-            highlight_lines(span)
-            gala_panicf("\"{}\" is a type, not a value.", i.name)
+            compile_error(span, "\"{}\" is a type, not a value.", i.name) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
         oid := expr_obj(id)
         o := get_obj(oid);
         if o.type == nil { // ??? shouldn't happen at all
-            highlight_lines(span)
             debugln(i)
-            panic("yeah.")
+            compile_error(span, "compiler bug: \"%s\" has no type.", i.name) // OPUS-5.5: was panic("yeah.")
         }
         if ok, msg := can_use_object(oid); !ok && false {
-            highlight_lines(span)
-            gala_panicf("Can't use object: {}.", msg)
+            compile_error(span, "Can't use object: {}.", msg) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
         ctx.tc_types[id] = o.type.(TypeId)
     }
     case FnCall: tc_fn_call(id)
     case Reference: {
+        reject_variant_projection(i.expr, "take the address of a variant") // OPUS-5.5
         tc_expr(i.expr);
         t := expr_ty(i.expr)
         if !can_reference(t) {
-            highlight_lines(span);
-            gala_panicf("can't take reference of expr off type type {}.", tts(t))
+            compile_error(span, "can't take reference of expr off type type {}.", tts(t)) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
         if ok, r := expr_has_address(i.expr); !ok {
-            highlight_lines(span);
-            gala_panicf("can't take reference of expr: {}.", r)
+            compile_error(span, "can't take reference of expr: {}.", r) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
         ctx.tc_types[id] = intern_type({kind=.Pointer, ptr=t})
     }
@@ -1578,8 +1688,7 @@ tc_expr :: proc(id: ExprId) {
         tc_expr(i.expr);
         t := expr_ty(i.expr)
         if !can_dereference(t) {
-            highlight_lines(span);
-            gala_panicf("can't dereference of expr off type type {}.", tts(t))
+            compile_error(span, "can't dereference of expr off type type {}.", tts(t)) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
         assert(get_type(t).kind == .Pointer)
         ctx.tc_types[id] = get_type(t).ptr
@@ -1593,17 +1702,14 @@ tc_expr :: proc(id: ExprId) {
         msg: string
         index_ty, ok, msg = get_assignable_default_type(index_ty)
         if !ok {
-            highlight_lines(get_span(i.index))
-            gala_panicf("Index error:", msg)
+            compile_error(get_span(i.index), "Index error:", msg) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
         propagate_type(index_ty, i.index)
         if !can_be_indexed(target_ty) {
-            highlight_lines(get_span(i.target));
-            gala_panicf("expression of type {} can't be indexed.", tts(target_ty))
+            compile_error(get_span(i.target), "expression of type {} can't be indexed.", tts(target_ty)) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
         if !is_valid_index_type(index_ty) {
-            highlight_lines(get_span(i.index));
-            gala_panicf("expression of type {} can't be used as an index.", tts(index_ty))
+            compile_error(get_span(i.index), "expression of type {} can't be used as an index.", tts(index_ty)) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
         t := get_indexable_type(target_ty)
         ctx.tc_types[id] = t
@@ -1618,8 +1724,7 @@ tc_expr :: proc(id: ExprId) {
             tc_expr(el)
             r, ok, err := assignable(elem_ty, expr_ty(el))
             if !ok {
-                highlight_lines(get_span(el))
-                gala_panicf("Array element type mismatch: %s (expected %s, got %s).",
+                compile_error(get_span(el), "Array element type mismatch: %s (expected %s, got %s).", // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
                     err, tts(elem_ty), tts(expr_ty(el)))
             }
             propagate_type(r, el)
@@ -1640,8 +1745,7 @@ tc_expr :: proc(id: ExprId) {
             tc_expr(el)
             r, ok, err := assignable(elem_ty, expr_ty(el))
             if !ok {
-                highlight_lines(get_span(el))
-                gala_panicf("Slice element type mismatch: %s (expected %s, got %s).",
+                compile_error(get_span(el), "Slice element type mismatch: %s (expected %s, got %s).", // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
                     err, tts(elem_ty), tts(expr_ty(el)))
             }
             propagate_type(r, el)
@@ -1653,29 +1757,23 @@ tc_expr :: proc(id: ExprId) {
         tc_expr(i.pointer)
         elem, typed_pointer := deref_type(expr_ty(i.pointer))
         if !typed_pointer {
-            highlight_lines(get_span(i.pointer))
-            gala_panic("@slice needs a typed pointer (^T) as its first argument.")
+            compile_error(get_span(i.pointer), "@slice needs a typed pointer (^T) as its first argument.") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
         tc_expr(i.count)
         count_ty := ty_from_name("u64")
         _, ok, _ := assignable(count_ty, expr_ty(i.count))
         if !ok {
-            highlight_lines(get_span(i.count))
-            gala_panic("@slice needs a u64 element count.")
+            compile_error(get_span(i.count), "@slice needs a u64 element count.") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
         // Check literal spelling without interpreting a high-bit u64 as an i64.
         #partial switch count in get_expr(i.count) {
         case UnNegative:
             if is_untyped(expr_ty(i.count)) {
-                highlight_lines(get_span(i.count))
-                gala_panic("@slice element count cannot be negative.")
-            }
-        case Number:
-            if _, fits := strconv.parse_u64_maybe_prefixed(count.text); !fits {
-                highlight_lines(get_span(i.count))
-                gala_panic("@slice element count exceeds u64.")
+                compile_error(get_span(i.count), "@slice element count cannot be negative.") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
             }
         }
+        // OPUS-5.5: a literal larger than u64 is caught by the general range
+        // check in propagate_type (was a separate strconv test here)
         propagate_type(count_ty, i.count)
         ctx.tc_types[id] = intern_type(Type{kind=.Slice, slice={type=elem}})
     }
@@ -1684,8 +1782,7 @@ tc_expr :: proc(id: ExprId) {
         target_ty := expr_ty(i.target)
 
         if !is_array_type(target_ty) {
-            highlight_lines(get_span(i.target))
-            gala_panicf("Can't slice a value of type %s.", tts(target_ty))
+            compile_error(get_span(i.target), "Can't slice a value of type %s.", tts(target_ty)) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
 
         if !i.empty_start do tc_index_expr(i.start)
@@ -1704,8 +1801,7 @@ tc_expr :: proc(id: ExprId) {
         tc_expr(i.expr)
         t := expr_ty(i.expr)
         if !is_numeric(t) {
-            highlight_lines(get_span_expr(id))
-            gala_panicf("Can't negate an expression of type %s.", tts(t))
+            compile_error(get_span_expr(id), "Can't negate an expression of type %s.", tts(t)) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
         get_ctx().tc_types[id] = t
     }
@@ -1713,16 +1809,14 @@ tc_expr :: proc(id: ExprId) {
         tc_expr(i.expr)
         t := expr_ty(i.expr)
         if get_type(t).kind != .Bool {
-            highlight_lines(get_span_expr(id))
-            gala_panicf("`!` needs a bool, got %s.", tts(t))
+            compile_error(get_span_expr(id), "`!` needs a bool, got %s.", tts(t)) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
         get_ctx().tc_types[id] = ty_from_name("bool")
     }
     case Ternary: { // OPUS-5.5
         tc_expr(i.cond)
         if !is_bool(expr_ty(i.cond)) {
-            highlight_lines(get_span(i.cond))
-            gala_panicf("The condition of `? :` must be a bool, got %s.", tts(expr_ty(i.cond)))
+            compile_error(get_span(i.cond), "The condition of `? :` must be a bool, got %s.", tts(expr_ty(i.cond))) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
         tc_expr(i.then_expr)
         tc_expr(i.else_expr)
@@ -1745,8 +1839,7 @@ tc_expr :: proc(id: ExprId) {
                 t, ok, msg = assignable(a.ty, expr_ty(a.expr))
             }
             if !ok {
-                highlight_lines(get_span(a.obj))
-                gala_panicf("Default argument error: \"{}\": {}.", a.name, msg)
+                compile_error(get_span(a.obj), "Default argument error: \"{}\": {}.", a.name, msg) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
             }
             propagate_type(t, a.expr)
             if a.inferred {
@@ -1763,8 +1856,7 @@ tc_expr :: proc(id: ExprId) {
         tctx = ptcxt
 
         if !is_void(ret_ty) && !tc_stmts_return(i.block.stmts) {
-            highlight_lines(span)
-            gala_panicf("function literal returns {} but not every path returns a value.", tts(ret_ty))
+            compile_error(span, "function literal returns {} but not every path returns a value.", tts(ret_ty)) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
         debugln("TY", get_type(tyid))
         ctx.tc_types[id] = tyid
@@ -1786,16 +1878,14 @@ tc_index_expr :: proc(idx: ExprId) {
 
     if is_untyped(t) {
         if get_type(t).kind != .UntypedInteger {
-            highlight_lines(get_span(idx))
-            gala_panic("Array index must be an integer.")
+            compile_error(get_span(idx), "Array index must be an integer.") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
         t = ty_from_name("i64")
         propagate_type(t, idx)
     }
     if !is_valid_index_type(t) {
 
-        highlight_lines(get_span(idx))
-        gala_panicf("Can't use type %s to index an array.", tts(t))
+        compile_error(get_span(idx), "Can't use type %s to index an array.", tts(t)) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
     }
 }
 // copied from old galayalang
@@ -1815,8 +1905,7 @@ ternary_type :: proc(id: ExprId, t: Ternary) -> TypeId {
     tb := expr_ty(b)
     for side in ([2]ExprId{a, b}) {
         if is_void(expr_ty(side)) {
-            highlight_lines(get_span(side))
-            gala_panic("A branch of `? :` must produce a value.")
+            compile_error(get_span(side), "A branch of `? :` must produce a value.") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
     }
     if types_equal(ta, tb) do return ta
@@ -1828,8 +1917,7 @@ ternary_type :: proc(id: ExprId, t: Ternary) -> TypeId {
         literal := a if ua else b
         r, ok, msg := assignable(typed, expr_ty(literal))
         if !ok {
-            highlight_lines(get_span(id))
-            gala_panicf("The branches of `? :` don't match: %s", msg)
+            compile_error(get_span(id), "The branches of `? :` don't match: %s", msg) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
         propagate_type(r, literal)
         return r
@@ -1842,24 +1930,34 @@ ternary_type :: proc(id: ExprId, t: Ternary) -> TypeId {
             return ta // both checked against the real enum in propagate_type
         }
     }
-    highlight_lines(get_span(id))
-    gala_panicf("The branches of `? :` have different types: %s and %s.", tts(ta), tts(tb))
+    compile_error(get_span(id), "The branches of `? :` have different types: %s and %s.", tts(ta), tts(tb)) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
 }
 
 require_typed_value :: proc(id: ExprId, action: string) {
     #partial switch get_type(expr_ty(id)).kind {
 
     case .UntypedStruct: {
-        highlight_lines(get_span(id))
-        gala_panicf("Can't %s an untyped struct: it has no type.", action)
+        compile_error(get_span(id), "Can't %s an untyped struct: it has no type.", action) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
     }
     case .Void: {
-        highlight_lines(get_span(id))
-        gala_panicf("Can't %s an expression with no value.", action)
+        compile_error(get_span(id), "Can't %s an expression with no value.", action) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
 
     }
     }
 }
+// OPUS-5.5: `&u.name` and `u.name = v` on a tagged union are errors of their
+// own (a projection is read-only). They are checked before the operand is
+// type checked as a read, so this message comes first rather than the gate on
+// single-value reads (ALLOW_UNCHECKED_VARIANT_READS): these aren't reads.
+reject_variant_projection :: proc(target: ExprId, action: string) {
+    fa, is_access := get_expr(target).(FieldAccess)
+    if !is_access || fa.variant_read != .Assert do return
+    tc_expr(fa.target)
+    if is_tagged_union(get_type(expr_ty(fa.target))) {
+        compile_error(get_span(target), "Can't %s: tagged union projections are read-only; assign the whole union.", action)
+    }
+}
+
 expr_has_address :: proc(id: ExprId) -> (bool, string) {
     #partial switch e in get_expr(id) {
     case Symbol: {
@@ -1921,8 +2019,7 @@ tc_loop_body :: proc(id: StmtId, stmts: []StmtId) {
             cur, has := p, true
             for has {
                 if tc_loop_label(cur) == label {
-                    highlight_lines(get_span(id))
-                    gala_panicf("Loop label \"{}\" is already used by an enclosing loop.", label)
+                    compile_error(get_span(id), "Loop label \"{}\" is already used by an enclosing loop.", label) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
                 }
                 cur, has = loop_parent[cur]
             }
@@ -1937,16 +2034,14 @@ tc_loop_body :: proc(id: StmtId, stmts: []StmtId) {
 tc_jump_target :: proc(span: Span, label: string, what: string) -> StmtId {
     cur, ok := tctx.in_loop.(StmtId)
     if !ok {
-        highlight_lines(span)
-        gala_panicf("`{}` outside of a loop.", what)
+        compile_error(span, "`{}` outside of a loop.", what) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
     }
     if label == "" do return cur
     for ok {
         if tc_loop_label(cur) == label do return cur
         cur, ok = loop_parent[cur]
     }
-    highlight_lines(span)
-    gala_panicf("No enclosing loop is labeled \"{}\".", label)
+    compile_error(span, "No enclosing loop is labeled \"{}\".", label) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
 }
 
 // does any `break` target this loop? (needs the body to be typechecked already)
@@ -1975,8 +2070,7 @@ tc_stmt :: proc(id: StmtId) {
         t := expr_ty(i.value)
         // OPUS-5.5: say plainly when `switch v := x` is used on something that isn't a tagged union (named or anonymous).
         if i.variant_switch && !is_tagged_union(get_type(t)) {
-            highlight_lines(get_span(i.value))
-            gala_panicf("`switch v := ...` binds a variant's payload, so it needs a tagged union (`union Name tagged {{ ... }}`), got {}.", tts(t)) // OPUS-5.5: was "`.(type)` needs a tagged union"
+            compile_error(get_span(i.value), "`switch v := ...` binds a variant's payload, so it needs a tagged union (`union Name tagged {{ ... }}`), got {}.", tts(t)) // OPUS-5.5: was "`.(type)` needs a tagged union"
         }
         ok: bool
         msg: string
@@ -1988,42 +2082,37 @@ tc_stmt :: proc(id: StmtId) {
             get(stmt_obj(id)).type = t // update
         }
         if !ok {
-            highlight_lines(span)
-            gala_panic("Failed vardec:", msg);
+            compile_error(span, msg) // OPUS-5.5: was "Failed vardec: " + msg
         }
         propagate_type(t, i.value)
     }
     case Assignment: {
+        reject_variant_projection(i.target, "assign to a variant") // OPUS-5.5
         tc_expr(i.target)
         tc_expr(i.value)
         if ok, r := expr_has_address(i.target); !ok {
-            highlight_lines(get_span(i.target))
-            gala_panicf("Can't assign to target: {}", r)
+            compile_error(get_span(i.target), "Can't assign to target: {}", r) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
         if is_untyped(expr_ty(i.target)) {
-            highlight_lines(get_span(i.target))
-            gala_panicf("Can't assign to target: target is untyped")
+            compile_error(get_span(i.target), "Can't assign to target: target is untyped") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
         t, ok, msg := assignable(expr_ty(i.target), expr_ty(i.value))
         if !ok {
-            highlight_lines(span)
-            gala_panicf("Assign error: {}.", msg)
+            compile_error(span, "Assign error: {}.", msg) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
         propagate_type(t, i.value)
     }
     case IfElse: {
         tc_expr(i.base_cond)
         if !is_bool(expr_ty(i.base_cond)) {
-            highlight_lines(expr_span(i.base_cond))
-            gala_panicf("Condition must have boolean types.");
+            compile_error(expr_span(i.base_cond), "Condition must have boolean types."); // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
         for s in i.base_block.stmts do tc_stmt(s)
 
         for a in i.alt {
             tc_expr(a.cond);
             if !is_bool(expr_ty(a.cond)) {
-                highlight_lines(expr_span(i.base_cond))
-                gala_panicf("Condition must have boolean types.");
+                compile_error(expr_span(i.base_cond), "Condition must have boolean types."); // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
             }
             for s in a.block.stmts do tc_stmt(s);
         }
@@ -2042,28 +2131,24 @@ tc_stmt :: proc(id: StmtId) {
         }
         if is_integer(t) {
             if len(i.names) != 1 {
-                highlight_lines(span)
-                gala_panic("An integer loop takes one counter.")
+                compile_error(span, "An integer loop takes one counter.") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
             }
             get_obj(i.names[0].oid).type = t
         } else if can_be_indexed(t) {
             if len(i.names) > 2 {
-                highlight_lines(span)
-                gala_panic("A collection loop takes an element and an optional index.")
+                compile_error(span, "A collection loop takes an element and an optional index.") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
             }
             get_obj(i.names[0].oid).type = get_indexable_type(t)
             if len(i.names) == 2 do get_obj(i.names[1].oid).type = ty_from_name("i64")
         } else {
-            highlight_lines(get_span(i.expr))
-            gala_panicf("Can't iterate over type {}.", tts(t))
+            compile_error(get_span(i.expr), "Can't iterate over type {}.", tts(t)) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
         tc_loop_body(id, i.block.stmts) // NEW (was: save tctx, set in_loop, tc_stmts, restore)
     }
     case WhileLoop: {
         tc_expr(i.cond)
         if !is_bool(expr_ty(i.cond)) {
-            highlight_lines(expr_span(i.cond))
-            gala_panicf("Condition must have boolean types.");
+            compile_error(expr_span(i.cond), "Condition must have boolean types."); // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
         tc_loop_body(id, i.block.stmts) // NEW (was: for s in ... do tc_stmt(s))
     }
@@ -2077,21 +2162,18 @@ tc_stmt :: proc(id: StmtId) {
     }
     case Return: {
         if !tctx.in_function {
-            highlight_lines(span)
-            gala_panic("Can only return in a function.");
+            compile_error(span, "Can only return in a function."); // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
         if e, ok := i.expr.(ExprId); ok {
             rt: TypeId;
             if rt, ok = tctx.fn_ret_ty.(TypeId); !ok {
-                highlight_lines(span)
-                gala_panic("Function does not expect a return value.");
+                compile_error(span, "Function does not expect a return value."); // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
             }
             if i.multiple {
                 parts := get_expr(e).(AggregateLit).positional
                 record := get_type(rt)
                 if !is_result_record(record) || len(record.structure.fields) != len(parts) {
-                    highlight_lines(span)
-                    gala_panicf("Got {} return values, expected {}.", len(parts), tts(rt))
+                    compile_error(span, "Got {} return values, expected {}.", len(parts), tts(rt)) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
                 }
                 fields := record.structure.fields
                 for part, index in parts {
@@ -2103,13 +2185,11 @@ tc_stmt :: proc(id: StmtId) {
             tc_expr(e)
             t, ok, msg := assignable(rt, expr_ty(e))
             if !ok {
-                highlight_lines(get_span(e));
-                gala_panicf("Can't assign type {} to function return type {}.", tts(expr_ty(e)), tts(rt))
+                compile_error(get_span(e), "Can't assign type {} to function return type {}.", tts(expr_ty(e)), tts(rt)) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
             }
             propagate_type(t, e)
         } else if rt, required := tctx.fn_ret_ty.(TypeId); required && !is_void(rt) {
-            highlight_lines(span)
-            gala_panic("Expected a return value.")
+            compile_error(span, "Expected a return value.") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
     }
     case ExprId: tc_expr(i)
@@ -2156,8 +2236,7 @@ tc_stmts_return :: proc(stmts: []StmtId) -> bool {
 tc_check_fn_returns :: proc(item: ItemId, name: string, ret: TypeId, stmts: []StmtId) {
     if is_void(ret) do return
     if tc_stmts_return(stmts) do return
-    highlight_lines(get_span(item))
-    gala_panicf("fn \"{}\" returns {} but not every path returns a value.", name, tts(ret))
+    compile_error(get_span(item), "fn \"{}\" returns {} but not every path returns a value.", name, tts(ret)) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
 }
 
 
@@ -2193,27 +2272,24 @@ match_call_args :: proc(id: ExprId, f: FnCall, fn: FunctionType) -> CallMatch {
                 }
             }
             if slot < 0 {
-                highlight_lines(expr_span(a.expr))
                 is_required := false
                 for p in fn.args {
                     if p.name == a.name do is_required = true
                 }
                 if is_required {
-                    gala_panicf("Parameter \"{}\" has no default value, so it can't be passed by name.", a.name)
+                    compile_error(expr_span(a.expr), "Parameter \"{}\" has no default value, so it can't be passed by name.", a.name) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
                 }
-                gala_panicf("The function has no parameter named \"{}\".", a.name)
+                compile_error(expr_span(a.expr), "The function has no parameter named \"{}\".", a.name) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
             }
             if m.defaults[slot] != -1 {
-                highlight_lines(expr_span(a.expr))
-                gala_panicf("Parameter \"{}\" is passed more than once.", a.name)
+                compile_error(expr_span(a.expr), "Parameter \"{}\" is passed more than once.", a.name) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
             }
             m.defaults[slot] = i
             continue
         }
 
         if seen_named {
-            highlight_lines(expr_span(a.expr))
-            gala_panicf("Positional arguments can't come after named ones.")
+            compile_error(expr_span(a.expr), "Positional arguments can't come after named ones.") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
 
         pos := n_positional
@@ -2225,14 +2301,12 @@ match_call_args :: proc(id: ExprId, f: FnCall, fn: FunctionType) -> CallMatch {
         } else if pos - n_fixed < n_def {
             m.defaults[pos - n_fixed] = i
         } else {
-            highlight_lines(expr_span(a.expr))
-            gala_panicf("Too many arguments: expected at most {}, got {}.", n_fixed + n_def, len(f.args))
+            compile_error(expr_span(a.expr), "Too many arguments: expected at most {}, got {}.", n_fixed + n_def, len(f.args)) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
     }
 
     if n_positional < n_fixed {
-        highlight_lines(get_span(id))
-        gala_panicf("Wrong number of arguments: expected {}{} required, got {}.",
+        compile_error(get_span(id), "Wrong number of arguments: expected {}{} required, got {}.", // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
             (n_def > 0 || fn.is_variadic) ? "at least " : "", n_fixed, n_positional)
     }
 
@@ -2248,8 +2322,7 @@ tc_global_var :: proc(id: ItemId, i: GlobalVarDec) {
     o := get(item_obj(id))
     tc_expr(i.value)
     if !is_known_at_comptime(i.value) {
-        highlight_lines(get_span(i.value))
-        gala_panic("Expression can not be known at compile time")
+        compile_error(get_span(i.value), "Expression can not be known at compile time") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
     }
     t := expr_ty(i.value)
     ok: bool
@@ -2261,8 +2334,7 @@ tc_global_var :: proc(id: ItemId, i: GlobalVarDec) {
         get(item_obj(id)).type = t // update
     }
     if !ok {
-        highlight_lines(span)
-        gala_panic("Failed vardec:", msg);
+        compile_error(span, msg) // OPUS-5.5: was "Failed vardec: " + msg
     }
     propagate_type(t, i.value)
 }
@@ -2298,8 +2370,7 @@ tc_items :: proc(items: []ItemId) {
                     //the type has to be known before anything calls this fn
                     t, ok, msg:=get_assignable_default_type(expr_ty(a.expr))
                     if !ok {
-                        highlight_lines(get_span(a.obj))
-                        gala_panicf("Can't infer the type of parameter \"{}\": {}.", a.name, msg)
+                        compile_error(get_span(a.obj), "Can't infer the type of parameter \"{}\": {}.", a.name, msg) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
                     }
                     propagate_type(t, a.expr)
                     get_obj(a.obj).type = t // propagate to object
@@ -2309,8 +2380,7 @@ tc_items :: proc(items: []ItemId) {
                     // get assignable type
                     t, ok, msg := assignable(a.ty, expr_ty(a.expr))
                     if !ok {
-                        highlight_lines(get_span(a.obj))
-                        gala_panicf("Fn default param error: \"{}\": {}.", a.name, msg)
+                        compile_error(get_span(a.obj), "Fn default param error: \"{}\": {}.", a.name, msg) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
                     }
                     propagate_type(t, a.expr)
                 }
@@ -2366,7 +2436,7 @@ tc_items :: proc(items: []ItemId) {
 is_known_at_comptime :: proc(id: ExprId) -> bool {
     r := is_known_at_comptime_inner(id)
     if !r {
-        fmt.println("comptime FALSE:", id,
+        debugln("comptime FALSE:", id, // OPUS-5.5: was fmt.println, printed even without -debug
                     "kind", reflect.union_variant_typeid(get_expr(id)^),
                     "type", expr_ty(id),
                     "span", get_span(id))
@@ -2389,8 +2459,7 @@ is_known_at_comptime_inner :: proc(id: ExprId) -> bool {
         }
         obj := get_obj(o)
         if obj.kind != .FunctionSymbol && obj.kind != .Constant {
-            highlight_lines(get_span(id))
-            gala_panicf("Constant symbols must be global functions or constants (got {}).", obj)
+            compile_error(get_span(id), "Constant symbols must be global functions or constants (got {}).", obj) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
         return true
 
@@ -2568,4 +2637,102 @@ clone_map :: proc(m: map[$K]$V, allocator := context.allocator) -> map[K]V {
         out[k] = v
     }
     return out
+}
+
+// OPUS-5.5: rules for `export fn name`, checked once every module is type
+// checked (before lowering, like every other language rule).
+//
+// An exported function keeps its name as its C symbol, so other C code (or a
+// library user) can call it as `name`; other functions get a mangled symbol
+// such as _G4main4name. So an exported name must be usable as a C symbol and
+// unique among the C symbols the program defines or declares:
+//   - not generic: a generic function has one symbol per instance, none of
+//     them called `name`
+//   - not a C keyword
+//   - not one of the names the generated C uses itself: T<number> (types),
+//     l<number> (locals), anything starting with gala_ (runtime support and
+//     the renamed main) or _G (mangled symbols)
+//   - not exported twice, and not also an `extern fn` (both would be `name`)
+check_exports :: proc() {
+    ctx := get_ctx()
+    exported := make(map[string]Span)
+    externs  := make(map[string]Span)
+    defer delete(exported)
+    defer delete(externs)
+
+    // externs first, so the order of modules doesn't matter
+    for m in ctx.mods {
+        if m.ast == nil do continue
+        for id in m.ast.items {
+            if e, is_extern := get_item(id).(ExternFnDec); is_extern {
+                if _, seen := externs[e.name]; !seen do externs[e.name] = e.span
+            }
+        }
+    }
+
+    for m in ctx.mods {
+        if m.ast == nil do continue
+        for id in m.ast.items {
+            f, is_fn := get_item(id).(FnDec)
+            if !is_fn || !f.export_name do continue
+            if f.name == "main" do continue // the entry point is always `main`
+
+            if len(f.generics) > 0 do compile_error(f.span, "Can't export generic function \"%s\": each instance gets its own symbol, so none is called \"%s\".", f.name, f.name)
+            if oid, ok := try_item_obj(id); ok {
+                if t, has := get_obj(oid).type.(TypeId); has && (get_type(t).fn.is_generic || is_generic(t)) {
+                    compile_error(f.span, "Can't export generic function \"%s\": each instance gets its own symbol, so none is called \"%s\".", f.name, f.name)
+                }
+            }
+            if is_generated_c_name(f.name) {
+                compile_error(f.span, "Can't export \"%s\": names like T1, l1 and names starting with gala_ or _G are used by the generated C.", f.name)
+            }
+            if is_c_keyword(f.name) {
+                compile_error(f.span, "Can't export \"%s\": it is a C keyword, so it can't be a symbol name.", f.name)
+            }
+            if is_c_reserved(f.name) {
+                compile_error(f.span, "Can't export \"%s\": C reserves names that start with __ or _ and a capital letter.", f.name)
+            }
+            if first, dup := exported[f.name]; dup {
+                duplicate_name_error(f.span, first, fmt.tprintf("\"%s\" is exported twice; both would be the C symbol \"%s\".", f.name, f.name))
+            }
+            if ext, clash := externs[f.name]; clash {
+                report_error(f.span, "Exported \"%s\" has the same C symbol as `extern fn %s`.", f.name, f.name)
+                compile_note(ext, "The extern declaration is here.")
+                compile_error_exit()
+            }
+            exported[f.name] = f.span
+        }
+    }
+}
+
+@(private="file")
+is_c_keyword :: proc(name: string) -> bool {
+    switch name {
+    case "auto", "break", "case", "char", "const", "continue", "default", "do",
+         "double", "else", "enum", "extern", "float", "for", "goto", "if",
+         "inline", "int", "long", "register", "restrict", "return", "short",
+         "signed", "sizeof", "static", "struct", "switch", "typedef", "union",
+         "unsigned", "void", "volatile", "while", "alignas", "alignof", "bool",
+         "constexpr", "false", "nullptr", "static_assert", "thread_local",
+         "true", "typeof", "typeof_unqual":
+        return true
+    }
+    return false
+}
+
+// C reserves __x and _X for the compiler and C library
+@(private="file")
+is_c_reserved :: proc(name: string) -> bool {
+    return len(name) > 1 && name[0] == '_' && (name[1] == '_' || (name[1] >= 'A' && name[1] <= 'Z'))
+}
+
+// names emit_c.odin writes itself
+@(private="file")
+is_generated_c_name :: proc(name: string) -> bool {
+    if strings.has_prefix(name, "gala_") || strings.has_prefix(name, "_G") do return true
+    if len(name) >= 2 && (name[0] == 'T' || name[0] == 'l') {
+        for c in name[1:] do if c < '0' || c > '9' do return false
+        return true
+    }
+    return false
 }

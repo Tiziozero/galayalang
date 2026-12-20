@@ -1,0 +1,23 @@
+// OPUS-5.5: new test. Integer literals at the edges of their types are
+// accepted; a whole constant expression is checked, not each literal in it.
+import "tests/support/check.gala"
+
+fn main(): i32 {
+    smallest: i8 = -128
+    largest: u64 = 18446744073709551615
+    mask: u8 = 0xFF
+    top_bit: u8 = 1 << 7
+    lowest: i64 = -9223372036854775808
+    letter: byte = 255
+    hash := cast(u64)14695981039346656037
+    shifted := 1 << 40
+    check_int(cast(i64)smallest, -128, "i8 minimum")
+    check(largest == cast(u64)0xFFFFFFFFFFFFFFFF, "u64 maximum")
+    check_int(cast(i64)mask, 255, "u8 hex maximum")
+    check_int(cast(i64)top_bit, 128, "u8 shifted constant")
+    check(lowest < 0, "i64 minimum")
+    check_int(cast(i64)letter, 255, "byte maximum")
+    check(hash == cast(u64)0xcbf29ce484222325, "cast of a large literal to u64")
+    check_int(shifted, 1099511627776, "default i64 constant")
+    return finish()
+}

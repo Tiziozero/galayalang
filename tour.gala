@@ -266,7 +266,7 @@ fn records(): bool {
     part, is_part := sample.part
 
     return mode == Mode.sampling && event == .message && length == 8 && raw.whole == 255 &&
-           is_part && part == 0.5 && type_id(Sample) != type_id(Event)
+           is_part && part == 0.5 && @type_id(Sample) != @type_id(Event) // OPUS-5.5: @type_id (plain form removed)
 }
 
 // 6. Generic functions and types
@@ -296,7 +296,7 @@ fn generics(): bool {
 // 7. Type information and any
 
 fn describes_count(value: any): bool {
-    if value.id != type_id(Count) { return false }
+    if value.id != @type_id(Count) { return false } // OPUS-5.5: @type_id (plain form removed)
     // any carries a type ID and a pointer to the boxed value. Check the ID
     // before interpreting the pointer. Read it while the caller is alive.
     typed := cast(^Count)value.data
@@ -305,18 +305,18 @@ fn describes_count(value: any): bool {
 
 fn inspection(): bool {
     n: Count = 42
-    info := type_info(type_id(n))
+    info := type_info(@type_id(n)) // OPUS-5.5: @type_id (plain form removed)
     // cast converts a value; transmute reinterprets equal-sized storage.
     bits := transmute(u32)(cast(f32)1)
-    println("7. {} occupies {} bytes.", info^.name, size_of(Count))
+    println("7. {} occupies {} bytes.", info^.name, @size_of(Count)) // OPUS-5.5: @size_of (plain form removed)
 
     // OPUS-5.5: a tagged union reports kind TaggedUnion. Its fields are the
     // variants (each offset is where the payload starts), elem is the tag's
     // enum type, and the tag at offset 0 holds the live variant's index.
     // println prints one as `Event { message = "finished" }`.
-    shape := type_info(type_id(Event))
+    shape := type_info(@type_id(Event)) // OPUS-5.5: @type_id (plain form removed)
     tagged_ok := shape^.kind == .TaggedUnion && len(shape^.fields) == 2 &&
-                 shape^.fields[1].typeid == type_id(string)
+                 shape^.fields[1].typeid == @type_id(string) // OPUS-5.5: @type_id (plain form removed)
 
     // OPUS-5.5: type identity. Two types are the same type exactly when their
     // type IDs are. An alias shares its target's ID; anonymous types with the
@@ -324,11 +324,11 @@ fn inspection(): bool {
     // gets its own. Function types are the one exception: equal signatures are
     // the same type and report one ID, whatever the parameters are called.
     // type_id also takes a type written inline, like struct { x: i64 }.
-    same_fn := type_id(fn(a: i64): i64) == type_id(fn(b: i64): i64)
-    same_shape := type_id(struct { x: i64 }) == type_id(struct { x: i64 })
-    named_differ := type_id(Reading) != type_id(struct { channel: i32, value: i64 })
+    same_fn := @type_id(fn(a: i64): i64) == @type_id(fn(b: i64): i64) // OPUS-5.5: @type_id (plain form removed)
+    same_shape := @type_id(struct { x: i64 }) == @type_id(struct { x: i64 })
+    named_differ := @type_id(Reading) != @type_id(struct { channel: i32, value: i64 })
 
-    return type_id(Count) == type_id(i64) && describes_count(n) &&
+    return @type_id(Count) == @type_id(i64) && describes_count(n) && // OPUS-5.5: @type_id (plain form removed)
            !describes_count("42") && bits == 0x3f800000 && tagged_ok &&
            same_fn && same_shape && named_differ // OPUS-5.5 // OPUS-5.5
 }
@@ -367,9 +367,9 @@ fn owned_memory(): bool {
     view[0] = 42
     count: u64 = len(block.items)
     shared := block.items[1] == 42
-    // ASTRA-6.2 len() and size_of() can both be used in a byte context.
+    // ASTRA-6.2 len() and @size_of() can both be used in a byte context. // OPUS-5.5: @size_of (plain form removed)
     borrowed: byte = len(view)
-    width: byte = size_of(i32)
+    width: byte = @size_of(i32) // OPUS-5.5: @size_of (plain form removed)
     allocation_del(&block)
     println("9. Owned {} elements, borrowed {}, released {}.", count, borrowed, count)
     return shared && borrowed == 2 && width == 4 && len(block.items) == 0

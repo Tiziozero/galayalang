@@ -51,7 +51,7 @@ fn main(): i32 {
     check_int(count_nodes(&head), 2, "generic struct through a pointer")
     b := IntBox{inner = 5}
     check_int(box_value(b), 5, "alias of a generic struct")
-    check(type_id(Box::<i64>) == type_id(IntBox), "the alias names the same type")
-    check(type_id(Box::<i64>) != type_id(Box::<i32>), "different arguments, different types")
+    check(@type_id(Box::<i64>) == @type_id(IntBox), "the alias names the same type") // OPUS-5.5: @type_id (plain form removed)
+    check(@type_id(Box::<i64>) != @type_id(Box::<i32>), "different arguments, different types")
     return finish()
 }

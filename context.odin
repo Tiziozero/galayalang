@@ -125,7 +125,9 @@ StructInstance :: struct {
 source_excerpt :: proc(file: string, span: Span, message: string) {
     src, ok := get_ctx().files[file]
     if !ok {
-        fmt.eprintfln("%s: %s", file, message)
+        // OPUS-5.5: no file known: print the message alone, not ": message"
+        if file == "" do fmt.eprintln(message)
+        else do fmt.eprintfln("%s: %s", file, message)
         return
     }
     at := clamp(span.start, 0, len(src))
@@ -145,6 +147,48 @@ source_excerpt :: proc(file: string, span: Span, message: string) {
     fmt.eprint("^")
     for _ in 1..<max(1, min(span.end, end)-at) do fmt.eprint("~")
     fmt.eprintln()
+}
+
+// OPUS-5.5: one format for every compile error, always on stderr:
+//
+//   file:line:col: error: message
+//    line | source text
+//         |     ^~~~
+//
+// A related place ("first declared here") follows as a note in the same
+// layout with `note:`. An error with no source location prints
+// `error: message` (gala_panic / gala_panicf). With no args, `format` is
+// printed as is, so a message may contain `%` or braces.
+@(private="file")
+error_message :: proc(format: string, args: []any) -> string {
+    return format if len(args) == 0 else fmt.tprintf(format, ..args)
+}
+
+@(private="file")
+span_file :: proc(span: Span) -> string {
+    return span.file_name if span.file_name != "" else current_file
+}
+
+// OPUS-5.5: print an error at a span and keep going (follow with notes, then
+// exit with compile_error_exit). Most callers want compile_error.
+report_error :: proc(span: Span, format: string, args: ..any) {
+    source_excerpt(span_file(span), span, fmt.tprintf("error: %s", error_message(format, args)))
+}
+
+// OPUS-5.5: a note that points at a second place for the error just reported.
+compile_note :: proc(span: Span, format: string, args: ..any) {
+    source_excerpt(span_file(span), span, fmt.tprintf("note: %s", error_message(format, args)))
+}
+
+// OPUS-5.5: end compilation after report_error (and any notes).
+compile_error_exit :: proc() -> ! {
+    os.exit(1)
+}
+
+// OPUS-5.5: the usual case: report an error at a span and stop.
+compile_error :: proc(span: Span, format: string, args: ..any) -> ! {
+    report_error(span, format, ..args)
+    compile_error_exit()
 }
 
 source_error :: proc(span: Span, message: string) {
@@ -309,15 +353,15 @@ get_span_ty :: proc(id: TypeId) -> Span {
     }
     return s
 }
+// OPUS-5.5: errors without a source location. Same `error:` prefix and
+// stream (stderr) as compile_error; was plain text on stdout.
 gala_panic :: proc(args: ..any) -> ! {
-    fmt.println(..args)
-    // panic("");
-    os.exit(1);
+    fmt.eprintln("error:", fmt.tprint(..args)) // OPUS-5.5: stderr with `error:` prefix
+    os.exit(1)
 }
 gala_panicf :: proc(f: string, args: ..any) -> ! {
-    fmt.printfln(f, ..args)
-    // panic("");
-    os.exit(1);
+    fmt.eprintln("error:", error_message(f, args)) // OPUS-5.5: stderr with `error:` prefix
+    os.exit(1)
 }
 
 gala_info :: proc(args: ..any) {

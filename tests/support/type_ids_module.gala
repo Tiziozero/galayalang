@@ -5,5 +5,5 @@ union SharedTagged tagged { a: i64, b: string }
 alias SharedAnon = struct { x: i64 }
 alias SharedAnonTagged = union tagged { a: i64, b: string }
 
-fn shared_id(): i64 { return type_id(Shared) }
-fn anon_id(): i64 { return type_id(SharedAnon) }
+fn shared_id(): i64 { return @type_id(Shared) } // OPUS-5.5: @type_id (plain form removed)
+fn anon_id(): i64 { return @type_id(SharedAnon) }

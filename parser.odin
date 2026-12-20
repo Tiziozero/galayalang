@@ -590,19 +590,8 @@ parse_primary :: proc(p: ^Parser) -> ExprId {
         e := parse_expr(p)
         close := expect_symbol(p, ")")
         return add_expr(TypeInfoOf{e}, span_between(tok.span, close.span))
-    case .TypeIdOf:
-        consume_token(p)
-        expect_symbol(p, "(")
-        node := TypeIdOf{}
-        node.t, node.expr = parse_type_or_expr(p)
-        close := expect_symbol(p, ")")
-        return add_expr(node, span_between(tok.span, close.span))
-    case .SizeOf:
-        consume_token(p)
-        expect_symbol(p, "(")
-        t, ex := parse_type_or_expr(p)
-        close := expect_symbol(p, ")")
-        return add_expr(SizeOf{t=t, expr=ex}, span_between(tok.span, close.span))
+    // OPUS-5.5: plain `size_of(..)` and `type_id(..)` were removed; they are
+    // only written `@size_of(..)` and `@type_id(..)` (parse_comptime_expr).
     }
     fail_at(p, tok.span, fmt.tprintf("Expected an expression, found %s (invalid primary token).", token_description(p)))
 }
@@ -762,8 +751,8 @@ is_generic_lit_ahead :: proc(p: ^Parser) -> bool {
 }
 
 // Syntax that can only be a type, never an expression.
-// OPUS-5.5: + `struct` and `union`, so `type_id(struct { x: i64 })` and
-// `size_of(union tagged { ... })` work like `type_id(enum { a })` already did.
+// OPUS-5.5: + `struct` and `union`, so `@type_id(struct { x: i64 })` and
+// `@size_of(union tagged { ... })` work like `@type_id(enum { a })` already did.
 // ASTRA-6.2 Allow the target word inside type queries.
 starts_type_only :: proc(p: ^Parser) -> bool {
     t := current_token(p)
@@ -782,7 +771,8 @@ type_args_ahead :: proc(p: ^Parser) -> bool {
     return !is_symbol(after, "(") && !is_symbol(after, "{")
 }
 
-// Argument of `size_of(..)` / `type_id(..)`: a type, or an expression
+// OPUS-5.5: only the @ forms exist now.
+// Argument of `@size_of(..)` / `@type_id(..)`: a type, or an expression
 // (a bare type name parses as a Symbol, the resolver sorts it out).
 parse_type_or_expr :: proc(p: ^Parser) -> (t: Maybe(TypeSpecifier), e: Maybe(ExprId)) {
     if starts_type_only(p) || type_args_ahead(p) {
@@ -2010,8 +2000,9 @@ parse_comptime_switch_stmt :: proc(p: ^Parser) -> StmtId {
 }
 
 // OPUS-5.5: `@type_id(T)`, `@size_of(T)` and `@type_info(T)` in an expression.
-// @type_id and @size_of are type_id / size_of that also work wherever a
-// compile-time value is needed. @type_info(T) is type_info(type_id(T))^.
+// OPUS-5.5: @type_id and @size_of are the only spellings (the plain keywords were
+// removed). They work in ordinary code and wherever a compile-time value is
+// needed. @type_info(T) is type_info(@type_id(T))^.
 // ASTRA-6.2 Parse @slice(pointer, count) and diagnose unknown intrinsics.
 parse_comptime_expr :: proc(p: ^Parser) -> ExprId {
     at := consume_token(p) // "@"
@@ -2025,14 +2016,14 @@ parse_comptime_expr :: proc(p: ^Parser) -> ExprId {
         count := parse_expr(p)
         close := expect_symbol(p, ")")
         return add_expr(SliceFrom{pointer, count}, span_between(at.span, close.span))
-    case t.kind == .TypeIdOf:
+    case t.kind == .Ident && t.text == "type_id": // OPUS-5.5: no longer a keyword token
         consume_token(p)
         expect_symbol(p, "(")
         node := TypeIdOf{}
         node.t, node.expr = parse_type_or_expr(p)
         close := expect_symbol(p, ")")
         return add_expr(node, span_between(at.span, close.span))
-    case t.kind == .SizeOf: // `size_of` is a keyword token
+    case t.kind == .Ident && t.text == "size_of": // OPUS-5.5: no longer a keyword token
         consume_token(p)
         expect_symbol(p, "(")
         ty, ex := parse_type_or_expr(p)

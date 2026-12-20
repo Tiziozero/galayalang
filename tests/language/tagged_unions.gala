@@ -59,7 +59,7 @@ fn main(): i32 {
     // a named C union shares memory between fields
     b := Bits{real = 1.0}
     check_int(cast(i64)b.whole, 1065353216, "C union overlays storage")
-    check_int(size_of(Bits), 4, "C union has no tag")
-    check(size_of(Event) > size_of(Reading), "tagged union stores a tag")
+    check_int(@size_of(Bits), 4, "C union has no tag") // OPUS-5.5: @size_of (plain form removed)
+    check(@size_of(Event) > @size_of(Reading), "tagged union stores a tag")
     return finish()
 }

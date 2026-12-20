@@ -5,7 +5,7 @@ import "core:fmt"
 import "core:path/filepath"
 import "core:strconv"
 import "core:strings"
-import "core:os" // OPUS-5.5: report_unchecked_variant_reads exits
+// OPUS-5.5: `import "core:os"` removed with report_unchecked_variant_reads
 
 // ===========================================================================
 // IR ids
@@ -222,16 +222,9 @@ Lowerer :: struct {
     type_queue:    [dynamic]TypeId,
     init_fn:   Maybe(IRFnId),
     init_body: [dynamic]IRStmt,
-    // OPUS-5.5: every `a := u.name` lowered so far; reported at the end of lowering
-    // while ALLOW_UNCHECKED_VARIANT_READS is false
-    unchecked_variant_reads: [dynamic]Span,
+    // OPUS-5.5: unchecked_variant_reads and ALLOW_UNCHECKED_VARIANT_READS removed;
+    // the gate is in the type checker now (typecheck.odin)
 }
-
-// OPUS-5.5: `a := u.name` on a tagged union is fully lowered (tag check plus a
-// runtime panic on the wrong variant), but rejected for now: with this false,
-// lower_program reports every such read once lowering is done. Set it to true
-// to allow them.
-ALLOW_UNCHECKED_VARIANT_READS :: false
 
 get_init_fn :: proc(l: ^Lowerer) -> IRFnId {
     if id, ok := l.init_fn.?; ok do return id
@@ -287,17 +280,9 @@ lower_program :: proc(c: ^Context, units: []ModuleUnit) -> IRProgram {
     }
     if id, ok := l.init_fn.?; ok do l.prog.fns[id].body = l.init_body[:]
     build_type_table(&l)
-    report_unchecked_variant_reads(&l) // OPUS-5.5
+    // OPUS-5.5: the gate on `a := u.name` moved to the type checker
+    // (ALLOW_UNCHECKED_VARIANT_READS in typecheck.odin); lowering reports nothing.
     return l.prog
-}
-
-// OPUS-5.5: the gate described at ALLOW_UNCHECKED_VARIANT_READS.
-report_unchecked_variant_reads :: proc(l: ^Lowerer) {
-    if ALLOW_UNCHECKED_VARIANT_READS || len(l.unchecked_variant_reads) == 0 do return
-    for span in l.unchecked_variant_reads {
-        source_error(span, "Reading a tagged union variant without `ok` isn't enabled yet. Use `value, ok := u.name`, or `switch v := u`.")
-    }
-    os.exit(1)
 }
 
 init_lowerer :: proc(l: ^Lowerer, c: ^Context) {
@@ -568,7 +553,7 @@ kind_const :: proc(k: TypeKind) -> u32 {
     #partial switch k {
     case .Int64, .Int32, .Int16, .Int_8:     return u32(TypeInfoKind.Int)
     case .UInt64, .UInt32, .UInt16, .UInt_8: return u32(TypeInfoKind.UInt)
-    case .Flt64, .Flt32, .Flt16, .Flt_8:     return u32(TypeInfoKind.Float)
+    case .Flt64, .Flt32:                     return u32(TypeInfoKind.Float) // OPUS-5.5: f16 / f8 removed
     case .Bool:                              return u32(TypeInfoKind.Bool)
     case .Byte:                              return u32(TypeInfoKind.Byte)
     case .Rune:                              return u32(TypeInfoKind.Rune)
@@ -758,10 +743,14 @@ declare_item :: proc(l: ^Lowerer, mod: ModId, id: ItemId) {
             _ = info
         } else if it.name == "main" {
             sym = unique_symbol(l, "main")
+        } else if it.export_name {
+            // OPUS-5.5: `export fn name` keeps `name` as its C symbol (external
+            // linkage). check_exports already made sure the name is free.
+            sym = it.name
+            l.symbols[sym] = {}
         } else {
             sym = mangle(l, mod, it.name)
         }
-        // TODO: `export` semantics (symbol name / linkage) once you've decided what it means
         declare_fn(l, id, mod, it.name, sym, fty, linkage, .Gala)
 
     case ExternFnDec:
@@ -1105,8 +1094,7 @@ innermost_loop :: proc(fb: ^FnBuilder) -> IRLoopId {
 ir_expr_ty :: proc(l: ^Lowerer, id: ExprId) -> TypeId {
     if t, ok := l.c.tc_types[id]; ok do return t
     if t, ok := l.c.expr_types[id]; ok do return t
-    highlight_lines(get_span(id))
-    gala_panic("expression has no type after typechecking")
+    compile_error(get_span(id), "expression has no type after typechecking") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
 }
 
 new_expr_from :: proc(e: IRExpr) -> ^IRExpr {
@@ -1136,8 +1124,7 @@ lower_expr_to :: proc(fb: ^FnBuilder, id: ExprId, to_gt: TypeId) -> IRExpr {
     if is_untyped(from_gt) {
         d, ok, msg := get_assignable_default_type(from_gt)
         if !ok {
-            highlight_lines(get_span(id))
-            gala_panicf("can't box into any: {}", msg)
+            compile_error(get_span(id), "can't box into any: {}", msg) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
         from_gt = d
     }
@@ -1263,8 +1250,7 @@ lower_expr :: proc(fb: ^FnBuilder, id: ExprId) -> IRExpr {
         // (as a call target, lower_call handles it through call_instances[call id])
         inst, ok := l.c.call_instances[id]
         if !ok {
-            highlight_lines(get_span(id))
-            gala_panic("generic instantiation was never typechecked")
+            compile_error(get_span(id), "generic instantiation was never typechecked") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
         item := l.c.fn_templates[inst.template].instances[inst.instance_key].resolved_item
         fid, declared := l.fn_cache[item]
@@ -1303,13 +1289,11 @@ lower_expr :: proc(fb: ^FnBuilder, id: ExprId) -> IRExpr {
         // `.RED`: the checker settled our type on the enum, so gt is the enum
         v, found := enum_variant_value(gt, e.field)
         if !found {
-            highlight_lines(get_span(id))
-            gala_panicf("enum {} has no variant \"%s\"", tts(gt), e.field)
+            compile_error(get_span(id), "enum {} has no variant \"%s\"", tts(gt), e.field) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
         return enum_const(ty, v)
     }
-    highlight_lines(get_span(id))
-    gala_panic("lower_expr: unhandled expression")
+    compile_error(get_span(id), "lower_expr: unhandled expression") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
 }
 
 // the type a size_of / type_id asks about. The checker stores it in expr_types
@@ -1321,8 +1305,7 @@ queried_type :: proc(l: ^Lowerer, id: ExprId, expr: $E) -> TypeId {
         if !ok2 do gala_panicf("can't take the type of this expression: {}", msg)
         return t
     }
-    highlight_lines(get_span(id))
-    gala_panic("size_of / type_id: no resolved type")
+    compile_error(get_span(id), "size_of / type_id: no resolved type") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
 }
 
 lower_symbol :: proc(fb: ^FnBuilder, id: ExprId, ty: IRTypeId) -> IRExpr {
@@ -1921,8 +1904,7 @@ lower_tagged_projection :: proc(fb: ^FnBuilder, id: ExprId, base: IRExpr, gt: Ty
     fail[0] = IRPanic{message} // OPUS-5.5
     steps := make([]IRStmt, 2) // OPUS-5.5
     steps[0] = IRLet{local=src, init=base}
-    steps[1] = IRIf{cond=wrong, then_body=fail}
-    append(&l.unchecked_variant_reads, span)
+    steps[1] = IRIf{cond=wrong, then_body=fail} // OPUS-5.5: no longer recorded for a gate here
     return IRExpr{value_ty, IRSeq{steps, new_expr_from(payload)}}
 }
 

@@ -1275,6 +1275,9 @@ parse_return :: proc(p: ^Parser, braceless := false) -> StmtId {
     kw := consume_token(p)
     // a bare `return` is followed by `;` or the end of the block
     cur := current_token(p) // OPUS-5.5
+    if cur.kind == .Keyword {
+        return add_stmt(Return{}, cur.span)
+    }
     bare_end := braceless && (cur.nl_before || is_kw(cur, .Else) || cur.kind == .EOF) // OPUS-5.5
     if is_symbol(current_token(p), ";") || is_symbol(current_token(p), "}") || bare_end { // OPUS-5.5: `|| bare_end`
         return add_stmt(Return{expr=nil}, span_between(kw.span, end_stmt(p)))

@@ -437,7 +437,7 @@ fn arena_push(a: ^Arena, size: u64, align: u64): rawptr {
     base := addr(a^.buf)
     // ASTRA 6.2 FIX: check bounds using offsets, before adding addresses.
     if a^.buf == 0 || size == 0 || !is_power_of_two(align) { return 0 }
-    max_value := cast(u64)0 - cast(u64)1
+    max_value: u64 = 0xFFFFFFFFFFFFFFFF // OPUS-5.6: was cast(u64)0 - cast(u64)1, an overflow error now
     if a^.size > max_value - base || a^.offset > a^.size { return 0 }
     current := base + a^.offset
     padding := (align - current % align) % align
@@ -569,7 +569,7 @@ fn pool_reset(p: ^Pool) {
 // If the OS heap fails (or the total size overflows) the pool is empty:
 // every allocation returns 0.
 fn pool_make(chunk_size: u64, count: u64): Pool {
-    max_value := cast(u64)0 - cast(u64)1
+    max_value: u64 = 0xFFFFFFFFFFFFFFFF // OPUS-5.6: was cast(u64)0 - cast(u64)1, an overflow error now
     // ASTRA 6.2 FIX: check alignment rounding overflow.
     if chunk_size > max_value - 15 { return Pool{0, 0, 0, 0, 0} }
     cs := max_u64(align_forward(chunk_size, 16), 16)

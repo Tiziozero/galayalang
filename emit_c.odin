@@ -283,10 +283,10 @@ cc_expr :: proc(g: ^CCGen, e: IRExpr) {
         cc_ws(g, "))")
 
     case IRPtrOffset:
-        // ptr +/- idx * sizeof(elem); the index is sign-extended
+        // ptr + idx * sizeof(elem); the index is sign-extended (OPUS-5.6: was +/-)
         cc_ws(g, "((void*)((uint8_t*)(")
         cc_expr(g, k.ptr^)
-        cc_ws(g, ") - " if k.subtract else ") + ")
+        cc_ws(g, ") + ") // OPUS-5.6: no pointer subtraction any more
         cc_wf(g, "(int64_t)(%s)(", cc_stype(g, k.index.type))
         cc_expr(g, k.index^)
         cc_wf(g, ") * (int64_t)sizeof(%s)))", cc_type(g, k.elem))
@@ -455,6 +455,10 @@ cc_stmt :: proc(g: ^CCGen, s: IRStmt) {
         cc_stmts(g, v.step)
         cc_pad(g)
         cc_ws(g, "}\n")
+        cc_pad(g)
+        cc_wf(g, "L%d_brk: ;\n", int(v.id))
+    // ASTRA-6.2 Named branches exit at the same kind of C label as loop breaks.
+    case IRBranchEnd:
         cc_pad(g)
         cc_wf(g, "L%d_brk: ;\n", int(v.id))
     case IRBreak:

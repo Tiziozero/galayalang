@@ -204,6 +204,8 @@ duplicate_name_error :: proc(dup, first: Span, message: string) -> ! {
 // scope of the module that declared the constant, written over the use site's
 // ExprId. Nested constants (TWO_HUNDRED :: HUNDRED * 2) inline recursively, and
 // cycles are caught by const_active.
+// OPUS-5.6: a value that comes down to one number, bool or string replaces the
+// stored expression on first use (resolved_constant), so it's worked out once.
 //
 // Spans: the node at the use site keeps the use site's span (errors point at
 // where the constant was used). Cloned children keep the declaration's spans.
@@ -232,8 +234,31 @@ check_const_value :: proc(oid: ObjId, span: Span) {
     }
     const_active[oid] = true
     defer delete_key(&const_active, oid)
-    cloned := clone_expr(ctx, ctx.const_values[oid])
+    resolved_constant(oid)
+}
+
+// OPUS-5.6: a resolved copy of a constant's value. The first time, a value that
+// comes down to one literal replaces the expression, so `B :: A + A` is worked
+// out once instead of copying all of A at every use.
+resolved_constant :: proc(oid: ObjId) -> ExprId {
+    ctx := get_ctx()
+    source := ctx.const_values[oid]
+    cloned := clone_expr(ctx, source)
     resolve_expr(const_decl_scope(oid), cloned)
+    if ctx.const_folded[oid] do return cloned
+
+    const_overflow = ""
+    lit, ok := const_literal(cloned)
+    // `Y :: X + 100` with X : u8 : 200
+    if !ok && const_overflow != "" do compile_error(get_span(source), "Constant \"%s\" overflows: %s", get_obj(oid).name, const_overflow)
+    if !ok do return cloned
+    folded, made := const_literal_expr(lit, get_span(source))
+    if !made do return cloned
+    ctx.const_values[oid] = folded
+    ctx.const_folded[oid] = true
+    cloned = clone_expr(ctx, folded)
+    resolve_expr(const_decl_scope(oid), cloned)
+    return cloned
 }
 
 // ai
@@ -246,8 +271,7 @@ inline_constant :: proc(use_id: ExprId, oid: ObjId) {
     const_active[oid] = true
     defer delete_key(&const_active, oid)
 
-    cloned := clone_expr(ctx, ctx.const_values[oid])
-    resolve_expr(const_decl_scope(oid), cloned)
+    cloned := resolved_constant(oid) // OPUS-5.6: was a fresh copy of the whole expression
 
     // node + resolver outputs move to the use site's id; its span is untouched
     ctx.exprs[use_id] = ctx.exprs[cloned]
@@ -325,6 +349,7 @@ forward_items :: proc(s: ^ModuleScope, items: []ItemId) {
         }
         case ConstDec: {
             // untyped: the object never gets a type, uses are replaced by the value
+            // OPUS-5.6: except `NAME : T : value`, whose type tc_items fills in
             oid := new_object_fd(s, {kind=.Constant, name=i.name, type=nil, read_only=.Constant}, get_span(id));
             ctx.object_modules[oid] = current_module_id;
             ctx.item_objects[id] = oid;
@@ -1072,6 +1097,8 @@ resolve_expr :: proc(s: ^Scope, id: ExprId) {
             // not a value, maybe a type name (`Color` in `Color.RED`)
             tid, is_type := scope_find_type(s, i.name)
             if !is_type {
+                // ASTRA-6.2 Carry the unresolved identifier directly to scoped recovery.
+                if lsp_checking do lsp_missing_name = i.name
                 compile_error(get_span(id), "Symbol \"{}\" doesn't exist.", i.name) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
             }
             reject_bare_generic(tid, get_span(id))
@@ -1321,6 +1348,10 @@ reject_bare_generic :: proc(tid: TypeId, span: Span) {
 }
 
 resolve_stmt :: proc(s: ^Scope, id: StmtId) {
+    // ASTRA-6.2 Locate statement failures even when the diagnostic itself has no span.
+    previous_entry := lsp_semantic_span
+    if lsp_checking do lsp_semantic_span = get_span(id)
+    defer lsp_semantic_span = previous_entry
     ctx := get_ctx();
     #partial switch i in get_stmt(id) {
     case VarDec: {
@@ -1405,7 +1436,12 @@ resolve_stmt :: proc(s: ^Scope, id: StmtId) {
 fold_const_int :: proc(s: ^Scope, id: ExprId) -> (v: i64, ok: bool, why: string) {
     value, err := ct_eval(CtEnv{scope = s}, id)
     if err.msg != "" do return 0, false, strings.trim_suffix(err.msg, ".") // callers add their own full stop
-    if n, is_int := value.(i64); is_int do return n, true, ""
+    if lit, is_lit := value.(ConstLit); is_lit { // OPUS-5.6: was an i64
+        if n, is_int := lit.value.(i128); is_int {
+            if n < i128(min(i64)) || n > i128(max(i64)) do return 0, false, fmt.aprintf("%v doesn't fit in i64", n)
+            return i64(n), true, ""
+        }
+    }
     return 0, false, fmt.aprintf("expected an integer, got %s", ct_kind_name(value))
 }
 

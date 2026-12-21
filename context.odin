@@ -37,6 +37,8 @@ Context :: struct {
 
     types:              [dynamic]Type,
     objs :              [dynamic]Object,
+    // OPUS-5.6: structural types by hash, so intern_type doesn't walk every type
+    interned:           map[u64][dynamic]TypeId,
 
     // expression types
     tc_types:           map[ExprId]TypeId,
@@ -54,6 +56,9 @@ Context :: struct {
     type_modules:       map[TypeId]ModId,
 
     const_values: map[ObjId]ExprId,
+    const_folded: map[ObjId]bool, // OPUS-5.6: const_values holds the worked out literal
+    // ASTRA-6.2 Key labels by the statement they name, including switch lowering to IfElse.
+    control_labels: map[StmtId]string,
     jump_targets: map[StmtId]StmtId,
 
     //                      template
@@ -187,7 +192,10 @@ compile_note :: proc(span: Span, format: string, args: ..any) {
 // OPUS-5.5: every exit caused by a compile error goes through here, so
 // `galac check` (what the language server runs) can print what it found
 // before the process ends.
+// ASTRA-6.2 Distinguish a fatal phase exit from a completed diagnostic traversal.
+lsp_fatal_diagnostic := false
 gala_exit :: proc(code: int) -> ! {
+    lsp_fatal_diagnostic = lsp_checking
     if lsp_checking do lsp_write_report(finished = false) // OPUS-5.5
     os.exit(code) // OPUS-5.5
 }
@@ -207,7 +215,8 @@ source_error :: proc(span: Span, message: string) {
     lsp_note_diagnostic(span.file_name, span, .Error, message) // OPUS-5.5: kept for `galac check`
     source_excerpt(span.file_name, span, fmt.tprintf("error: %s", message))
     get_ctx().source_errors += 1
-    if get_ctx().source_errors >= 20 {
+    // ASTRA-6.2 The editor collects all lexer and parser errors in one traversal.
+    if !lsp_checking && get_ctx().source_errors >= 20 {
         fmt.eprintln("Stopping after 20 errors.")
         gala_exit(1) // OPUS-5.5: was os.exit
     }

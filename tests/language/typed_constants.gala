@@ -1,0 +1,31 @@
+// OPUS-5.6: new test. Constants with a type, and constants built from constants.
+import "tests/support/check.gala"
+
+enum Mode { idle, run }
+LEVEL : u8 : 200
+LOWER :: LEVEL - 50
+START : Mode : .run
+HALF :: 1 / 2
+TAU :: 3.5 * 2
+@assert(LOWER == 150 && START == .run)
+// the same value while compiling as at run time
+@assert(1 / 2 * 3.0 == 1.5 && 1 / 2 == 0)
+
+// each one used the one before twice, so this used to copy 2^40 expressions
+D0 :: 1
+D8 :: D0 + D0 + D0 + D0 + D0 + D0 + D0 + D0
+D16 :: D8 * D8 + D8 * D8
+D32 :: D16 * D16 + D16 * D16
+
+fn main(): i32 {
+    level := LEVEL
+    check(@type_id(level) == @type_id(u8), "a use has the constant's type")
+    check(@type_id(LOWER) == @type_id(u8), "so does a constant made from it")
+    check(START == .run, "enum constant")
+    half: f64 = HALF
+    check_float(half, 0.5, "untyped division takes the final type")
+    check_float(1 / 2 * 3.0, 1.5, "integer division inside a float sum")
+    check_float(TAU, 7.0, "float constant")
+    check_int(D32, 32768, "nested constants")
+    return finish()
+}

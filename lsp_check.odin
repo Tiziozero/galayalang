@@ -27,6 +27,144 @@ LSP_REPORT_MARKER :: "@@GALA-CHECK-REPORT@@"
 
 lsp_checking := false
 
+// ASTRA-6.2 Keep parser boundaries in original byte coordinates, including imports.
+lsp_entries: [dynamic]Span
+lsp_omitted: []Span
+lsp_worker := false
+lsp_semantic_span: Span
+lsp_active_parser: ^Parser
+lsp_active_start: int
+lsp_active_nested: bool
+
+lsp_retry_entry :: proc() -> Span {
+    for i := len(raw_diags)-1; i >= 0; i -= 1 {
+        d := raw_diags[i]
+        if d.severity != .Error do continue
+        best: Span
+        for e in lsp_entries {
+            if e.file_name == d.file && e.start <= d.span.start && d.span.end <= e.end &&
+               (best.end == 0 || e.end-e.start < best.end-best.start) {
+                best = e
+            }
+        }
+        if best.end > best.start do return best
+        break
+    }
+    if lsp_semantic_span.end > lsp_semantic_span.start {
+        for e in lsp_entries {
+            if e == lsp_semantic_span do return e
+        }
+    }
+    // An import or compile-time directive can fail before its entry is complete.
+    if lsp_active_parser != nil {
+        p := lsp_active_parser^
+        sync_after_error(&p, lsp_active_start, lsp_active_nested)
+        if p.i > lsp_active_start do return Span{p.file, p.tokens[lsp_active_start].span.start, p.tokens[p.i-1].span.end}
+    }
+    return {}
+}
+
+// ASTRA-6.2 An omitted return statement makes return-path analysis inconclusive.
+lsp_incomplete_body :: proc(body: Span) -> bool {
+    if !lsp_checking do return false
+    for e in lsp_omitted {
+        if e.file_name == body.file_name && body.start <= e.start && e.end <= body.end do return true
+    }
+    for d in raw_diags {
+        if d.severity == .Error && d.file == body.file_name &&
+           body.start <= d.span.start && d.span.end <= body.end {
+            return true
+        }
+    }
+    return false
+}
+
+// ASTRA-6.2 Record value references separately from bindings, field names and literals.
+LspStatement :: struct {
+    span: Span,
+    scope: int, // token index where this statement list began, local to its file
+    uses, binds: [dynamic]string,
+}
+lsp_statements: [dynamic]LspStatement
+lsp_recording: ^LspStatement
+lsp_missing_name: string
+
+// ASTRA-6.2 Omit later statements that depend on an unavailable name in this scope.
+// If an omitted statement declares a local, its users also depend on the original error.
+lsp_dependent_statements :: proc(failed: Span) -> []Span {
+    for first, index in lsp_statements {
+        if first.span != failed do continue
+        unavailable: map[string]bool
+        if lsp_missing_name != "" do unavailable[lsp_missing_name] = true
+        for name in first.binds do unavailable[name] = true
+        omitted: [dynamic]Span
+        for stmt in lsp_statements[index+1:] {
+            if len(unavailable) == 0 do break
+            if stmt.scope != first.scope || stmt.span.file_name != failed.file_name do continue
+            dependent := false
+            for name in stmt.uses {
+                if unavailable[name] {
+                    dependent = true
+                    break
+                }
+            }
+            if dependent do append(&omitted, stmt.span)
+            for name in stmt.binds {
+                if dependent {
+                    unavailable[name] = true
+                } else {
+                    delete_key(&unavailable, name)
+                }
+            }
+        }
+        return omitted[:]
+    }
+    return nil
+}
+
+// ASTRA-6.2 Preserve the original semantic index. Only merge diagnostics from retries.
+lsp_collect_remaining :: proc(report: ^CheckReport) {
+    exe, err := os.get_executable_path(context.allocator)
+    if err != nil do return
+    skipped: [dynamic]Span
+    diagnostics := slice.to_dynamic(report.diagnostics)
+    // ASTRA-6.2 Send all dependent statements to the next isolated pass together.
+    dependencies := report.dependencies
+    next := report.retry
+    for next.end > next.start {
+        for previous in skipped {
+            if previous == next do return
+        }
+        append(&skipped, next)
+        for span in dependencies do append(&skipped, span)
+        data, enc_err := json.marshal(skipped[:], {}, context.temp_allocator)
+        if enc_err != nil do return
+        command := make([dynamic]string, context.temp_allocator)
+        append(&command, exe, "check")
+        for arg in os.args[2:] do append(&command, arg)
+        append(&command, fmt.tprintf("-recover:%s", string(data)))
+        _, stdout, _, run_err := os.process_exec({command = command[:]}, context.temp_allocator)
+        if run_err != nil do return
+        out := string(stdout)
+        marker := strings.last_index(out, LSP_REPORT_MARKER)
+        pass: CheckReport
+        if marker < 0 || json.unmarshal_string(out[marker+len(LSP_REPORT_MARKER):], &pass) != nil do return
+        for d in pass.diagnostics {
+            seen := false
+            for old in diagnostics {
+                if old.file == d.file && old.range == d.range && old.message == d.message {
+                    seen = true
+                    break
+                }
+            }
+            if !seen do append(&diagnostics, d)
+        }
+        report.diagnostics = diagnostics[:]
+        next = pass.retry
+        dependencies = pass.dependencies
+    }
+}
+
 // ---------------------------------------------------------------------------
 // What the report holds (lsp_server.odin reads the same structs back)
 // ---------------------------------------------------------------------------
@@ -103,6 +241,10 @@ CheckScopeType :: struct {
     type: int    `json:"type"`,
 }
 CheckReport :: struct {
+    // ASTRA-6.2 Identify the complete parser entry that a recovery worker can omit.
+    // ASTRA-6.2 Additional statements invalidated by the same scoped name failure.
+    dependencies: []Span           `json:"dependencies"`,
+    retry:       Span              `json:"retry"`,
     entry:       string            `json:"entry"`,
     parsed:      bool              `json:"parsed"`,   // the entry file was lexed and parsed without errors
     finished:    bool              `json:"finished"`, // the whole front end ran without errors
@@ -191,6 +333,10 @@ lsp_check_main :: proc(ctx: ^Context) {
     for arg in os.args[2:] {
         if strings.has_prefix(arg, "-overlay:") {
             overlay_path = arg[len("-overlay:"):]
+        } else if strings.has_prefix(arg, "-recover:") {
+            // ASTRA-6.2 A recovery worker performs exactly one isolated pass.
+            lsp_worker = true
+            if json.unmarshal_string(arg[len("-recover:"):], &lsp_omitted) != nil do gala_panic("Invalid recovery spans")
         } else if file == "" {
             file = arg
         } else {
@@ -212,6 +358,11 @@ lsp_check_main :: proc(ctx: ^Context) {
     resolve_and_typecheck_generics()
     check_exports()
 
+    // ASTRA-6.2 A completed traversal may still contain lexer or parser errors.
+    if len(raw_diags) > 0 {
+        lsp_write_report(finished = false)
+        os.exit(1)
+    }
     lsp_write_report(finished = true)
 }
 
@@ -265,16 +416,26 @@ lsp_write_report :: proc(finished: bool) {
     }
 
     add_diagnostics(&b)
-    add_declarations(&b)
-    add_references(&b)
-    add_expressions(&b)
-    add_links_and_outline(&b)
-    add_scope(&b)
-    for k in KEYWORDS do append_elem(&b.report.keywords, k.text)
+    // OPUS-5.6: lsp_collect_remaining reads only a worker's diagnostics and retry spans
+    if !lsp_worker {
+        add_declarations(&b)
+        add_references(&b)
+        add_expressions(&b)
+        add_links_and_outline(&b)
+        add_scope(&b)
+        for k in KEYWORDS do append_elem(&b.report.keywords, k.text)
+    }
 
     b.report.decls = b.decls[:]
     b.report.types = b.types[:]
 
+    // ASTRA-6.2 Retry only fatal diagnostics. Parsed source errors already continued.
+    if !finished && lsp_fatal_diagnostic {
+        // ASTRA-6.2 Determine dependencies before the worker discards its AST.
+        b.report.retry = lsp_retry_entry()
+        b.report.dependencies = lsp_dependent_statements(b.report.retry)
+        if !lsp_worker do lsp_collect_remaining(&b.report)
+    }
     data, err := json.marshal(b.report, {}, context.allocator)
     if err != nil {
         fmt.eprintln("error: could not write the check report:", err)

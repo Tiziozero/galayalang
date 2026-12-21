@@ -1,0 +1,83 @@
+// ASTRA-6.2 Floating-point math. Trigonometric angles use radians.
+import "./math_native.gala"
+
+fn sin(theta: $T): T {
+    @assert(@type_info(T).kind == .Float, "expected a floating-point argument")
+    @if(@size_of(T) == 4) {
+        return cast(T)native_sin_f32(cast(f32)theta)
+    } else {
+        return cast(T)native_sin_f64(cast(f64)theta)
+    }
+}
+
+fn cos(theta: $T): T {
+    @assert(@type_info(T).kind == .Float, "expected a floating-point argument")
+    @if(@size_of(T) == 4) {
+        return cast(T)native_cos_f32(cast(f32)theta)
+    } else {
+        return cast(T)native_cos_f64(cast(f64)theta)
+    }
+}
+
+fn tan(theta: $T): T {
+    @assert(@type_info(T).kind == .Float, "expected a floating-point argument")
+    @if(@size_of(T) == 4) {
+        return cast(T)native_tan_f32(cast(f32)theta)
+    } else {
+        return cast(T)native_tan_f64(cast(f64)theta)
+    }
+}
+
+fn sqrt(x: $T): T {
+    @assert(@type_info(T).kind == .Float, "expected a floating-point argument")
+    @if(@size_of(T) == 4) {
+        return cast(T)native_sqrt_f32(cast(f32)x)
+    } else {
+        return cast(T)native_sqrt_f64(cast(f64)x)
+    }
+}
+
+fn pow(x: $T, y: T): T {
+    @assert(@type_info(T).kind == .Float, "expected a floating-point argument")
+    @if(@size_of(T) == 4) {
+        return cast(T)native_pow_f32(cast(f32)x, cast(f32)y)
+    } else {
+        return cast(T)native_pow_f64(cast(f64)x, cast(f64)y)
+    }
+}
+
+fn atan2(y: $T, x: T): T {
+    @assert(@type_info(T).kind == .Float, "expected a floating-point argument")
+    @if(@size_of(T) == 4) {
+        return cast(T)native_atan2_f32(cast(f32)y, cast(f32)x)
+    } else {
+        return cast(T)native_atan2_f64(cast(f64)y, cast(f64)x)
+    }
+}
+
+fn floor(x: $T): T {
+    @assert(@type_info(T).kind == .Float, "expected a floating-point argument")
+    @if(@size_of(T) == 4) {
+        return cast(T)native_floor_f32(cast(f32)x)
+    } else {
+        return cast(T)native_floor_f64(cast(f64)x)
+    }
+}
+
+fn ceil(x: $T): T {
+    @assert(@type_info(T).kind == .Float, "expected a floating-point argument")
+    @if(@size_of(T) == 4) {
+        return cast(T)native_ceil_f32(cast(f32)x)
+    } else {
+        return cast(T)native_ceil_f64(cast(f64)x)
+    }
+}
+
+fn round(x: $T): T {
+    @assert(@type_info(T).kind == .Float, "expected a floating-point argument")
+    @if(@size_of(T) == 4) {
+        return cast(T)native_round_f32(cast(f32)x)
+    } else {
+        return cast(T)native_round_f64(cast(f64)x)
+    }
+}

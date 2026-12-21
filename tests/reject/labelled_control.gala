@@ -1,0 +1,25 @@
+// ASTRA-6.2 Labels must be active, unique on the current path and suitable for the jump.
+
+//--- missing
+// error: No enclosing statement has label
+fn main(): i32 { 'pick switch 1 { case 1: break 'typo } return 0 }
+
+//--- continue_branch
+// error: the target must be a loop
+fn main(): i32 { 'pick if true { continue 'pick } return 0 }
+
+//--- nested_duplicate
+// error: already uses label
+fn main(): i32 { 'outer while true { 'outer switch 1 { case: break 'outer } } return 0 }
+
+//--- sibling
+// error: No enclosing statement has label
+fn main(): i32 { if false { break 'other } 'other else { } return 0 }
+
+//--- function_boundary
+// error: No enclosing statement has label
+fn main(): i32 { 'outer while true { f := fn() { break 'outer }; break } return 0 }
+
+//--- exit_needs_return
+// error: not every path returns
+fn main(): i32 { 'done if true { while true { break 'done } } else { return 2 } }

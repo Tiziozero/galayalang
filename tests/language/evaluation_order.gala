@@ -1,0 +1,25 @@
+// OPUS-5.6: new test. Operands run left to right with every C compiler.
+import "tests/support/check.gala"
+
+fn next(n: ^i64): i64 { n^ += 1; return n^ }
+fn join(a, b, c: i64): i64 { return a * 100 + b * 10 + c }
+fn move_to(i: ^i64, to: i64): i64 { i^ = to; return 7 }
+fn maker(): fn(x: i64): i64 { return fn(x: i64): i64 => x + 1 }
+
+fn main(): i32 {
+    n := 0
+    check_int(join(next(&n), next(&n), next(&n)), 123, "arguments")
+    n = 1
+    check_int(join(n, next(&n), n), 122, "a variable next to a call that changes it")
+    n = 0
+    a := [3]i64{next(&n), next(&n), next(&n)}
+    check_int(join(a[0], a[1], a[2]), 123, "array elements")
+    n = 0
+    check_int(next(&n) - next(&n), -1, "operands")
+    i := 0
+    a[i] = move_to(&i, 2)
+    check_int(a[0], 7, "the target is chosen before the value runs")
+    make := maker()
+    check_int(make(1), 2, "returning a function literal")
+    return finish()
+}

@@ -1,7 +1,17 @@
+// ASTRA-6.2 To try editor recovery, uncomment the three declarations inside this function.
+// The editor should underline both missing names. Comment them again to clear both errors.
+fn tour_editor_recovery() {
+    // ASTRA-6.2 The repeated reference and its dependent local share the first diagnostic.
+    // first := missing_first
+    // repeated := missing_first + first
+    // second := missing_second
+}
+
 /*
     Gala language tour
 
-    Put tour.gala beside core/ and build it with galac tour.gala.
+    Put tour.gala beside core/ and build it with galac build tour.gala.
+    (OPUS-5.6: + build, here and in the commands below.)
     Run ./tour on Linux or tour.exe on Windows.
 
     Start at main for the itinerary. Each chapter prints a result and checks
@@ -15,21 +25,25 @@
 
     Build galac itself from the repository root (needs the Odin compiler):
 
-        odin build . -out:galac          (galac.exe on Windows)
+        odin build . -o:speed -out:galac (galac.exe on Windows)
+
+    OPUS-5.6: -o:speed makes galac itself about twice as fast. Every galac
+    command starts with what to do: build, run, check, clean or lsp.
 
     galac turns one .gala file, plus everything it imports, into C and then
     calls clang or gcc to make the program. Imports are found relative to the
     importing file, so keep core/ beside your program.
 
-        galac tour.gala                  compile and link ./tour (tour.exe)
-        galac tour.gala -o:bin/tour      choose the output path
-        galac tour.gala -release         optimised build (-O2, no debug info)
-        galac tour.gala -O0              pick the optimisation level yourself
-        galac main.gala -l:raylib        link a library: a bare name becomes
+        galac run tour.gala              build it and run it
+        galac build tour.gala            compile and link ./tour (tour.exe)
+        galac build tour.gala -o:bin/tour      choose the output path
+        galac build tour.gala -release   optimised build (-O2, no debug info)
+        galac build tour.gala -O0        pick the optimisation level yourself
+        galac build main.gala -l:raylib  link a library: a bare name becomes
                                          -lraylib, a path or file name such as
                                          -l:libraylib.so.620 is passed as is
-        galac main.gala -L:lib           add a library search folder
-        galac tour.gala -target:windows  build for another platform
+        galac build main.gala -L:lib     add a library search folder
+        galac build tour.gala -target:windows  build for another platform
                                          (linux, windows, or a 64-bit clang
                                          target triple such as x86_64-pc-windows-gnu)
 
@@ -93,6 +107,8 @@ import { println } from "./core/fmt.gala"
 fn main(): i32 {
     if !bindings()       { return 1 }
     if !collections()    { return 2 }
+    // ASTRA-6.2 Check named jumps alongside the iteration chapter.
+    if labelled_iterations() != 12 { return 3 }
     if !iteration()      { return 3 }
     if !functions()      { return 4 }
     if !records()        { return 5 }
@@ -109,6 +125,11 @@ fn main(): i32 {
 
 CAPACITY :: 4
 LAST_SLOT :: CAPACITY - 1
+// OPUS-5.6: a constant can have a type. Its value must fit (`: u8 : 300` is an
+// error) and every use has that type. Without one it takes its type from the use.
+// Sums of constants must fit too: `MAX_LEVEL + 100` is an error everywhere, also
+// inside @assert. Only sums with a variable in them wrap, at run time.
+MAX_LEVEL : u8 : 200
 alias Count = i64
 
 fn bindings(): bool {
@@ -124,7 +145,8 @@ fn bindings(): bool {
     left, right = right, left    // Both old values are read before the stores.
 
     println("1. Used {}/{} slots; {} free.", used, limit, room)
-    return used == LAST_SLOT && fraction == 0.75 && mask == 8 && left == 20 && right == 10
+    level := MAX_LEVEL           // OPUS-5.6: level is a u8, not an i64
+    return @type_id(level) == @type_id(u8) && used == LAST_SLOT && fraction == 0.75 && mask == 8 && left == 20 && right == 10
 }
 
 // 2. Arrays, slices, pointers and strings
@@ -132,15 +154,35 @@ fn bindings(): bool {
 fn collections(): bool {
     samples := [CAPACITY]i64{10, 20, 30, 40}
     copy := samples              // A fixed array is a value.
+    // OPUS-5.6: where the type is known, the literal can leave it out. That goes
+    // for arrays, slices, arguments, results and nested lists. An array may get
+    // fewer elements than it holds (the rest are zero), never more.
+    small: [3]i64 = { 1, 2, 3 }
+    data: []f64 = { 1.2, 3.4, 5.6 }
+    grid: [2][2]i64 = { { 1, 2 }, { 3 } }
+    if small[2] != 3 || len(data) != 3 || data[1] != 3.4 || grid[1][1] != 0 { return false }
+
     window := samples[1:3]       // Lower bound included, upper bound excluded.
     window[0] = 25               // The slice borrows the array's storage.
 
     slot := &samples[2]          // & takes an address; ^i64 is the pointer type.
     slot^ += 1                   // Postfix ^ reads or writes the pointed-to value.
+    // OPUS-5.6: a pointer can only be dereferenced and compared with == and !=.
+    // There is no slot[1], slot + 1 or slot < other. Work out another address as a
+    // number: cast to TourWord (core calls it usize) and back. To view several
+    // elements, use @slice(pointer, count) (chapter 9).
+    following := cast(^i64)(cast(TourWord)slot + @size_of(i64))
+    if following == slot || following != &samples[3] || following^ != 40 { return false }
+
+    // OPUS-5.6: an index or slice bound known while compiling is checked against
+    // a fixed array: samples[4] and samples[2:9] are errors. Slices, and indices
+    // only known at run time, aren't checked.
 
     // String iteration and indexing work in bytes. A string carries its length.
     word := "Gala"
     initial_byte: byte = word[0]
+    // OPUS-5.6: == and != compare the text of two strings, literals included.
+    if word != "Gala" || word == "gala" { return false }
     println("2. Slice [{}, {}]; original copy still has {}.", window[0], window[1], copy[1])
     return len(window) == 2 && copy[1] == 20 && samples[1] == 25 &&
            samples[2] == 31 && len(word) == 4 && initial_byte == 71
@@ -209,6 +251,8 @@ fn functions(): bool {
     scaled := scale(next, factor = 3)
     q, r := quotient_remainder(scaled, 5)
     _, last_digit := quotient_remainder(scaled, 10)
+    // OPUS-5.6: operands, arguments and elements are evaluated left to right, so
+    // f(a(), b()) always calls a first. In `x[i] = f()`, x[i] is chosen before f runs.
     println("4. {} divided by 5 gives {} remainder {}.", scaled, q, r)
     return x == 10 && next == 11 && scale(3) == 6 && q == 6 && r == 3 &&
            last_digit == 3 && total(2, 3, 4) == 9
@@ -381,4 +425,18 @@ fn owned_memory(): bool {
     allocation_del(&block)
     println("9. Owned {} elements, borrowed {}, released {}.", count, borrowed, count)
     return shared && borrowed == 2 && width == 4 && len(block.items) == 0
+}
+
+// ASTRA-6.2 A switch exit reaches the loop tail. An outer continue advances its counter.
+fn labelled_iterations(): i64 {
+    score := 0
+    'outer for step in 3 {
+        'pick switch step {
+        case 0: break 'pick
+        case 1: continue 'outer
+        case: score += 10
+        }
+        score += 1
+    }
+    return score
 }

@@ -1,0 +1,39 @@
+// ASTRA-6.2 Named jumps through switches, generic clones, if chains and nested loops.
+fn walk(limit: $T): i64 {
+    sum := 0
+    'outer for number in limit {
+        'choose switch number {
+        case 0: break 'choose
+        case 1:
+            while true { continue 'outer }
+        case 2:
+            'guard if true {
+                while true { break 'guard }
+                sum += 100
+            }
+        case: break 'outer
+        }
+        sum += 1
+    }
+    return sum
+}
+fn main(): i32 {
+    if walk(cast(i32)5) != 2 { return 1 }
+    if walk(cast(i64)5) != 2 { return 2 }
+    n := 0
+    'again while n < 3 {
+        n += 1
+        if n == 1 { continue 'again } 'fallback else {
+            if n == 2 break 'fallback
+            break 'again
+        }
+        n += 10
+    }
+    if n != 12 { return 3 }
+    'again while true {
+        'cond if true { break }
+        return 4
+    }
+    if 'a' != 97 { return 5 }
+    return 0
+}

@@ -532,6 +532,24 @@ types_equal :: proc(a, b: TypeId) -> bool {
 }
 
 
+// OPUS-5.6: is the size of this type known yet? A struct, union or enum declared
+// further down has no fields while the items above it are being resolved.
+is_complete_type :: proc(id: TypeId, depth := 0) -> bool {
+    if depth > 64 do return false // a by-value cycle, reported by check_aggregate_cycle
+    t := get_type(id)
+    #partial switch t.kind {
+    case .Struct:
+        for f in t.structure.fields do if !is_complete_type(f.type, depth + 1) do return false
+        return len(t.structure.fields) > 0
+    case .Union:
+        for f in t.union_fields do if !is_complete_type(f.type, depth + 1) do return false
+        return len(t.union_fields) > 0
+    case .Enum:           return len(t.enumeration.variants) > 0
+    case .FixedSizeArray: return is_complete_type(t.fixed_size_array.type, depth + 1)
+    }
+    return true
+}
+
 struct_field_offset :: proc(
     type_id: TypeId,
     field_index: int,
@@ -963,11 +981,13 @@ can_equal :: proc(id: TypeId) -> bool {
 
 // strings left out on purpose, add them if you want lexicographic ordering
 can_order :: proc(id: TypeId) -> bool {
-    return is_numeric(id) || is_pointer(id) || is_enum(id) // ENUM
+    // OPUS-5.6: pointers removed, they only compare with == and != (can_equal)
+    return is_numeric(id) || is_enum(id) // ENUM
 }
 
 // single-operand check; unify_binop still has to match the two sides
-// no pointer arithmetic: pointers only get == != < <= > >= (via can_equal / can_order)
+// no pointer arithmetic: pointers only get == and != (via can_equal)
+// OPUS-5.6: was also < <= > >=. For address arithmetic cast to usize and back.
 // enums likewise: comparisons only, cast to an integer for arithmetic
 can_binop :: proc(id: TypeId, op: BinopKind) -> bool {
     switch op {
@@ -1054,11 +1074,61 @@ intern_type :: proc(t: Type) -> TypeId {
         t.kind == .FixedSizeArray || t.kind == .Slice || t.kind == .String || t.kind == .Any ||
         t.kind == .Union || (t.kind == .Struct && t.structure.is_anonymous) ||
         (t.kind == .Enum && t.enumeration.is_anonymous) || t.kind == .UntypedSelector)
-    for ty, id in get_ctx().types {
-        if type_equal(ty, t) { return TypeId(id) }
+    // OPUS-5.6: look only at types with the same hash (was a walk over every
+    // type, copying each one, for every number literal)
+    ctx := get_ctx()
+    // The lookup is copied first: some Odin releases loop over a null pointer when
+    // `for .. in m[key]` is written directly and the key isn't in the map.
+    bucket := ctx.interned[intern_hash(t)]
+    for id in bucket {
+        if type_equal(ctx.types[id], t) do return id
     }
-    append(&get_ctx().types, t)
-    return TypeId(len(get_ctx().types)-1)
+    append(&ctx.types, t)
+    id := TypeId(len(ctx.types) - 1)
+    intern_register(id)
+    return id
+}
+
+// OPUS-5.6: also called for the built-in types, so intern_type({kind=.Any})
+// still finds the built-in `any`, and ^void finds `rawptr`.
+intern_register :: proc(id: TypeId) {
+    ctx := get_ctx()
+    h := intern_hash(ctx.types[id])
+    bucket := ctx.interned[h]
+    append(&bucket, id)
+    ctx.interned[h] = bucket
+}
+
+// OPUS-5.6: types that type_equal calls equal must hash the same. It compares
+// child types with types_equal: the same id, or two function types with equal
+// signatures but different ids. So every function type hashes alike.
+@(private="file")
+intern_hash :: proc(t: Type) -> u64 {
+    mix :: proc(h: ^u64, v: u64) { h^ = (h^ ~ v) * 0x100000001b3 }
+    mix_name :: proc(h: ^u64, s: string) {
+        for i in 0..<len(s) do mix(h, u64(s[i]))
+        mix(h, 256) // ends the name: "ab","c" and "a","bc" differ
+    }
+    mix_type :: proc(h: ^u64, id: TypeId) {
+        mix(h, max(u64) if get_type(id).kind == .Function else u64(id))
+    }
+    h: u64 = 0xcbf29ce484222325
+    mix(&h, u64(t.kind))
+    #partial switch t.kind {
+    case .Pointer: mix_type(&h, t.ptr)
+    case .Slice:   mix_type(&h, t.slice.type)
+    case .FixedSizeArray:
+        mix_type(&h, t.fixed_size_array.type)
+        mix(&h, u64(t.fixed_size_array.size))
+    case .Struct:
+        for f in t.structure.fields { mix_name(&h, f.name); mix_type(&h, f.type) }
+    case .Union:
+        for f in t.union_fields { mix_name(&h, f.name); mix_type(&h, f.type) }
+    case .Enum:
+        mix_type(&h, t.enumeration.base)
+        for v in t.enumeration.variants { mix_name(&h, v.name); mix(&h, u64(v.value)) }
+    }
+    return h
 }
 
 

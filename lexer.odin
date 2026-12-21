@@ -10,6 +10,8 @@ Span :: struct {
 
 TokenKind :: enum {
     Ident,
+    // ASTRA-6.2 An apostrophe-prefixed identifier names a control target.
+    Label,
     Symbol,
     Number,
     String,
@@ -184,6 +186,8 @@ lex_file :: proc(buf: []byte) -> [dynamic]Token {
                 i = len(buf)
             }
         } else if is_num(c) {
+            // ASTRA-6.2 Supply a valid number to later editor passes after a lexical error.
+            before := get_ctx().source_errors
             start := i
             prefix := byte_at(buf, i+1)
 
@@ -230,6 +234,7 @@ lex_file :: proc(buf: []byte) -> [dynamic]Token {
             }
 
             text := cast(string)buf[start:i]
+            if lsp_checking && before != get_ctx().source_errors do text = "0"
             append(&tokens, Token{
                 span = Span{current_file, start, i},
                 kind = .Number,
@@ -265,6 +270,16 @@ lex_file :: proc(buf: []byte) -> [dynamic]Token {
             // value, so nothing after the lexer needs to know about chars.
             start := i
             i += 1 // opening quote
+            // ASTRA-6.2 A closing quote keeps 'a' and malformed 'abc' on the character path.
+            if is_alpha(byte_at(buf, i)) {
+                end := i + 1
+                for is_alnum(byte_at(buf, end)) do end += 1
+                if byte_at(buf, end) != '\'' {
+                    append(&tokens, Token{span = Span{current_file, start, end}, kind = .Label, text = string(buf[i:end])})
+                    i = end
+                    continue
+                }
+            }
             value, count := 0, 0
             bad := false
             for i < len(buf) && buf[i] != '\'' && buf[i] != '\n' {

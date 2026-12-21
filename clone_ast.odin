@@ -10,7 +10,10 @@ put_expr :: proc(c: ^Context, e: Expr, from: ExprId) -> ExprId {
     return add_expr(e, c.spans.exprs[from])
 }
 put_stmt :: proc(c: ^Context, s: Stmt, from: StmtId) -> StmtId {
-    return add_stmt(s, c.spans.stmts[from])
+    // ASTRA-6.2 Each generic instance keeps the label on its own cloned statement.
+    id := add_stmt(s, c.spans.stmts[from])
+    if name, ok := c.control_labels[from]; ok do c.control_labels[id] = name
+    return id
 }
 put_item :: proc(c: ^Context, it: Item, from: ItemId) -> ItemId {
     return add_item(it, c.spans.items[from])

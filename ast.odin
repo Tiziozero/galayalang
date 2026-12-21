@@ -83,6 +83,9 @@ Deref :: struct { expr: ExprId }
 Cast :: struct {
     to:     TypeSpecifier,
     target: ExprId,
+    // OPUS-5.6: made by the parser for `NAME : T : value`. Follows the rules of
+    // `x: T = value` (300 doesn't fit u8, 3.7 isn't an i64), not those of cast.
+    coerce: bool,
 }
 Transmute :: struct {
     to:     TypeSpecifier,
@@ -403,6 +406,7 @@ GlobalVarDec :: struct {
     value: ExprId,
 }
 // `limit :: 100;` / `ratio : f32 : 0.5;`
+// OPUS-5.6: with a type, `value` is a Cast with `coerce` set, so every use has that type.
 // The resolver folds the value and replaces every use with a literal; the
 // item is dropped afterwards, so later passes never see it.
 ConstDec :: struct {

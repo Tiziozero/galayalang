@@ -105,8 +105,9 @@ IRBinary :: struct { op: IRBinOp, lhs, rhs: ^IRExpr }
 IRLogical   :: struct { is_and: bool, lhs, rhs: ^IRExpr }
 // OPUS-5.5: `cond ? then_value : else_value`; only the chosen side runs
 IRSelect    :: struct { cond, then_value, else_value: ^IRExpr }
-// result = ptr +/- index * sizeof(elem)
-IRPtrOffset :: struct { ptr, index: ^IRExpr, elem: IRTypeId, subtract: bool }
+// result = ptr + index * sizeof(elem)
+// OPUS-5.6: only made for elements of slices and strings; `subtract` removed
+IRPtrOffset :: struct { ptr, index: ^IRExpr, elem: IRTypeId }
 IRConvKind :: enum {
     Trunc, ZExt, SExt,
     FPTrunc, FPExt, FPToSI, FPToUI, SIToFP, UIToFP,
@@ -131,6 +132,8 @@ IRSeq :: struct { stmts: []IRStmt, value: ^IRExpr }
 
 IRStmt :: union {
     IRLet, IRAssign, IRExprStmt, IRReturn, IRIf, IRLoop, IRBreak, IRContinue,
+    // ASTRA-6.2 Mark the exit of a named conditional or switch.
+    IRBranchEnd,
     IRPanic, // OPUS-5.5
 }
 IRLet      :: struct { local: IRLocalId, init: Maybe(IRExpr) }
@@ -140,6 +143,8 @@ IRReturn   :: struct { value: Maybe(IRExpr) }
 IRIf       :: struct { cond: IRExpr, then_body, else_body: []IRStmt }
 // `continue` jumps to `step`. `cond` is nil for an infinite loop
 IRLoop     :: struct { id: IRLoopId, cond: Maybe(IRExpr), body, step: []IRStmt }
+// ASTRA-6.2 A non-loop break shares the backend exit-label namespace.
+IRBranchEnd :: struct { id: IRLoopId }
 IRBreak    :: struct { loop: IRLoopId }
 IRContinue :: struct { loop: IRLoopId }
 // OPUS-5.5: print `message` and a newline to stderr, then exit with status 1.
@@ -239,7 +244,7 @@ get_init_fn :: proc(l: ^Lowerer) -> IRFnId {
     return id
 }
 
-LoopFrame :: struct { id: IRLoopId }
+// ASTRA-6.2 Each lowering pass maps checked statement IDs to function-local jump destinations.
 
 FnBuilder :: struct {
     l:         ^Lowerer,
@@ -249,9 +254,10 @@ FnBuilder :: struct {
     arg_names: []string, // params are locals 0..n-1, matched to Argument objects by name
     local_of:  map[ObjId]IRLocalId,
     out:       ^[dynamic]IRStmt,
-    loops:     [dynamic]LoopFrame,
+    targets:   map[StmtId]IRLoopId,
     n_loops:   u32,
     is_global: bool,
+    n_calls:   int, // OPUS-5.6: calls lowered so far, see Operand
 }
 
 // ===========================================================================
@@ -261,6 +267,7 @@ FnBuilder :: struct {
 // Lowers every non-generic item of every module. Generic templates are skipped;
 // their instances are plain FnDecs in the template's module AST, so they come
 // through the normal path. LLVM drops what's unused.
+// OPUS-5.6: it can since plain functions are .Internal (see declare_item).
 lower_program :: proc(c: ^Context, units: []ModuleUnit) -> IRProgram {
     l: Lowerer
     init_lowerer(&l, c)
@@ -445,8 +452,87 @@ lower_fn_body :: proc(l: ^Lowerer, fid: IRFnId, mod: ModId, block: Block, fty: T
     l.prog.fns[fid].body = body[:]
 }
 
+// OPUS-5.6: Gala evaluates operands left to right. C doesn't promise any order
+// for call arguments, initialisers or most operators (gcc runs f(a(), b())
+// right to left, clang left to right), so when a call is involved the operands
+// before it go into temporaries first. Without calls the order can't be seen
+// and the expression stays as it is.
+//
+//   ops := make([]Operand, n)
+//   operand_begin(fb, &ops[i]); operand_end(fb, &ops[i], lower_expr(..))
+//   sequence_operands(fb, ops)   // then use ops[i].value
+Operand :: struct {
+    value: IRExpr,
+    stmts: [dynamic]IRStmt,  // statements the value needs run first
+    calls: bool,             // evaluating it calls something
+    outer: ^[dynamic]IRStmt,
+    before: int,
+}
+
+operand_begin :: proc(fb: ^FnBuilder, op: ^Operand) {
+    op.outer, op.before = fb.out, fb.n_calls
+    fb.out = &op.stmts
+}
+
+operand_end :: proc(fb: ^FnBuilder, op: ^Operand, value: IRExpr) {
+    fb.out = op.outer
+    op.value = value
+    op.calls = fb.n_calls != op.before
+}
+
+sequence_operands :: proc(fb: ^FnBuilder, ops: []Operand) {
+    last_call := -1
+    for op, i in ops do if op.calls do last_call = i
+    later := false // is anything after the last call able to notice it?
+    for op in ops[last_call + 1:] do if !ir_is_constant(op.value) do later = true
+
+    for &op, i in ops {
+        for s in op.stmts do emit(fb, s)
+        if i > last_call || (i == last_call && !later) || ir_is_constant(op.value) do continue
+        op.value = spill(fb, op.value)
+    }
+}
+
+spill :: proc(fb: ^FnBuilder, e: IRExpr) -> IRExpr {
+    tmp := new_local(fb, "$arg", e.type)
+    emit(fb, IRLet{local = tmp, init = e})
+    return IRExpr{e.type, IRLocalRef{tmp}}
+}
+
+ir_is_constant :: proc(e: IRExpr) -> bool {
+    #partial switch _ in e.kind {
+    case IRIntLit, IRFloatLit, IRBoolLit, IRStrLit, IRNullPtr, IRZero, IRFnRef: return true
+    }
+    return false
+}
+
+// OPUS-5.6: the same place, with its address worked out now: a later call can't
+// change which element or field it names. A plain variable needs nothing.
+pin_place :: proc(fb: ^FnBuilder, place: IRExpr) -> IRExpr {
+    #partial switch _ in place.kind {
+    case IRLocalRef, IRGlobalRef: return place
+    }
+    address := spill(fb, IRExpr{fb.l.t_ptr, IRAddrOf{new_expr_from(place)}})
+    return IRExpr{place.type, IRDeref{new_expr_from(address)}}
+}
+
+// OPUS-5.6: values for consecutive slots, evaluated left to right
+lower_exprs_to :: proc(fb: ^FnBuilder, ids: []ExprId, to_gt: TypeId) -> []IRExpr {
+    ops := make([]Operand, len(ids))
+    for id, i in ids {
+        operand_begin(fb, &ops[i])
+        operand_end(fb, &ops[i], lower_expr_to(fb, id, to_gt))
+    }
+    sequence_operands(fb, ops)
+    out := make([]IRExpr, len(ids))
+    for op, i in ops do out[i] = op.value
+    return out
+}
+
 lower_call :: proc(fb: ^FnBuilder, id: ExprId, call: FnCall, ty: IRTypeId) -> IRExpr {
     l := fb.l
+    defer fb.n_calls += 1 // OPUS-5.6
+    callee_op: Operand    // OPUS-5.6: an indirect callee is evaluated before the arguments
     out := IRCall{}
     callee_fty: TypeId
 
@@ -463,9 +549,11 @@ lower_call :: proc(fb: ^FnBuilder, id: ExprId, call: FnCall, ty: IRTypeId) -> IR
         callee_fty = tmpl.instances[inst.instance_key].ty_id
     } else {
         callee_fty = ir_expr_ty(l, call.target)
+        operand_begin(fb, &callee_op) // OPUS-5.6
         callee := lower_expr(fb, call.target)
+        operand_end(fb, &callee_op, callee) // OPUS-5.6
         if ref, is_fn := callee.kind.(IRFnRef); is_fn do out.direct = ref.id
-        else                                           do out.indirect = new_expr_from(callee)
+        // OPUS-5.6: out.indirect is set below, once the operands are in order
     }
 
     // the callee's convention decides how variadics are passed. function
@@ -477,15 +565,24 @@ lower_call :: proc(fb: ^FnBuilder, id: ExprId, call: FnCall, ty: IRTypeId) -> IR
     ft := get_type(callee_fty).fn
     m := match_call_args(id, call, ft)
 
-    args: [dynamic]IRExpr
+    // OPUS-5.6: each argument is an Operand (was appended to `args` directly)
+    n_extra := 0
+    if ft.is_variadic do n_extra = 1 if cc == .Gala else len(m.variadic)
+    ops := make([]Operand, 1 + len(m.fixed) + len(m.defaults) + n_extra)
+    ops[0] = callee_op
+    n := 1
     for ci, i in m.fixed {
-        append(&args, lower_expr_to(fb, call.args[ci].expr, ft.args[i].ty))
+        operand_begin(fb, &ops[n])
+        operand_end(fb, &ops[n], lower_expr_to(fb, call.args[ci].expr, ft.args[i].ty)) // OPUS-5.6: was appended to args
+        n += 1
     }
     // an omitted default (-1) is lowered right here from its declaration's expression
     for ci, i in m.defaults {
         d := ft.default_args[i]
         src := d.expr if ci == -1 else call.args[ci].expr
-        append(&args, lower_expr_to(fb, src, d.ty))
+        operand_begin(fb, &ops[n])
+        operand_end(fb, &ops[n], lower_expr_to(fb, src, d.ty)) // OPUS-5.6: was appended to args
+        n += 1
     }
 
     if ft.is_variadic {
@@ -493,14 +590,26 @@ lower_call :: proc(fb: ^FnBuilder, id: ExprId, call: FnCall, ty: IRTypeId) -> IR
         for ci, i in m.variadic do extra[i] = call.args[ci].expr
 
         if cc == .Gala {
-            append(&args, lower_variadic_pack(fb, ft.effective_variadic_ty, extra))
+            operand_begin(fb, &ops[n])
+            operand_end(fb, &ops[n], lower_variadic_pack(fb, ft.effective_variadic_ty, extra)) // OPUS-5.6: was appended to args
+            n += 1
         } else {
             // ASTRA-6.2 FIX: C indirect calls need an ellipsis after their fixed parameters,
             out.c_variadic_fixed = len(ft.args)
-            for ex in extra do append(&args, lower_c_vararg(fb, ex))
+            for ex in extra { // OPUS-5.6: each one is an Operand
+                operand_begin(fb, &ops[n])
+                operand_end(fb, &ops[n], lower_c_vararg(fb, ex))
+                n += 1
+            }
         }
     }
-    out.args = args[:]
+    // OPUS-5.6: a direct call has no callee value to evaluate
+    if _, is_direct := out.direct.(IRFnId); is_direct do ops[0].value = IRExpr{l.t_ptr, IRNullPtr{}}
+    sequence_operands(fb, ops)
+    if _, is_direct := out.direct.(IRFnId); !is_direct do out.indirect = new_expr_from(ops[0].value)
+    args := make([]IRExpr, len(ops) - 1)
+    for op, i in ops[1:] do args[i] = op.value
+    out.args = args
     return IRExpr{ty, out}
 }
 // ===========================================================================
@@ -732,21 +841,25 @@ declare_item :: proc(l: ^Lowerer, mod: ModId, id: ItemId) {
         if !ok do gala_panicf("fn \"%s\" has no resolved type", it.name)
         if is_template_fn(fty) do return
 
+        // OPUS-5.6: only main and `export fn` are visible outside the program.
+        // The C compiler can then drop unused functions and inline the rest.
         sym:     string
-        linkage: Linkage = .External
+        linkage: Linkage = .Internal // OPUS-5.6: was .External
         if info, is_inst := l.inst_info[id]; is_inst {
             targs := make([]TypeId, len(get_type(fty).fn.args))
             for a, i in get_type(fty).fn.args do targs[i] = a.ty
             sym     = mangle(l, mod, it.name, targs)
             // ASTRA-6.2 FIX: Private instances cannot collide across independently compiled Gala units,
-            linkage = .Internal
+            // OPUS-5.6: .Internal is the default above now, so it isn't set here
             _ = info
         } else if it.name == "main" {
             sym = unique_symbol(l, "main")
+            linkage = .External // OPUS-5.6
         } else if it.export_name {
             // OPUS-5.5: `export fn name` keeps `name` as its C symbol (external
             // linkage). check_exports already made sure the name is free.
             sym = it.name
+            linkage = .External // OPUS-5.6
             l.symbols[sym] = {}
         } else {
             sym = mangle(l, mod, it.name)
@@ -798,7 +911,7 @@ declare_global :: proc(l: ^Lowerer, mod: ModId, id: ItemId) {
         symbol  = mangle(l, mod, it.name),
         mod     = mod,
         type    = lower_type(l, vt),
-        linkage = .External,
+        linkage = .Internal, // OPUS-5.6: was .External; there is no exported global
     })
     l.global_cache[id] = IRGlobalId(len(l.prog.globals) - 1)
 }
@@ -921,6 +1034,7 @@ lower_stmt :: proc(fb: ^FnBuilder, id: StmtId) {
     case Assignment:
         // compound ops are already `a = a op b` in the AST: don't apply them again
         target_gt := ir_expr_ty(l, s.target)
+        before := fb.n_calls // OPUS-5.6
         target := new_expr_from(lower_expr(fb, s.target))
         // ASTRA-6.2 FIX: Evaluate a compound assignment destination exactly once,
         if s.compound {
@@ -932,8 +1046,13 @@ lower_stmt :: proc(fb: ^FnBuilder, id: StmtId) {
             emit(fb, IRAssign{target = new_expr_from(place), value = value})
             return
         }
-        value := lower_expr_to(fb, s.value, target_gt)
-        emit(fb, IRAssign{target = target, value = value})
+        // OPUS-5.6: `a[i] = f()`: a[i] is chosen before f runs, like `a[i] += f()`
+        op: Operand
+        operand_begin(fb, &op)
+        operand_end(fb, &op, lower_expr_to(fb, s.value, target_gt))
+        if fb.n_calls != before do target = new_expr_from(pin_place(fb, target^))
+        for st in op.stmts do emit(fb, st)
+        emit(fb, IRAssign{target = target, value = op.value})
 
     case Return:
         if e, ok := s.expr.(ExprId); ok do emit(fb, IRReturn{value = lower_expr_to(fb, e, fb.ret_gt)})
@@ -943,23 +1062,30 @@ lower_stmt :: proc(fb: ^FnBuilder, id: StmtId) {
         emit(fb, IRExprStmt{expr = lower_expr(fb, s)})
 
     case IfElse:
-        lower_if(fb, s)
+        // ASTRA-6.2 Place the destination after the entire if or switch.
+        if id in get_ctx().control_labels {
+            target := register_target(fb, id)
+            lower_if(fb, s)
+            emit(fb, IRBranchEnd{target})
+        } else {
+            lower_if(fb, s)
+        }
 
     case WhileLoop:
-        lid := push_loop(fb)
+        lid := register_target(fb, id) // ASTRA-6.2 Register the checked loop destination.
         cond := lower_expr_scoped(fb, s.cond)
         body := lower_nested(fb, s.block)
-        pop_loop(fb)
         emit(fb, IRLoop{id = lid, cond = cond, body = body})
 
     case ForLoop:
         lower_for(fb, s, id)
 
+    // ASTRA-6.2 Use the destination selected by the checker for both jumps.
     case BreakStmt:
-        emit(fb, IRBreak{loop = innermost_loop(fb)})
+        emit(fb, IRBreak{loop = fb.targets[get_ctx().jump_targets[id]]})
 
     case ContinueStmt:
-        emit(fb, IRContinue{loop = innermost_loop(fb)})
+        emit(fb, IRContinue{loop = fb.targets[get_ctx().jump_targets[id]]})
 
     // OPUS-5.5: the taken branch is emitted in place; the others never exist
     case ComptimeIf:
@@ -1030,7 +1156,7 @@ lower_for :: proc(fb: ^FnBuilder, s: ForLoop, id: StmtId) {
         value  = IRExpr{counter_ty, IRBinary{.Add, new_expr_from(i_e), new_expr_from(int_lit(counter_ty, 1))}},
     }
 
-    lid := push_loop(fb)
+    lid := register_target(fb, id) // ASTRA-6.2 Register the checked loop destination.
     saved := fb.out
     body: [dynamic]IRStmt
     fb.out = &body
@@ -1066,23 +1192,16 @@ lower_for :: proc(fb: ^FnBuilder, s: ForLoop, id: StmtId) {
     }
     lower_block(fb, s.block)
     fb.out = saved
-    pop_loop(fb)
 
     emit(fb, IRLoop{id = lid, cond = cond, body = body[:], step = step})
 }
 
-push_loop :: proc(fb: ^FnBuilder) -> IRLoopId {
+// ASTRA-6.2 A generic clone or a second lowering gets its own backend target IDs.
+register_target :: proc(fb: ^FnBuilder, stmt: StmtId) -> IRLoopId {
     id := IRLoopId(fb.n_loops)
     fb.n_loops += 1
-    append(&fb.loops, LoopFrame{id})
+    fb.targets[stmt] = id
     return id
-}
-pop_loop :: proc(fb: ^FnBuilder) { pop(&fb.loops) }
-
-// break/continue have no labels in the parser yet
-innermost_loop :: proc(fb: ^FnBuilder) -> IRLoopId {
-    if len(fb.loops) == 0 do gala_panic("break/continue outside of a loop")
-    return fb.loops[len(fb.loops) - 1].id
 }
 
 // ===========================================================================
@@ -1172,6 +1291,15 @@ lower_expr :: proc(fb: ^FnBuilder, id: ExprId) -> IRExpr {
     gt := ir_expr_ty(l, id)
     ty := lower_type(l, gt)
 
+    // OPUS-5.6: an untyped integer used as a pointer (`p != 0`, `p == -1`) is one
+    // constant address. The checker made sure it is known.
+    if is_pointer(gt) {
+        #partial switch _ in get_expr(id) {
+        case Number, UnNegative, Binop, SizeOf, TypeIdOf:
+            if n, known := const_int(id); known do return int_lit(ty, u64(n & i128(max(u64))))
+        }
+    }
+
     switch e in get_expr(id) {
     case Number:
         if is_float(gt) || get_type(gt).kind == .UntypedFloat {
@@ -1226,6 +1354,7 @@ lower_expr :: proc(fb: ^FnBuilder, id: ExprId) -> IRExpr {
         return lower_take_slice(fb, e, ty)
 
     case Cast:
+        if e.coerce do return lower_expr_to(fb, e.target, gt) // OPUS-5.6: typed constant
         return lower_cast(fb, e.target, gt, ty)
 
     case Transmute:
@@ -1274,12 +1403,11 @@ lower_expr :: proc(fb: ^FnBuilder, id: ExprId) -> IRExpr {
         // slice / string: runtime read of the length field
         n := IRExpr{l.t_i64, IRField{new_expr_from(lower_expr(fb, e.target)), 1}}
         // ASTRA-6.2 Convert the stored count once the surrounding expression has a type.
+        // OPUS-5.6: a length can't become a pointer any more (.IntToPtr removed)
         if ty == l.t_i64 do return n
         conv: IRConvKind = .Trunc
         if is_float(gt) {
             conv = .UIToFP if get_type(t).kind == .Slice else .SIToFP
-        } else if is_pointer(gt) {
-            conv = .IntToPtr
         }
         return IRExpr{ty, IRConvert{conv, new_expr_from(n)}}
 
@@ -1348,10 +1476,13 @@ lower_binop :: proc(fb: ^FnBuilder, b: Binop, ty: IRTypeId) -> IRExpr {
         }
     }
     // ASTRA-6.2 FIX: Reuse operand lowering for ordinary and compound operations,
-    return lower_binary_rhs(fb, b.kind, lower_expr(fb, b.left), b.right, operand_ty)
+    before := fb.n_calls // OPUS-5.6
+    left := lower_expr(fb, b.left)
+    return lower_binary_rhs(fb, b.kind, left, b.right, operand_ty, fb.n_calls != before)
 }
 
-lower_binary_rhs :: proc(fb: ^FnBuilder, kind: BinopKind, lhs: IRExpr, right: ExprId, operand_ty: TypeId) -> IRExpr {
+// OPUS-5.6: + lhs_calls: evaluating lhs calls something (see Operand)
+lower_binary_rhs :: proc(fb: ^FnBuilder, kind: BinopKind, lhs: IRExpr, right: ExprId, operand_ty: TypeId, lhs_calls := false) -> IRExpr {
     l := fb.l
     ty := lhs.type
 
@@ -1361,16 +1492,17 @@ lower_binary_rhs :: proc(fb: ^FnBuilder, kind: BinopKind, lhs: IRExpr, right: Ex
         return IRExpr{ty, IRLogical{
             is_and = kind == .LogicalAnd, lhs = new_expr_from(lhs), rhs = new_expr_from(rhs),
         }}
-    case .Addition, .Subtraction:
-        if is_pointer(operand_ty) {
-            pointee, _ := deref_type(operand_ty)
-            return IRExpr{ty, IRPtrOffset{
-                ptr = new_expr_from(lhs), index = new_expr_from(lower_expr(fb, right)),
-                elem = lower_type(l, pointee), subtract = kind == .Subtraction,
-            }}
-        }
     }
-    return make_binop(fb, kind, lhs, lower_expr(fb, right), operand_ty)
+    // OPUS-5.6: both sides in order (rhs was lowered in place below)
+    ops: [2]Operand
+    ops[0].value, ops[0].calls = lhs, lhs_calls
+    operand_begin(fb, &ops[1])
+    operand_end(fb, &ops[1], lower_expr(fb, right))
+    sequence_operands(fb, ops[:])
+    lhs, rhs := ops[0].value, ops[1].value
+
+    // OPUS-5.6: pointer + and - removed. The checker never let them through.
+    return make_binop(fb, kind, lhs, rhs, operand_ty) // OPUS-5.6: rhs lowered above
 }
 
 // picks the exact IR op from the *operand* type
@@ -1425,12 +1557,8 @@ lower_field_access :: proc(fb: ^FnBuilder, id: ExprId, e: FieldAccess, ty: IRTyp
     base_gt := ir_expr_ty(l, e.target)
     base := lower_expr(fb, e.target)
 
-    // auto-deref through a pointer
-    if is_pointer(base_gt) {
-        pointee, _ := deref_type(base_gt)
-        base = IRExpr{lower_type(l, pointee), IRDeref{new_expr_from(base)}}
-        base_gt = pointee
-    }
+    // OPUS-5.6: auto-deref through a pointer removed. The checker never let `p.x`
+    // through, it is written `p^.x`.
     
     if is_tagged_union(get_type(base_gt)) {
         return lower_tagged_projection(fb, id, base, base_gt, e, ty) // OPUS-5.5: + id, mode in e
@@ -1477,7 +1605,13 @@ lower_index :: proc(fb: ^FnBuilder, e: Index, ty: IRTypeId) -> IRExpr {
     l := fb.l
     base_gt := ir_expr_ty(l, e.target)
     base := lower_expr(fb, e.target)
-    idx  := lower_expr(fb, e.index)
+    // OPUS-5.6: when the index calls something, the base is settled first
+    op: Operand
+    operand_begin(fb, &op)
+    operand_end(fb, &op, lower_expr(fb, e.index))
+    if op.calls do base = pin_place(fb, base) if ir_is_place(base) && get_type(base_gt).kind == .FixedSizeArray else spill(fb, base)
+    for s in op.stmts do emit(fb, s)
+    idx := op.value
 
     // TODO: optional bounds check (IRIf + panic call)
     #partial switch get_type(base_gt).kind {
@@ -1595,6 +1729,13 @@ lower_union_lit :: proc(fb: ^FnBuilder, e: AggregateLit, gt: TypeId, ty: IRTypeI
 lower_aggregate :: proc(fb: ^FnBuilder, id: ExprId, e: AggregateLit, gt: TypeId, ty: IRTypeId) -> IRExpr {
     l := fb.l
     st := get_type(gt)
+    // OPUS-5.6: `{a, b}` that the checker made an array or a slice
+    if st.kind == .FixedSizeArray || st.kind == .Slice {
+        ids := make([]ExprId, len(e.positional))
+        for f, i in e.positional do ids[i] = f.expr
+        if st.kind == .Slice do return lower_slice_lit(fb, SliceLit{initialiser = ids}, gt, ty)
+        return lower_array_lit(fb, FixedSizeArray{initialiser = ids}, gt, ty)
+    }
     if is_result_record(st) {
         // Sequence explicitly. C aggregate initializers need not run left to right.
         fields := st.structure.fields
@@ -1630,9 +1771,12 @@ lower_aggregate :: proc(fb: ^FnBuilder, id: ExprId, e: AggregateLit, gt: TypeId,
     }
     if st.kind != .Struct do gala_panic("aggregate literal of a non-struct type")
 
+    ops := make([]Operand, len(st.structure.fields)) // OPUS-5.6: in declaration order
     elems := make([]IRExpr, len(st.structure.fields))
     for f, i in st.structure.fields {
         fty := lower_type(l, f.type)
+        operand_begin(fb, &ops[i]) // OPUS-5.6
+        defer operand_end(fb, &ops[i], elems[i]) // OPUS-5.6
         if len(e.positional) > 0 {
             if i < len(e.positional) {
                 elems[i] = lower_expr_to(fb, e.positional[i].expr, f.type)
@@ -1645,6 +1789,8 @@ lower_aggregate :: proc(fb: ^FnBuilder, id: ExprId, e: AggregateLit, gt: TypeId,
             elems[i] = IRExpr{fty, IRZero{}} // TODO: field defaults
         }
     }
+    sequence_operands(fb, ops) // OPUS-5.6
+    for op, i in ops do elems[i] = op.value // OPUS-5.6
     return IRExpr{ty, IRAggregate{elems}}
 }
 
@@ -1655,13 +1801,8 @@ lower_array_lit :: proc(fb: ^FnBuilder, e: FixedSizeArray, gt: TypeId, ty: IRTyp
 
     elem_ty := lower_type(l, at.type)
     elems := make([]IRExpr, at.size)
-    for i in 0..<at.size {
-        if i < len(e.initialiser) {
-            elems[i] = lower_expr_to(fb, e.initialiser[i], at.type)
-        } else {
-            elems[i] = IRExpr{elem_ty, IRZero{}}
-        }
-    }
+    copy(elems, lower_exprs_to(fb, e.initialiser, at.type)) // OPUS-5.6: left to right
+    for i in len(e.initialiser)..<at.size do elems[i] = IRExpr{elem_ty, IRZero{}}
     return IRExpr{ty, IRAggregate{elems}}
 }
 
@@ -1677,8 +1818,7 @@ lower_slice_lit :: proc(fb: ^FnBuilder, e: SliceLit, gt: TypeId, ty: IRTypeId) -
     n := len(e.initialiser)
     arr_ty := lower_type(l, intern_type(Type{kind=.FixedSizeArray, fixed_size_array={type=elem_gt, size=n}}))
 
-    values := make([]IRExpr, n)
-    for el, i in e.initialiser do values[i] = lower_expr_to(fb, el, elem_gt)
+    values := lower_exprs_to(fb, e.initialiser, elem_gt) // OPUS-5.6: left to right
     backing := IRExpr{arr_ty, IRAggregate{values}}
 
     place: IRExpr
@@ -1815,8 +1955,7 @@ lower_variadic_pack :: proc(fb: ^FnBuilder, eff: TypeId, ids: []ExprId) -> IRExp
 
     elem_gt := et.slice.type // the variadic's element type (may be any)
     elem_ty := lower_type(l, elem_gt)
-    items := make([]IRExpr, len(ids))
-    for id, i in ids do items[i] = lower_expr_to(fb, id, elem_gt)
+    items := lower_exprs_to(fb, ids, elem_gt) // OPUS-5.6: left to right
 
     arr_ty  := add_ir_type(l, IRArray{elem = elem_ty, count = u64(len(ids))})
     backing := new_local(fb, "$va", arr_ty)

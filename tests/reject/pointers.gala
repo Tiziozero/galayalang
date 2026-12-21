@@ -1,0 +1,30 @@
+// OPUS-5.6: new test. Pointers are only dereferenced and compared with == and !=.
+
+//--- less_than
+// error: Can't use `<` on ^i64
+fn main() { a := [2]i64{1, 2}; p := &a[0]; q := &a[1]; r := p < q }
+
+//--- greater_or_equal
+// error: Can't use `>=` on ^i64
+fn main() { a := [2]i64{1, 2}; p := &a[0]; q := &a[1]; r := p >= q }
+
+//--- less_than_a_number
+// error: Can't use `<` on ^i64
+fn main() { a := [2]i64{1, 2}; p := &a[0]; r := p < 100 }
+
+//--- minus
+// error: Can't use `-` on ^i64
+fn main() { a := [2]i64{1, 2}; p := &a[0]; q := &a[1]; r := q - p }
+
+//--- compound_add
+// error: Can't use `+` on ^i64
+fn main() { a := [2]i64{1, 2}; p := &a[0]; p += 1 }
+
+//--- index
+// error: can't be indexed
+fn main() { a := [2]i64{1, 2}; p := &a[0]; r := p[1] }
+
+//--- field_without_deref
+// error: Can't access field "x"
+struct Point { x: i64 }
+fn main() { a := Point{1}; p := &a; r := p.x }

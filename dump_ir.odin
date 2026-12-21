@@ -161,6 +161,8 @@ dump_stmt :: proc(d: ^Dumper, s: IRStmt) {
         }
         pad(d)
         strings.write_string(&d.sb, "}\n")
+    // ASTRA-6.2 Expose non-loop jump destinations in the IR dump.
+    case IRBranchEnd: fmt.sbprintf(&d.sb, "branch end #%d\n", v.id)
     case IRBreak:    fmt.sbprintf(&d.sb, "break loop#%d\n", v.loop)
     case IRContinue: fmt.sbprintf(&d.sb, "continue loop#%d\n", v.loop)
     case IRPanic:    fmt.sbprintf(&d.sb, "panic %q\n", v.message) // OPUS-5.5
@@ -224,7 +226,7 @@ dump_kind :: proc(d: ^Dumper, e: IRExpr) {
         dump_expr(d, k.else_value^)
     case IRPtrOffset:
         dump_expr(d, k.ptr^)
-        strings.write_string(&d.sb, " - " if k.subtract else " + ")
+        strings.write_string(&d.sb, " + ") // OPUS-5.6: no pointer subtraction any more
         dump_expr(d, k.index^)
         strings.write_string(&d.sb, " * sizeof ")
         dump_type(d, k.elem)

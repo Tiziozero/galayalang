@@ -10,7 +10,8 @@ import "core:strings" // OPUS-5.5: check_exports
 TcContext :: struct {
     in_function: bool,
     fn_ret_ty: Maybe(TypeId),
-    in_loop: Maybe(StmtId),
+    // ASTRA-6.2 The innermost target may be a named conditional or a loop.
+    in_target: Maybe(StmtId),
 }
 tctx := TcContext{}
 
@@ -37,6 +38,10 @@ can_coerce_to :: proc(to, target: TypeId) -> bool {
 
     case .UntypedStruct:
         if is_generic(to) do return false
+        // OPUS-5.6: `{1, 2, 3}` for an array or a slice
+        if elem, holds, is_list := list_target(dst); is_list {
+            return untyped_list_mismatch(elem, holds, src) == ""
+        }
         return untyped_struct_fits(dst, src)
     case .UntypedSelector:
         if dst.kind != .Enum do return false
@@ -44,8 +49,37 @@ can_coerce_to :: proc(to, target: TypeId) -> bool {
         return found
     }
 
+    // OPUS-5.6: an element or field of type `any` takes any value, as in `[]any{1, "a"}`
+    if dst.kind == .Any && src.kind != .Any {
+        _, ok, _ := assignable(to, target)
+        return ok
+    }
+
     // already typed, so it's just identity
     return types_equal(to, target)
+}
+
+// OPUS-5.6: an array or slice type that `{a, b, c}` can fill, from context:
+// `x: [3]i64 = {1, 2, 3}`, `data: []f64 = {1.2, 3.4}`, arguments, results and
+// elements of other literals. Same rules as `[3]i64{..}` and `[]f64{..}`:
+// elements left out of an array are zero. holds is -1 for a slice.
+list_target :: proc(t: ^Type) -> (elem: TypeId, holds: int, ok: bool) {
+    #partial switch t.kind {
+    case .FixedSizeArray: return t.fixed_size_array.type, t.fixed_size_array.size, true
+    case .Slice:          return t.slice.type, -1, true
+    }
+    return 0, 0, false
+}
+
+// Why the literal doesn't fit, or "" when it does.
+untyped_list_mismatch :: proc(elem: TypeId, holds: int, lit: ^Type) -> string {
+    given := lit.structure.fields
+    if len(given) > 0 && given[0].name != "" do return "Array elements don't have names."
+    if holds >= 0 && len(given) > holds do return fmt.aprintf("Too many elements: the array holds %d, got %d.", holds, len(given))
+    for g, i in given {
+        if _, ok, msg := assignable(elem, g.type); !ok do return fmt.aprintf("Element %d: %s", i, msg)
+    }
+    return ""
 }
 
 // 100% claude
@@ -114,6 +148,8 @@ assignable :: proc(to, target: TypeId, loc:=#caller_location) -> (TypeId, bool, 
                 return 0, false, fmt.aprintf("rhs doesn't have a concrete/is generic type ({}).", tts(target))
             }
             return to, true, "ok2"
+        } else if elem, holds, is_list := list_target(get_type(to)); is_list && get_type(target).kind == .UntypedStruct && !is_generic(to) {
+            return 0, false, untyped_list_mismatch(elem, holds, get_type(target)) // OPUS-5.6
         } else if get_type(target).kind == .UntypedSelector {
             return 0, false, selector_mismatch(to, target) // OPUS-5.5: `.zz` for an enum without zz (said "Can't coerce type zz to E")
         } else do return 0, false, fmt.aprintf("Can't use {} as {}.", tts(target), tts(to)) // OPUS-5.5: was "Can't coerce type {} to {}"
@@ -159,7 +195,10 @@ propagate_aggregate :: proc(lit: AggregateLit, t: TypeId) {
             idx, _ := find_field(ty.union_fields, n)
             coerce_lit_value(f.expr, ty.union_fields[idx].type)
         }
-    case: panic("propagate_aggregate: not a struct or union")
+    case .FixedSizeArray, .Slice: // OPUS-5.6
+        elem, _, _ := list_target(ty)
+        for e in lit.positional do coerce_lit_value(e.expr, elem)
+    case: panic("propagate_aggregate: not a struct, union, array or slice")
     }
 }
 
@@ -290,6 +329,12 @@ check_untyped_int_fits :: proc(t: TypeId, id: ExprId) {
     own, has := try_expr_ty(id)
     if !has || get_type(own).kind != .UntypedInteger do return
     lo, hi, is_int := integer_type_range(t)
+    // OPUS-5.6: `p == 0` is fine, `p == len(s) + 1` was arithmetic on pointers
+    if is_pointer(t) {
+        if _, known := const_int(id); !known {
+            compile_error(get_span(id), "Only a constant can be used as %s here. Use cast(%s) for an address worked out at run time.", tts(t), tts(t))
+        }
+    }
     if !is_int do return // pointers (`p != 0`), floats, `any`: not a range question
     r := untyped_int_value(id)
     if r.err != "" do compile_error(get_span(r.err_at), r.err)
@@ -1458,6 +1503,7 @@ tc_expr :: proc(id: ExprId) {
             propagate_type(opty, i.right)
         }
         ctx.tc_types[id] = ty
+        check_constant_overflow(id) // OPUS-5.6
     }
     case Number: {
         // untyped float if it has a '.', otherwise untyped int (decimal, 0x.., 0b..)
@@ -1637,6 +1683,14 @@ tc_expr :: proc(id: ExprId) {
     case Cast: {
         to, ok := ctx.expr_types[id]; assert(ok)
         tc_expr(i.target)
+        // OPUS-5.6: a typed constant, same rules as `x: T = value`
+        if i.coerce {
+            t, fits, msg := assignable(to, expr_ty(i.target))
+            if !fits do compile_error(get_span(i.target), "Constant of type %s: %s", tts(to), msg)
+            propagate_type(t, i.target)
+            ctx.tc_types[id] = to
+            return
+        }
         // OPUS-5.5: `cast(u64)14695981039346656037` converts the untyped
         // integer straight to the integer type it's cast to, so it is range
         // checked against that type (like Odin): `cast(u8)300` is an error.
@@ -1702,7 +1756,7 @@ tc_expr :: proc(id: ExprId) {
         msg: string
         index_ty, ok, msg = get_assignable_default_type(index_ty)
         if !ok {
-            compile_error(get_span(i.index), "Index error:", msg) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
+            compile_error(get_span(i.index), "Index error: %s.", msg) // OPUS-5.6: msg had no %s // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
         propagate_type(index_ty, i.index)
         if !can_be_indexed(target_ty) {
@@ -1712,6 +1766,7 @@ tc_expr :: proc(id: ExprId) {
             compile_error(get_span(i.index), "expression of type {} can't be used as an index.", tts(index_ty)) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
         t := get_indexable_type(target_ty)
+        check_constant_index(target_ty, i.index) // OPUS-5.6
         ctx.tc_types[id] = t
     }
     // copied from old galayalang
@@ -1787,6 +1842,7 @@ tc_expr :: proc(id: ExprId) {
 
         if !i.empty_start do tc_index_expr(i.start)
         if !i.empty_end   do tc_index_expr(i.end)
+        check_constant_slice(target_ty, i) // OPUS-5.6
 
         if get_type(target_ty).kind == .String {
             get_ctx().tc_types[id] = target_ty;
@@ -1804,6 +1860,7 @@ tc_expr :: proc(id: ExprId) {
             compile_error(get_span_expr(id), "Can't negate an expression of type %s.", tts(t)) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
         get_ctx().tc_types[id] = t
+        check_constant_overflow(id) // OPUS-5.6
     }
     case UnNot: {
         tc_expr(i.expr)
@@ -1855,7 +1912,8 @@ tc_expr :: proc(id: ExprId) {
         tc_stmts(i.block.stmts)
         tctx = ptcxt
 
-        if !is_void(ret_ty) && !tc_stmts_return(i.block.stmts) {
+        // ASTRA-6.2 A failed statement can be the missing return.
+        if !is_void(ret_ty) && !tc_stmts_return(i.block.stmts) && !lsp_incomplete_body(span) {
             compile_error(span, "function literal returns {} but not every path returns a value.", tts(ret_ty)) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
         debugln("TY", get_type(tyid))
@@ -1869,6 +1927,44 @@ tc_expr :: proc(id: ExprId) {
     case: debugln(i); panic("impl")
     }
 }
+// OPUS-5.6: `X + 100` with X : u8 : 200 is an error here too, as it is in a
+// constant or an @assert. Sums with a variable in them wrap at run time.
+check_constant_overflow :: proc(id: ExprId) {
+    if !is_numeric_typed(expr_ty(id)) do return
+    const_overflow = ""
+    if _, ok := const_literal(id); !ok && const_overflow != "" do compile_error(get_span(id), "%s", const_overflow)
+}
+
+// OPUS-5.6: an index or slice bound known while compiling must be inside a fixed
+// size array. Anything only known at run time (and every slice) isn't checked.
+check_constant_index :: proc(target: TypeId, index: ExprId) {
+    t := get_type(target)
+    if t.kind != .FixedSizeArray do return
+    n, known := const_int(index)
+    if known && (n < 0 || n >= i128(t.fixed_size_array.size)) {
+        compile_error(get_span(index), "Index %v is out of range: %s has indices 0 to %d.", n, tts(target), t.fixed_size_array.size - 1)
+    }
+}
+
+check_constant_slice :: proc(target: TypeId, e: TakeSlice) {
+    t := get_type(target)
+    if t.kind != .FixedSizeArray do return
+    size := i128(t.fixed_size_array.size)
+    lo, hi: i128 = 0, size
+    lo_known, hi_known := true, true
+    if !e.empty_start do lo, lo_known = const_int(e.start)
+    if !e.empty_end   do hi, hi_known = const_int(e.end)
+    if lo_known && (lo < 0 || lo > size) {
+        compile_error(get_span(e.start), "Slice bound %v is out of range: %s has %d elements.", lo, tts(target), size)
+    }
+    if hi_known && (hi < 0 || hi > size) {
+        compile_error(get_span(e.end), "Slice bound %v is out of range: %s has %d elements.", hi, tts(target), size)
+    }
+    if lo_known && hi_known && lo > hi {
+        compile_error(get_span(e.start), "The slice starts at %v, after its end at %v.", lo, hi)
+    }
+}
+
 // copied from old galayalang
 // Types an index or slice bound: untyped integers become i64, everything
 // else must be a valid index type.
@@ -1999,49 +2095,45 @@ get_indexable_type :: proc(id: TypeId) -> TypeId {
     case: panic("impl")
     }
 }
-loop_parent: map[StmtId]StmtId
+// ASTRA-6.2 Active targets include loops and named branches. Ordinary jumps select loops.
+control_parent: map[StmtId]StmtId
 
-tc_loop_label :: proc(loop: StmtId) -> string {
-    #partial switch l in get_stmt(loop) {
-    // case WhileLoop: return l.label
-    // case ForLoop:   return l.label
-    }
-    return ""
-}
-
-// typechecks a loop body with `id` as the innermost loop
-tc_loop_body :: proc(id: StmtId, stmts: []StmtId) {
-    prev := tctx.in_loop
-    if p, ok := prev.(StmtId); ok {
-        loop_parent[id] = p
-        // labels share the no-shadowing rule
-        if label := tc_loop_label(id); label != "" {
-            cur, has := p, true
-            for has {
-                if tc_loop_label(cur) == label {
-                    compile_error(get_span(id), "Loop label \"{}\" is already used by an enclosing loop.", label) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
-                }
-                cur, has = loop_parent[cur]
-            }
+tc_enter_target :: proc(id: StmtId) {
+    cur, ok := tctx.in_target.(StmtId)
+    if ok do control_parent[id] = cur
+    label := get_ctx().control_labels[id]
+    for ok && label != "" {
+        if get_ctx().control_labels[cur] == label {
+            compile_error(get_span(id), "An enclosing statement already uses label '{}.", label)
         }
+        cur, ok = control_parent[cur]
     }
-    tctx.in_loop = id
-    tc_stmts(stmts)
-    tctx.in_loop = prev
+    tctx.in_target = id
 }
 
-// the loop a `break`/`continue` refers to
+tc_loop_body :: proc(id: StmtId, stmts: []StmtId) {
+    prev := tctx.in_target
+    tc_enter_target(id)
+    tc_stmts(stmts)
+    tctx.in_target = prev
+}
+
 tc_jump_target :: proc(span: Span, label: string, what: string) -> StmtId {
-    cur, ok := tctx.in_loop.(StmtId)
-    if !ok {
-        compile_error(span, "`{}` outside of a loop.", what) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
-    }
-    if label == "" do return cur
+    cur, ok := tctx.in_target.(StmtId)
     for ok {
-        if tc_loop_label(cur) == label do return cur
-        cur, ok = loop_parent[cur]
+        _, conditional := get_stmt(cur).(IfElse)
+        if label == "" {
+            if !conditional do return cur
+        } else if get_ctx().control_labels[cur] == label {
+            if conditional && what == "continue" {
+                compile_error(span, "Cannot continue '{}: the target must be a loop.", label)
+            }
+            return cur
+        }
+        cur, ok = control_parent[cur]
     }
-    compile_error(span, "No enclosing loop is labeled \"{}\".", label) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
+    if label == "" do compile_error(span, "`{}` outside of a loop.", what)
+    compile_error(span, "No enclosing statement has label '{}.", label)
 }
 
 // does any `break` target this loop? (needs the body to be typechecked already)
@@ -2055,6 +2147,10 @@ loop_has_break :: proc(loop: StmtId) -> bool {
 // ----------------------------------------------------------------------------
 
 tc_stmt :: proc(id: StmtId) {
+    // ASTRA-6.2 Locate statement failures even when the diagnostic itself has no span.
+    previous_entry := lsp_semantic_span
+    if lsp_checking do lsp_semantic_span = get_span(id)
+    defer lsp_semantic_span = previous_entry
     span := get_span(id)
     #partial switch i in get_stmt(id) {
     case VarDec: {
@@ -2103,6 +2199,10 @@ tc_stmt :: proc(id: StmtId) {
         propagate_type(t, i.value)
     }
     case IfElse: {
+        // ASTRA-6.2 A branch label is visible only while checking its own chain.
+        prev := tctx.in_target
+        if id in get_ctx().control_labels do tc_enter_target(id)
+        defer tctx.in_target = prev
         tc_expr(i.base_cond)
         if !is_bool(expr_ty(i.base_cond)) {
             compile_error(expr_span(i.base_cond), "Condition must have boolean types."); // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
@@ -2112,7 +2212,7 @@ tc_stmt :: proc(id: StmtId) {
         for a in i.alt {
             tc_expr(a.cond);
             if !is_bool(expr_ty(a.cond)) {
-                compile_error(expr_span(i.base_cond), "Condition must have boolean types."); // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
+                compile_error(expr_span(a.cond), "Condition must have boolean types."); // OPUS-5.6: pointed at i.base_cond, the `if` above // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
             }
             for s in a.block.stmts do tc_stmt(s);
         }
@@ -2215,6 +2315,14 @@ tc_stmts_return :: proc(stmts: []StmtId) -> bool {
         case Return:
             return true
         case IfElse:
+            // ASTRA-6.2 An explicit break can bypass even a nested infinite loop or return.
+            if id in get_ctx().control_labels {
+                if loop_has_break(id) do continue
+                if _, always := get_expr(s.base_cond).(BoolLitTrue); always {
+                    if tc_stmts_return(s.base_block.stmts) do return true
+                    continue
+                }
+            }
             // every branch must return, and there must be an else
             all := s.has_else_block &&
                    tc_stmts_return(s.base_block.stmts) &&
@@ -2235,7 +2343,8 @@ tc_stmts_return :: proc(stmts: []StmtId) -> bool {
 // call at the end of a fn declaration: a non-void fn must return on every path
 tc_check_fn_returns :: proc(item: ItemId, name: string, ret: TypeId, stmts: []StmtId) {
     if is_void(ret) do return
-    if tc_stmts_return(stmts) do return
+    // ASTRA-6.2 Check return paths only when the editor has the whole body.
+    if tc_stmts_return(stmts) || lsp_incomplete_body(get_span(item)) do return
     compile_error(get_span(item), "fn \"{}\" returns {} but not every path returns a value.", name, tts(ret)) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
 }
 
@@ -2423,7 +2532,12 @@ tc_items :: proc(items: []ItemId) {
         case ExternFnDec: {}
         case GlobalVarDec: {} // CLAUDE OPUS 5.5: checked first, see tc_global_var
         case TypeAlias, Import, Forward: {}
-        case ConstDec: {} // ignore, will be replaced
+        // OPUS-5.6: a typed constant's value is checked even if it's never used
+        case ConstDec: if i.type != nil {
+            value := resolved_constant(item_obj(id))
+            tc_expr(value)
+            get_obj(item_obj(id)).type = expr_ty(value) // shown on hover
+        }
         case EnumDec: {}
         case ComptimeAssert: {} // OPUS-5.5: checked by the resolver
         case: debugln(i); panic("impl")

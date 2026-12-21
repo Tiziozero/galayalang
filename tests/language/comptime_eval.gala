@@ -101,7 +101,8 @@ fn main(): i32 {
     check_int(untaken_is_not_checked(), 7, "untaken branch is not checked")
 
     flags := 0
-    @if(cast(u8)300 == 44) { flags += 1 }
+    // OPUS-5.6: was cast(u8)300 == 44; that is an error in ordinary code, so here too
+    @if(cast(u8)cast(u16)300 == 44) { flags += 1 }
     @if(NAME_A < NAME_B && len(NAME_A) == 1) { flags += 2 }
     @if(1.5 * 2 == 3.0 && 7 / 2 == 3 && -7 % 3 == -1) { flags += 4 }
     @if(@type_info([3]i64).count == 3 && @type_info(f32).size == 4) { flags += 8 }

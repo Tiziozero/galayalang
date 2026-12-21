@@ -99,11 +99,13 @@ handle_file :: proc(from, file_name: string) -> string {
     // ASTRA-6.2 A recovered file is diagnostic-only. Never resolve a partial AST.
     before := get_ctx().source_errors
     tokens := lex_file(data)
-    if get_ctx().source_errors != before do gala_exit(1) // OPUS-5.5: was os.exit
+    // ASTRA-6.2 Editor checks continue with the entries accepted by the parser.
+    if !lsp_checking && get_ctx().source_errors != before do gala_exit(1)
     ast := new(AST)
     ast^ = parse_tokens(resolved, tokens[:])
     lsp_note_ast(resolved, ast) // OPUS-5.5: the language server's outline and import links read it
-    if get_ctx().source_errors != before do gala_exit(1) // OPUS-5.5: was os.exit
+    // ASTRA-6.2 Editor checks continue with the entries accepted by the parser.
+    if !lsp_checking && get_ctx().source_errors != before do gala_exit(1)
     mid := resolve_module_ast(ast, resolved)
     typecheck_module(ast, mid, resolved)
     // append(&get_ctx().units, ModuleUnit{ast = ast, mod = mid, file = resolved})
@@ -122,7 +124,8 @@ handle_file :: proc(from, file_name: string) -> string {
 
 print_usage :: proc() {
     gala_infof("Gala Version {}", VERSION)
-    gala_infof("usage: galac <file.gala> [options]")
+    gala_infof("usage: galac build <file.gala> [options]")
+    gala_infof("       galac run <file.gala> [options] [-- program arguments]")
     gala_infof("       galac clean     empty .gala_build in the current directory")
     gala_infof("       galac lsp       run the language server (editors start this, see LSP.md)") // OPUS-5.5
     gala_infof("       galac check <file.gala>  check a file and print what the language server needs as JSON") // OPUS-5.5
@@ -200,11 +203,11 @@ CliOptions :: struct {
     version:      bool   `args:"name=version" usage:"Print the version."`,
 }
 
-cli_options :: proc() -> CliOptions {
+cli_options :: proc(args: []string) -> CliOptions {
     opts: CliOptions
     // Odin style: `-o:name`, `-l:m -l:SDL2`, `-emit-llvm`. `-help` is
     // handled by core:flags itself (the name is reserved).
-    flags.parse_or_exit(&opts, os.args[:])
+    flags.parse_or_exit(&opts, args)
     return opts
 }
 
@@ -350,6 +353,9 @@ append_common_flags :: proc(cmd: ^[dynamic]string, o: CliOptions) {
         append(cmd, "-target", o.target)
     }
     append(cmd, "-std=gnu11", opt_flag(o))
+    // OPUS-5.6: Gala may read memory through a cast pointer, and integers wrap.
+    // C leaves both undefined, so -O2 could give a different answer than -O0.
+    append(cmd, "-fno-strict-aliasing", "-fwrapv")
     // Generated C now lives one directory below project headers.
     append(cmd, "-iquote", ".")
     if o.debug_info || !o.release {
@@ -513,7 +519,8 @@ builtin_span :: proc(name: string) -> Span {
 }
 
 new_builtin_type :: proc(ctx: ^Context, t: Type) {
-    new_type(&ctx.base_mod, t, builtin_span(t.name))
+    id := new_type(&ctx.base_mod, t, builtin_span(t.name))
+    intern_register(id) // OPUS-5.6
 }
 GALA_BUILD_DIR :: ".gala_build"
 
@@ -632,7 +639,37 @@ main :: proc() {
         lsp_check_main(&ctx)
         return
     }
-    opts := cli_options()
+    // ASTRA-6.2 Keep the checker and editor protocol on their original argv.
+    if len(os.args) < 2 {
+        print_usage()
+        os.exit(1)
+    }
+    command := os.args[1]
+    switch command {
+    case "-help", "--help", "help":
+        print_usage()
+        return
+    case "-version", "--version":
+        gala_infof("Gala Version {}", VERSION)
+        return
+    case "build", "run":
+    case:
+        gala_panic("Expected galac build, run, check, lsp or clean. Got:", command)
+    }
+
+    // core:flags skips argv[0]. Here that slot holds the subcommand.
+    compiler_args := os.args[1:]
+    program_args: []string
+    if command == "run" {
+        for arg, i in compiler_args {
+            if arg == "--" {
+                program_args = compiler_args[i+1:]
+                compiler_args = compiler_args[:i]
+                break
+            }
+        }
+    }
+    opts := cli_options(compiler_args)
 
     if opts.version {
         gala_infof("Gala Version {}", VERSION)
@@ -661,6 +698,9 @@ main :: proc() {
         gala_panic("Gala currently requires a 64-bit pointer ABI.")
     }
     kind := pick_output_kind(opts)
+    if command == "run" && kind != .Executable {
+        gala_panic("galac run requires executable output. Use galac build for other output kinds.")
+    }
     tos  := target_os_of(opts.target)
     compilation_target_os = tos
     if opts.abi != "" && opts.abi != ("win64" if tos == .Windows else "sysv") {
@@ -711,6 +751,7 @@ main :: proc() {
     out_path := opts.output
     if out_path == "" {
         base := ctx.program_name if kind == .Executable || kind == .Shared || kind == .Static else build_base
+        if command == "run" do base = build_base
         out_path = default_output_path(base, kind, tos)
     }
 
@@ -826,4 +867,19 @@ main :: proc() {
 
     if get_ctx().debug do print_loc()
     debugln("Finished compiling");
+    if command == "run" {
+        // ASTRA-6.2 Launch the linked file directly and inherit the caller's terminal.
+        exe, path_err := filepath.abs(out_path)
+        if path_err != nil do gala_panic("Cannot resolve executable:", out_path, path_err)
+        argv := make([dynamic]string)
+        append(&argv, exe)
+        append(&argv, ..program_args)
+        child, start_err := os.process_start({
+            command = argv[:], stdin = os.stdin, stdout = os.stdout, stderr = os.stderr,
+        })
+        if start_err != nil do gala_panic("Cannot run executable:", exe, start_err)
+        state, wait_err := os.process_wait(child)
+        if wait_err != nil do gala_panic("Cannot wait for executable:", exe, wait_err)
+        os.exit(state.exit_code)
+    }
 }

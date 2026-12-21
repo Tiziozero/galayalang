@@ -197,7 +197,8 @@ def remove_intermediate_files(case):
 
 
 def compile_case(galac, src, out, target, emit_c, flags=()):
-    cmd = [str(galac), str(src), f"-o:{out}", f"-target:{target}", *flags]
+    # OPUS-5.6: galac needs the `build` command now
+    cmd = [str(galac), "build", str(src), f"-o:{out}", f"-target:{target}", *flags]
     if emit_c:
         cmd.append("-emit-c")
     return run(cmd, ROOT, COMPILE_TIMEOUT)

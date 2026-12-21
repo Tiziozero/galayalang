@@ -150,8 +150,11 @@ fn raw_data(v: []$T): ^T {
     return &v[0]
 }
 
-fn ptr_add(p: rawptr, bytes: u64): rawptr {
-    return cast(rawptr)(cast(u64)p + bytes)
+// The address `bytes` further on.
+// OPUS-5.6: goes through usize (was u64). Pointers have no arithmetic of their
+// own: they are only dereferenced and compared with == and !=.
+fn ptr_add(p: rawptr, bytes: usize): rawptr {
+    return cast(rawptr)(cast(usize)p + bytes)
 }
 
 

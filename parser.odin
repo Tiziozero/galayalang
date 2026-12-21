@@ -68,6 +68,10 @@ set_expr_span :: proc(id: ExprId, span: Span) {
 }
 
 add_expr :: proc(e: Expr, span: Span) -> ExprId {
+    // ASTRA-6.2 Only actual symbol expressions are value-name dependencies.
+    if lsp_recording != nil {
+        if sym, ok := e.(Symbol); ok do append(&lsp_recording.uses, sym.name)
+    }
     id := new_expr(e)
     set_expr_span(id, span)
     return id
@@ -76,6 +80,10 @@ add_expr :: proc(e: Expr, span: Span) -> ExprId {
 add_stmt :: proc(s: Stmt, span: Span) -> StmtId {
     copy := span
     if copy.file_name == "" do copy.file_name = cur_file()
+    // ASTRA-6.2 Include every local introduced by a declaration, including grouped declarations.
+    if lsp_recording != nil {
+        if dec, ok := s.(VarDec); ok do append(&lsp_recording.binds, dec.name)
+    }
     id := new_stmt(s)
     get_ctx().spans.stmts[id] = copy
     return id
@@ -281,8 +289,9 @@ parse_nested_expr :: proc(p: ^Parser) -> ExprId {
     return parse_expr_with_aggregate_lits(p, false)
 }
 
-// Struct literals, array literals and strings are only allowed here, at the
-// start of an expression (so `a == Foo{}` and `"abc"[0]` don't parse).
+// Struct and array literals are only allowed here, at the start of an
+// expression (so `a == Foo{}` doesn't parse).
+// OPUS-5.6: strings moved to parse_primary, so `s == "bob"` and `"abc"[0]` work.
 parse_expr :: proc(p: ^Parser) -> ExprId {
     cur := current_token(p)
     // ASTRA-6.2 A fresh declaration on the next line cannot supply a missing RHS.
@@ -305,9 +314,7 @@ parse_expr :: proc(p: ^Parser) -> ExprId {
         return parse_array_lit(p)
     case is_symbol(cur, "{"):
         fail_at(p, cur.span, "`{}` zero-initialiser isn't implemented yet.")
-    case cur.kind == .String:
-        s := consume_token(p)
-        return add_expr(String{s=s.text}, s.span)
+    // OPUS-5.6: the String case that was here is in parse_primary now
     }
     return parse_ternary_tail(p, parse_binop(p, 0)) // OPUS-5.5: was `return parse_binop(p, 0)`
 }
@@ -495,7 +502,7 @@ parse_compiler_op :: proc(p: ^Parser) -> ExprId {
 
     e: Expr
     if tok.kind == .Cast {
-        e = Cast{ty, target}
+        e = Cast{to=ty, target=target} // OPUS-5.6: named fields, Cast has a third one now
     } else {
         e = Transmute{ty, target}
     }
@@ -566,12 +573,17 @@ parse_primary :: proc(p: ^Parser) -> ExprId {
         if tok.text == "(" do return parse_paren_expr(p)
         if tok.text == "." do return parse_implicit_selector(p)
         if tok.text == "@" do return parse_comptime_expr(p) // OPUS-5.5: @type_id / @size_of / @type_info
+    // ASTRA-6.2 An apostrophe in expression position still needs a closing quote.
+    case .Label: fail_at(p, tok.span, "unterminated character literal")
     case .Ident:
         consume_token(p)
         return add_expr(Symbol{tok.text}, tok.span)
     case .Number:
         consume_token(p)
         return add_expr(Number{tok.text}, tok.span)
+    case .String: // OPUS-5.6: was only accepted by parse_expr
+        consume_token(p)
+        return add_expr(String{s=tok.text}, tok.span)
     case .True:
         consume_token(p)
         return add_expr(BoolLitTrue{}, tok.span)
@@ -1067,6 +1079,8 @@ parse_enum_body :: proc(p: ^Parser) -> (backing: ^TypeSpecifier, members: []Enum
 // ===========================================================================
 
 parse_block :: proc(p: ^Parser) -> Block {
+    // ASTRA-6.2 Identify each lexical block independently of parser stack addresses.
+    scope := p.i
     expect_symbol(p, "{")
     prev := p.ignore_struct_lit
     p.ignore_struct_lit = false
@@ -1074,7 +1088,7 @@ parse_block :: proc(p: ^Parser) -> Block {
     for !is_symbol(current_token(p), "}") && current_token(p).kind != .EOF {
         if accept_symbol(p, ";") do continue // stray `;`
         // ASTRA-6.2 Resume at the next statement after malformed input.
-        parse_list_entry(p, nil, &stmts, true)
+        parse_list_entry(p, nil, &stmts, true, scope)
     }
     expect_symbol(p, "}")
     p.ignore_struct_lit = prev
@@ -1088,6 +1102,15 @@ parse_stmt :: proc(p: ^Parser, prefix: ^[dynamic]StmtId) -> StmtId {
 
     switch {
     // `f::<T>(..)` may be lexed as `f` `:` `:` `<`, so rule that out for `:`
+    // ASTRA-6.2 The prefix names the complete control statement.
+    case tok.kind == .Label:
+        if !is_kw(next, .If) && !is_kw(next, .Switch) && !is_kw(next, .For) && !is_kw(next, .While) {
+            fail_at(p, tok.span, "Expected if, switch, for or while after a label.")
+        }
+        consume_token(p)
+        id := parse_stmt(p, prefix)
+        get_ctx().control_labels[id] = tok.text
+        return id
     case tok.kind == .Ident && (is_symbol(next, ":=") ||
             (is_symbol(next, ":") && turbofish_at(p, 1) == 0)):
         return parse_var_dec(p)
@@ -1232,9 +1255,11 @@ parse_case_values :: proc(p: ^Parser, by_variant: bool, seen: ^map[string]bool) 
 
 // OPUS-5.5: a case's statements, up to the next `case` or the closing `}`.
 parse_case_stmts :: proc(p: ^Parser, stmts: ^[dynamic]StmtId) {
+    // ASTRA-6.2 Each case owns its own statement list.
+    scope := p.i
     for !is_current_kw(p, .Case) && !is_symbol(current_token(p), "}") && current_token(p).kind != .EOF {
         if accept_symbol(p, ";") do continue
-        parse_list_entry(p, nil, stmts, true)
+        parse_list_entry(p, nil, stmts, true, scope)
     }
 }
 
@@ -1275,7 +1300,8 @@ parse_return :: proc(p: ^Parser, braceless := false) -> StmtId {
     kw := consume_token(p)
     // a bare `return` is followed by `;` or the end of the block
     cur := current_token(p) // OPUS-5.5
-    if cur.kind == .Keyword {
+    // OPUS-5.6: `return fn(..)` returns a function; it was read as a bare return
+    if cur.kind == .Keyword && (!is_kw(cur, .Fn) || cur.nl_before) {
         return add_stmt(Return{}, cur.span)
     }
     bare_end := braceless && (cur.nl_before || is_kw(cur, .Else) || cur.kind == .EOF) // OPUS-5.5
@@ -1308,7 +1334,23 @@ parse_if :: proc(p: ^Parser) -> StmtId {
     }
     s.alt = alts[:]
 
-    if is_current_kw(p, .Else) {
+    // ASTRA-6.2 A prefix on else names only that branch, including a following if chain.
+    if current_token(p).kind == .Label && is_kw(next_token(p), .Else) {
+        label := consume_token(p)
+        consume_token(p)
+        branch: StmtId
+        if is_current_kw(p, .If) {
+            branch = parse_if(p)
+        } else {
+            body := parse_branch_body(p)
+            always := add_expr(BoolLitTrue{}, label.span)
+            branch = add_stmt(IfElse{base_cond = always, base_block = body}, label.span)
+        }
+        get_ctx().control_labels[branch] = label.text
+        s.else_block = Block{stmts = make([]StmtId, 1)}
+        s.else_block.stmts[0] = branch
+        s.has_else_block = true
+    } else if is_current_kw(p, .Else) {
         consume_token(p)
         s.else_block = parse_branch_body(p) // OPUS-5.5: was parse_block
         s.has_else_block = true
@@ -1375,11 +1417,14 @@ parse_for :: proc(p: ^Parser) -> StmtId {
 
 parse_loop_jump :: proc(p: ^Parser) -> StmtId {
     tok := consume_token(p) // "break" / "continue"
-    span := span_between(tok.span, end_stmt(p))
-    if tok.kw == .Break {
-        return add_stmt(BreakStmt{}, span)
+    // ASTRA-6.2 A label on the next line can begin a new statement.
+    label := ""
+    if current_token(p).kind == .Label && !current_token(p).nl_before {
+        label = consume_token(p).text
     }
-    return add_stmt(ContinueStmt{}, span)
+    span := span_between(tok.span, end_stmt(p))
+    if tok.kw == .Break do return add_stmt(BreakStmt{label}, span)
+    return add_stmt(ContinueStmt{label}, span)
 }
 
 // Recognise a discard only in target position. Ordinary expressions,
@@ -1586,6 +1631,8 @@ parse_global_var_dec :: proc(p: ^Parser) -> ItemId {
 
     item: Item
     if is_const {
+        // OPUS-5.6: the type was read and then never used
+        if t, typed := ty.?; typed do value = add_expr(Cast{to=t, target=value, coerce=true}, span_of(value))
         p.consts[name.text] = value // OPUS-5.5: visible to later top-level @if / @switch
         item = ConstDec{name=name.text, type=ty, value=value}
     } else {
@@ -2075,7 +2122,34 @@ sync_after_error :: proc(p: ^Parser, start: int, nested: bool) {
 
 // ASTRA-6.2 Each active entry owns its checkpoint. Restore parser mode
 // explicitly because aborting a rule bypasses that rule's deferred cleanup.
-parse_list_entry :: proc(p: ^Parser, items: ^[dynamic]ItemId, stmts: ^[dynamic]StmtId, nested: bool) {
+parse_list_entry :: proc(p: ^Parser, items: ^[dynamic]ItemId, stmts: ^[dynamic]StmtId, nested: bool, scope := -1) {
+    // ASTRA-6.2 Replay only complete entries. Keep original tokens and positions intact.
+    entry_start := p.i
+    if lsp_checking {
+        for e in lsp_omitted {
+            if e.file_name == p.file && e.start == current_token(p).span.start && e.end > e.start {
+                for current_token(p).kind != .EOF && current_token(p).span.start < e.end do consume_token(p)
+                return
+            }
+        }
+    }
+    previous_parser, previous_start, previous_nested := lsp_active_parser, lsp_active_start, lsp_active_nested
+    if lsp_checking {
+        lsp_active_parser, lsp_active_start, lsp_active_nested = p, entry_start, nested
+    }
+    defer {
+        if lsp_checking {
+            lsp_active_parser, lsp_active_start, lsp_active_nested = previous_parser, previous_start, previous_nested
+            if p.i > entry_start do append(&lsp_entries, Span{p.file, p.tokens[entry_start].span.start, p.tokens[p.i-1].span.end})
+        }
+    }
+    // ASTRA-6.2 Attribute nested statements to their own entry and restore the enclosing one.
+    record := LspStatement{scope = scope}
+    enclosing := lsp_recording
+    if lsp_checking {
+        lsp_recording = &record if stmts != nil else nil
+    }
+    defer lsp_recording = enclosing
     checkpoint: libc.jmp_buf = ---
     outer := p.recovery
     p.recovery = &checkpoint
@@ -2089,6 +2163,11 @@ parse_list_entry :: proc(p: ^Parser, items: ^[dynamic]ItemId, stmts: ^[dynamic]S
     }
     if stmts != nil {
         stmt := parse_stmt(p, stmts)
+        // ASTRA-6.2 Only completed statements have a boundary safe for a recovery pass to omit.
+        if lsp_checking {
+            record.span = Span{p.file, p.tokens[entry_start].span.start, p.tokens[p.i-1].span.end}
+            append(&lsp_statements, record)
+        }
         append(stmts, stmt)
         return
     }
@@ -2097,7 +2176,14 @@ parse_list_entry :: proc(p: ^Parser, items: ^[dynamic]ItemId, stmts: ^[dynamic]S
     case tok.kind == .Keyword:
         append(items, parse_module_kw(p))
     case tok.kind == .Ident:
+        // ASTRA-6.2 Top-level variable and constant initialisers share the file scope.
+        if lsp_checking do lsp_recording = &record
         append(items, parse_global_var_dec(p))
+        if lsp_checking {
+            append(&record.binds, tok.text)
+            record.span = Span{p.file, tok.span.start, p.tokens[p.i-1].span.end}
+            append(&lsp_statements, record)
+        }
     case is_symbol(tok, "@"):
         parse_directive(p, items)
     case is_symbol(tok, ";"):

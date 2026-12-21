@@ -15,7 +15,7 @@ ifeq ($(OS),Windows_NT)
     EXE := .exe
     TARGET := windows
     LD_PATH :=
-    RAYLIB ?= -l:lib/raylib.lib # -l:lib/stb_image.obj
+    RAYLIB ?= -l:lib/raylib.lib -l:winmm -l:user32 -l:gdi32 -l:opengl32 -l:shell32
     CLEAN := cmd /C del /Q
 else
     EXE :=
@@ -38,10 +38,10 @@ run: $(PROG)
 	$(LD_PATH) ./$(PROG) $(ARGS)
 
 $(PROG): $(GALA_FILES) $(FILE) galac$(EXE)
-	$(GALAC) $(FILE) -o:$@ -target:$(TARGET) $(RAYLIB)
+	$(GALAC) build $(FILE) -o:$@ -target:$(TARGET) $(RAYLIB)
 
 debug: $(GALA_FILES) $(FILE) galac$(EXE)
-	$(GALAC) $(FILE) -o:$(PROG) -target:$(TARGET) -debug $(RAYLIB)
+	$(GALAC) build $(FILE) -o:$(PROG) -target:$(TARGET) -debug $(RAYLIB)
 	$(LD_PATH) ./$(PROG) $(ARGS)
 
 galac$(EXE): $(ODIN_FILES)

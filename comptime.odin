@@ -18,7 +18,9 @@ CtType     :: distinct TypeId               // the value of @type_id(T)
 CtEnum     :: struct { ty: TypeId, value: i64 }
 CtSelector :: struct { name: string }      // `.name` before its enum is known
 
-CtValue :: union { i64, f64, bool, string, CtType, CtEnum, CtSelector }
+// OPUS-5.6: numbers, bools and strings are a ConstLit (end of this file), which
+// knows its type. Was i64, f64, bool and string, so a u8 could hold 300.
+CtValue :: union { ConstLit, CtType, CtEnum, CtSelector }
 
 // msg == "" means no error. `at` is the expression to highlight.
 CtError :: struct { msg: string, at: ExprId }
@@ -36,6 +38,9 @@ CtEnv :: struct {
 
 PARSE_TIME_HINT :: "Top-level @if and @switch are decided while the file is read, so they only see WINDOWS, LINUX, POSIX, imported names, built-in types and `::` constants declared above them. Use @assert (checked once the file is read), or put this inside a function."
 
+// OPUS-5.6: values of constants already worked out, by the value's expression id
+ct_const_cache: map[ExprId]CtValue
+
 ct_parse_active: map[string]bool // this-file constants being evaluated, to catch cycles
 
 ct_fail :: proc(at: ExprId, format: string, args: ..any) -> (CtValue, CtError) {
@@ -44,10 +49,7 @@ ct_fail :: proc(at: ExprId, format: string, args: ..any) -> (CtValue, CtError) {
 
 ct_kind_name :: proc(v: CtValue) -> string {
     switch x in v {
-    case i64:        return "an integer"
-    case f64:        return "a float"
-    case bool:       return "a bool"
-    case string:     return "a string"
+    case ConstLit:   return const_kind_name(x) // OPUS-5.6
     case CtType:     return "a type"
     case CtEnum:     return fmt.aprintf("a member of %s", tts(x.ty))
     case CtSelector: return fmt.aprintf("`.%s`", x.name)
@@ -85,36 +87,33 @@ ct_eval :: proc(env: CtEnv, id: ExprId) -> (CtValue, CtError) {
         if strings.contains_rune(e.text, '.') {
             f, ok := strconv.parse_f64(e.text)
             if !ok do return ct_fail(id, "Invalid number %s.", e.text)
-            return f, {}
+            return ConstLit{value = f}, {} // OPUS-5.6: a ConstLit
         }
-        n, ok := parse_integer_literal(e.text)
+        n, ok := parse_integer_literal_exact(e.text) // OPUS-5.6: + _exact, up to u64
         if !ok do return ct_fail(id, "Integer %s is too large or not valid.", e.text)
-        return n, {}
-    case String:           return e.s, {}
-    case BoolLitTrue:      return true, {}
-    case BoolLitFalse:     return false, {}
+        return const_untyped_int(n), {}
+    case String:           return ConstLit{value = e.s}, {}
+    case BoolLitTrue:      return ct_bool(true), {}
+    case BoolLitFalse:     return ct_bool(false), {}
     case ImplicitSelector: return CtSelector{e.field}, {}
     case Symbol:           return ct_symbol(env, id, e.name)
     case Binop:            return ct_binop(env, id, e)
     case FieldAccess:      return ct_field(env, id, e)
     case Cast:             return ct_cast(env, id, e)
 
-    case UnNegative:
+    case UnNegative: // OPUS-5.6: shares const_negate with ordinary constants
         v, err := ct_eval(env, e.expr)
         if err.msg != "" do return nil, err
-        #partial switch x in v {
-        case i64:
-            if x == min(i64) do return ct_fail(id, "Integer overflow.")
-            return -x, {}
-        case f64:
-            return -x, {}
-        }
-        return ct_fail(id, "Can't negate %s.", ct_kind_name(v))
+        lit, is_lit := v.(ConstLit)
+        if !is_lit do return ct_fail(id, "Can't negate %s.", ct_kind_name(v))
+        r, why := const_negate(lit)
+        if why != "" do return ct_fail(id, "%s", why)
+        return r, {}
 
     case UnNot:
         b, err := ct_eval_bool(env, e.expr)
         if err.msg != "" do return nil, err
-        return !b, {}
+        return ct_bool(!b), {}
 
     case Ternary: // OPUS-5.5: only the chosen branch is evaluated
         c, err := ct_eval_bool(env, e.cond)
@@ -124,13 +123,17 @@ ct_eval :: proc(env: CtEnv, id: ExprId) -> (CtValue, CtError) {
     case Len:
         v, err := ct_eval(env, e.target)
         if err.msg != "" do return nil, err
-        if s, ok := v.(string); ok do return i64(len(s)), {}
+        if lit, is_lit := v.(ConstLit); is_lit { // OPUS-5.6: a ConstLit
+            if s, ok := lit.value.(string); ok do return const_untyped_int(i128(len(s))), {}
+        }
         return ct_fail(id, "len() at compile time needs a string, got %s.", ct_kind_name(v))
 
     case SizeOf:
         t, err := ct_query_type(env, id, e.t, e.expr, "@size_of")
         if err.msg != "" do return nil, err
-        return i64(type_size(t)), {}
+        // OPUS-5.6: was silently 0 for a type declared further down
+        if !is_complete_type(t) do return ct_fail(id, "@size_of: type %s isn't complete at this point.", tts(t))
+        return const_untyped_int(i128(type_size(t))), {}
 
     case TypeIdOf:
         t, err := ct_query_type(env, id, e.t, e.expr, "@type_id")
@@ -143,7 +146,8 @@ ct_eval :: proc(env: CtEnv, id: ExprId) -> (CtValue, CtError) {
 ct_eval_bool :: proc(env: CtEnv, id: ExprId) -> (bool, CtError) {
     v, err := ct_eval(env, id)
     if err.msg != "" do return false, err
-    b, ok := v.(bool)
+    lit, _ := v.(ConstLit) // OPUS-5.6: a ConstLit
+    b, ok := lit.value.(bool)
     if !ok do return false, CtError{fmt.aprintf("Expected a true/false condition, got %s.", ct_kind_name(v)), id}
     return b, {}
 }
@@ -165,7 +169,7 @@ ct_symbol :: proc(env: CtEnv, id: ExprId, name: string) -> (CtValue, CtError) {
             if ct_parse_active[name] do return ct_fail(id, "Constant \"%s\" is defined in terms of itself.", name)
             ct_parse_active[name] = true
             defer delete_key(&ct_parse_active, name)
-            return ct_eval(env, clone_expr(ctx, value))
+            return ct_constant(env, value) // OPUS-5.6: was ct_eval on a fresh copy
         }
     }
     if env.scope != nil {
@@ -178,17 +182,25 @@ ct_symbol :: proc(env: CtEnv, id: ExprId, name: string) -> (CtValue, CtError) {
             if const_active[oid] do return ct_fail(id, "Constant \"%s\" is defined in terms of itself.", name)
             const_active[oid] = true
             defer delete_key(&const_active, oid)
-            return ct_eval(CtEnv{scope = const_decl_scope(oid)}, clone_expr(ctx, ctx.const_values[oid]))
+            return ct_constant(CtEnv{scope = const_decl_scope(oid)}, ctx.const_values[oid]) // OPUS-5.6: was ct_eval on a fresh copy
         }
     }
     // target names, unless the program declares its own
     switch name {
-    case "WINDOWS": return compilation_target_os == .Windows, {}
-    case "LINUX":   return compilation_target_os == .Linux, {}
-    case "POSIX":   return compilation_target_os != .Windows, {}
+    case "WINDOWS": return ct_bool(compilation_target_os == .Windows), {}
+    case "LINUX":   return ct_bool(compilation_target_os == .Linux), {}
+    case "POSIX":   return ct_bool(compilation_target_os != .Windows), {}
     }
     if env.parse_time do return ct_fail(id, "\"%s\" isn't known here. %s", name, PARSE_TIME_HINT)
     return ct_fail(id, "\"%s\" isn't a compile-time constant.", name)
+}
+
+// OPUS-5.6: each constant is evaluated once, not once per use
+ct_constant :: proc(env: CtEnv, value: ExprId) -> (CtValue, CtError) {
+    if v, done := ct_const_cache[value]; done do return v, {}
+    v, err := ct_eval(env, clone_expr(get_ctx(), value))
+    if err.msg == "" do ct_const_cache[value] = v
+    return v, err
 }
 
 ct_find_type :: proc(env: CtEnv, name: string) -> (TypeId, bool) {
@@ -268,12 +280,14 @@ ct_info_size :: proc(t: TypeId) -> int {
 ct_type_info_field :: proc(at: ExprId, t: TypeId, field: string) -> (CtValue, CtError) {
     ty := get_type(t)
     switch field {
-    case "name":  return tts(t), {}
+    case "name":  return ConstLit{value = tts(t)}, {} // OPUS-5.6: a ConstLit
     case "kind":  return CtEnum{ty_from_name("TypeKind"), i64(info_kind(t))}, {} // OPUS-5.5: TypeKind member; info_kind so tagged unions say TaggedUnion
-    case "size":  return i64(ct_info_size(t)), {}
+    case "size":
+        if !is_complete_type(t) do return ct_fail(at, "Type %s isn't complete at this point.", tts(t)) // OPUS-5.6
+        return ct_i64(ct_info_size(t)), {}
     case "count":
-        if ty.kind == .FixedSizeArray do return i64(ty.fixed_size_array.size), {}
-        return i64(0), {}
+        if ty.kind == .FixedSizeArray do return ct_i64(ty.fixed_size_array.size), {}
+        return ct_i64(0), {}
     case "elem", "fields":
         return ct_fail(at, "@type_info(T).%s holds type ids, which are only numbered when the program is built. Read it at run time.", field)
     }
@@ -308,33 +322,37 @@ ct_select :: proc(at: ExprId, enum_ty: TypeId, name: string) -> (CtValue, CtErro
     return CtEnum{enum_ty, v}, {}
 }
 
-// Wraps an integer into the range of an integer type, the same way the
-// generated C does at run time.
-ct_wrap_int :: proc(x: i64, to: TypeId) -> i64 {
-    bits := uint(type_size(to) * 8)
-    if bits >= 64 do return x
-    mask := (u64(1) << bits) - 1
-    u := u64(x) & mask
-    if is_integer_signed(to) && (u >> (bits - 1)) & 1 == 1 {
-        return i64(u | ~mask) // sign-extend
-    }
-    return i64(u)
-}
+// OPUS-5.6: ct_wrap_int moved into const_cast, next to the rest of the typed
+// arithmetic. These two make values with the types the same thing has at run time.
+ct_bool :: proc(b: bool) -> ConstLit { return ConstLit{value = b} }
+ct_i64 :: proc(n: int) -> ConstLit { return ConstLit{value = i128(n), type = ty_from_name("i64"), typed = true} }
 
 ct_cast :: proc(env: CtEnv, id: ExprId, e: Cast) -> (CtValue, CtError) {
     v, err := ct_eval(env, e.target)
     if err.msg != "" do return nil, err
     to, terr := ct_resolve_spec(env, id, e.to)
     if terr.msg != "" do return nil, terr
-    #partial switch x in v {
-    case i64:
-        if is_float(to) do return f64(x), {}
-        if is_integer(to) || is_byte_like(to) do return ct_wrap_int(x, to), {}
-    case f64:
-        if is_float(to) do return x, {}
-        if is_integer(to) || is_byte_like(to) do return ct_wrap_int(i64(x), to), {}
+    // OPUS-5.6: both kinds follow the rules the checker has for them
+    if e.coerce do return ct_coerce(e.target, v, to)
+    lit, is_lit := v.(ConstLit)
+    if !is_lit do return ct_fail(id, "cast at compile time only converts between numbers (got %s to %s).", ct_kind_name(v), tts(to))
+    r, why := const_cast(lit, to)
+    if why != "" do return ct_fail(id, "%s", why)
+    return r, {}
+}
+
+// OPUS-5.6: the value of `NAME : T : value`, checked against T
+ct_coerce :: proc(at: ExprId, v: CtValue, to: TypeId) -> (CtValue, CtError) {
+    switch x in v {
+    case ConstLit:
+        r, why := const_coerce(x, to)
+        if why != "" do return ct_fail(at, "%s", why)
+        return r, {}
+    case CtEnum:     if x.ty == to do return x, {}
+    case CtSelector: if is_enum(to) do return ct_select(at, to, x.name)
+    case CtType:
     }
-    return ct_fail(id, "cast at compile time only converts between numbers (got %s to %s).", ct_kind_name(v), tts(to))
+    return ct_fail(at, "Can't use %s as a constant of type %s.", ct_kind_name(v), tts(to))
 }
 
 ct_binop :: proc(env: CtEnv, id: ExprId, e: Binop) -> (CtValue, CtError) {
@@ -342,10 +360,10 @@ ct_binop :: proc(env: CtEnv, id: ExprId, e: Binop) -> (CtValue, CtError) {
         l, lerr := ct_eval_bool(env, e.left)
         if lerr.msg != "" do return nil, lerr
         // the right side is never evaluated when the left decides
-        if (e.kind == .LogicalAnd && !l) || (e.kind == .LogicalOr && l) do return l, {}
+        if (e.kind == .LogicalAnd && !l) || (e.kind == .LogicalOr && l) do return ct_bool(l), {} // OPUS-5.6: a ConstLit
         r, rerr := ct_eval_bool(env, e.right)
         if rerr.msg != "" do return nil, rerr
-        return r, {}
+        return ct_bool(r), {} // OPUS-5.6: a ConstLit
     }
     l, lerr := ct_eval(env, e.left)
     if lerr.msg != "" do return nil, lerr
@@ -391,81 +409,29 @@ ct_apply :: proc(at: ExprId, op: BinopKind, left, right: CtValue) -> (CtValue, C
         if !same || a.ty != b.ty {
             return ct_fail(at, "Can't compare %s with %s.", ct_kind_name(l), ct_kind_name(r))
         }
-        if res, is_cmp := ct_compare(op, a.value, b.value); is_cmp do return res, {}
+        if res, is_cmp := ct_compare(op, a.value, b.value); is_cmp do return ct_bool(res), {} // OPUS-5.6: a ConstLit
         return ct_fail(at, "Only comparisons work on enum members, not %s.", ct_op_text(op))
     }
 
-    // an integer next to a float: work in floats
-    if a, ok := l.(i64); ok {
-        if _, rf := r.(f64); rf do l = f64(a)
-    }
-    if b, ok := r.(i64); ok {
-        if _, lf := l.(f64); lf do r = f64(b)
-    }
-
-    #partial switch a in l {
-    case i64:
-        if b, ok := r.(i64); ok do return ct_int_op(at, op, a, b)
-    case f64:
-        if b, ok := r.(f64); ok do return ct_float_op(at, op, a, b)
-    case string:
-        if b, ok := r.(string); ok {
-            if res, is_cmp := ct_compare(op, a, b); is_cmp do return res, {}
+    // OPUS-5.6: numbers, bools and strings go through const_binop, the same code
+    // that works out constants in ordinary expressions (was ct_int_op / ct_float_op)
+    if a, ok := l.(ConstLit); ok {
+        if b, also := r.(ConstLit); also {
+            res, why := const_binop(op, a, b)
+            if why != "" do return ct_fail(at, "%s", why)
+            return res, {}
         }
-    case bool:
-        if b, ok := r.(bool); ok {
-            if op == .Equal do return a == b, {}
-            if op == .NotEqual do return a != b, {}
-        }
-    case CtType:
-        if b, ok := r.(CtType); ok {
-            if op == .Equal do return a == b, {}
-            if op == .NotEqual do return a != b, {}
+    }
+    if a, ok := l.(CtType); ok {
+        if b, also := r.(CtType); also {
+            if op == .Equal do return ct_bool(a == b), {}
+            if op == .NotEqual do return ct_bool(a != b), {}
         }
     }
     return ct_fail(at, "Can't use %s on %s and %s at compile time.", ct_op_text(op), ct_kind_name(l), ct_kind_name(r))
 }
 
-ct_int_op :: proc(at: ExprId, op: BinopKind, l, r: i64) -> (CtValue, CtError) {
-    if res, is_cmp := ct_compare(op, l, r); is_cmp do return res, {}
-    #partial switch op {
-    case .Addition:
-        if (r > 0 && l > max(i64) - r) || (r < 0 && l < min(i64) - r) do return ct_fail(at, "Integer overflow.")
-        return l + r, {}
-    case .Subtraction:
-        if (r < 0 && l > max(i64) + r) || (r > 0 && l < min(i64) + r) do return ct_fail(at, "Integer overflow.")
-        return l - r, {}
-    case .Multiply:
-        if (l == -1 && r == min(i64)) || (r == -1 && l == min(i64)) do return ct_fail(at, "Integer overflow.")
-        p := l * r
-        if l != 0 && p / l != r do return ct_fail(at, "Integer overflow.")
-        return p, {}
-    case .Divide, .Modulo:
-        if r == 0 do return ct_fail(at, "Division by zero.")
-        if l == min(i64) && r == -1 do return ct_fail(at, "Integer overflow.")
-        return (l / r if op == .Divide else l % r), {}
-    case .BitAnd: return l & r, {}
-    case .BitOr:  return l | r, {}
-    case .BitXor: return l ~ r, {}
-    case .ShiftLeft, .ShiftRight:
-        if r < 0 || r >= 64 do return ct_fail(at, "Shift count %d is out of range (0 to 63).", r)
-        return (l << u64(r) if op == .ShiftLeft else l >> u64(r)), {}
-    }
-    return ct_fail(at, "Can't use %s on integers at compile time.", ct_op_text(op))
-}
-
-ct_float_op :: proc(at: ExprId, op: BinopKind, l, r: f64) -> (CtValue, CtError) {
-    if res, is_cmp := ct_compare(op, l, r); is_cmp do return res, {}
-    #partial switch op {
-    case .Addition:    return l + r, {}
-    case .Subtraction: return l - r, {}
-    case .Multiply:    return l * r, {}
-    case .Divide:
-        if r == 0 do return ct_fail(at, "Division by zero.")
-        return l / r, {}
-    }
-    return ct_fail(at, "Can't use %s on floats.", ct_op_text(op))
-}
+// OPUS-5.6: ct_int_op and ct_float_op were here, const_binop replaces them.
 
 // Does `subject` equal any of a @switch case's values?
 ct_case_matches :: proc(env: CtEnv, subject: CtValue, values: []ExprId) -> (bool, CtError) {
@@ -474,7 +440,7 @@ ct_case_matches :: proc(env: CtEnv, subject: CtValue, values: []ExprId) -> (bool
         if err.msg != "" do return false, err
         eq, eerr := ct_apply(v, .Equal, subject, cv)
         if eerr.msg != "" do return false, eerr
-        if eq.(bool) do return true, {}
+        if eq.(ConstLit).value.(bool) do return true, {} // OPUS-5.6: a ConstLit
     }
     return false, {}
 }
@@ -517,4 +483,321 @@ ct_check_assert :: proc(env: CtEnv, a: ComptimeAssert, span: Span) {
     if holds do return
     if a.message != "" do compile_error(span, "Compile-time assertion failed: %s", a.message) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
     compile_error(span, "Compile-time assertion failed.")
+}
+
+// ---------------------------------------------------------------------------
+// OPUS-5.6: constant values
+// ---------------------------------------------------------------------------
+//
+// One set of rules for arithmetic on known values. ct_eval uses it for @if,
+// @assert and array sizes, const_literal for constants in ordinary code, so a
+// sum has the same type and the same value in both:
+//   - an untyped number takes the type of the typed one next to it
+//   - two different types don't mix
+//   - a result outside its type is an error (300 for a u8), it doesn't wrap
+
+ConstLit :: struct {
+    value: union { i128, f64, bool, string },
+    type:  TypeId, // for typed numbers, otherwise 0
+    typed: bool,
+    // Untyped integers: the value if the whole expression ends up as a float.
+    // `x: f64 = 1 / 2` is 0.5, `x: i64 = 1 / 2` is 0.
+    real: f64,
+}
+
+const_untyped_int :: proc(n: i128) -> ConstLit { return ConstLit{value = n, real = f64(n)} }
+
+const_kind_name :: proc(l: ConstLit) -> string {
+    switch _ in l.value {
+    case i128:   return "an integer"
+    case f64:    return "a float"
+    case bool:   return "a bool"
+    case string: return "a string"
+    }
+    return "nothing"
+}
+
+// An untyped integer whose integer and float values differ (see ConstLit.real).
+const_is_inexact :: proc(l: ConstLit) -> bool {
+    n, is_int := l.value.(i128)
+    return is_int && !l.typed && f64(n) != l.real
+}
+
+// Is the value inside its type? `why` is empty when it is.
+@(private="file")
+const_checked :: proc(l: ConstLit) -> (lit: ConstLit, why: string) {
+    l := l
+    #partial switch v in l.value {
+    case i128:
+        if !l.typed {
+            if abs(v) > i128(1) << 100 do return l, "Integer constant is too large."
+            return l, ""
+        }
+        lo, hi, _ := integer_type_range(l.type)
+        if v < lo || v > hi {
+            why = fmt.aprintf("%v doesn't fit in %s (%v to %v).", v, tts(l.type), lo, hi)
+            const_overflow = why
+        }
+    case f64:
+        if l.typed && get_type(l.type).kind == .Flt32 do l.value = f64(f32(v))
+        r := l.value.(f64)
+        if r - r != 0 do return l, "The result is not a finite number."
+    }
+    return l, why
+}
+
+const_negate :: proc(l: ConstLit) -> (ConstLit, string) {
+    l := l
+    #partial switch v in l.value {
+    case i128: l.value, l.real = -v, -l.real
+    case f64:  l.value = -v
+    case:      return l, fmt.aprintf("Can't negate %s.", const_kind_name(l))
+    }
+    return const_checked(l)
+}
+
+// `x: T = l`
+const_coerce :: proc(l: ConstLit, to: TypeId) -> (ConstLit, string) {
+    l := l
+    if l.typed {
+        if l.type == to do return l, ""
+        return l, fmt.aprintf("Types %s and %s don't match.", tts(l.type), tts(to))
+    }
+    _, _, to_int := integer_type_range(to)
+    switch _ in l.value {
+    case i128:
+        if is_float(to) do l.value = l.real
+        if to_int || is_float(to) {
+            l.type, l.typed = to, true
+            return const_checked(l)
+        }
+    case f64:
+        if is_float(to) {
+            l.type, l.typed = to, true
+            return const_checked(l)
+        }
+    case bool:   if is_bool(to) do return l, ""
+    case string: if get_type(to).kind == .String do return l, ""
+    }
+    return l, fmt.aprintf("Can't use %s as a constant of type %s.", const_kind_name(l), tts(to))
+}
+
+// `cast(to) l`. A typed integer is cut down to the new size, as at run time. A
+// plain literal has to fit: `cast(u8)300` is an error there too.
+const_cast :: proc(l: ConstLit, to: TypeId) -> (ConstLit, string) {
+    _, _, to_int := integer_type_range(to)
+    #partial switch v in l.value {
+    case i128:
+        if !l.typed do return const_coerce(l, to)
+        if is_float(to) do return const_checked(ConstLit{value = f64(v), type = to, typed = true})
+        if to_int {
+            bits := uint(type_size(to) * 8)
+            cut := v & (i128(1) << bits - 1)
+            if is_integer_signed(to) && (cut >> (bits - 1)) & 1 == 1 do cut -= i128(1) << bits
+            return ConstLit{value = cut, type = to, typed = true}, ""
+        }
+    case f64:
+        if is_float(to) do return const_checked(ConstLit{value = v, type = to, typed = true})
+        if to_int {
+            if abs(v) > 1e30 do return l, fmt.aprintf("%v doesn't fit in %s.", v, tts(to))
+            return const_checked(ConstLit{value = i128(v), type = to, typed = true})
+        }
+    case: // the same type is fine
+        return const_coerce(l, to)
+    }
+    return l, fmt.aprintf("cast at compile time only converts between numbers (got %s to %s).", const_kind_name(l), tts(to))
+}
+
+const_binop :: proc(op: BinopKind, left, right: ConstLit) -> (lit: ConstLit, why: string) {
+    a, b := left, right
+    mismatch :: proc(op: BinopKind, a, b: ConstLit) -> string {
+        if a.typed && b.typed do return fmt.aprintf("Can't use `%s` on %s and %s; convert one with cast.", ct_op_text(op), tts(a.type), tts(b.type))
+        return fmt.aprintf("Can't use %s on %s and %s at compile time.", ct_op_text(op), const_kind_name(a), const_kind_name(b))
+    }
+    if a.typed && b.typed && a.type != b.type do return a, mismatch(op, a, b)
+
+    // an untyped number takes the other side's type
+    if a.typed != b.typed {
+        untyped, typed := &b if a.typed else &a, a if a.typed else b
+        fits: string
+        untyped^, fits = const_coerce(untyped^, typed.type)
+        if fits != "" do return a, fits
+    }
+    _, af := a.value.(f64)
+    _, bf := b.value.(f64)
+    if af != bf { // both untyped: an integer next to a float becomes one
+        other := &b if af else &a
+        if _, is_int := other.value.(i128); !is_int do return a, mismatch(op, a, b)
+        other.value = other.real
+    }
+
+    #partial switch x in a.value {
+    case string:
+        y, same := b.value.(string)
+        if !same do break
+        if res, is_cmp := ct_compare(op, x, y); is_cmp do return ConstLit{value = res}, ""
+    case bool:
+        y, same := b.value.(bool)
+        if !same do break
+        #partial switch op {
+        case .Equal:      return ConstLit{value = x == y}, ""
+        case .NotEqual:   return ConstLit{value = x != y}, ""
+        case .LogicalAnd: return ConstLit{value = x && y}, ""
+        case .LogicalOr:  return ConstLit{value = x || y}, ""
+        }
+    case f64:
+        y, same := b.value.(f64)
+        if !same do break
+        if res, is_cmp := ct_compare(op, x, y); is_cmp do return ConstLit{value = res}, ""
+        #partial switch op {
+        case .Addition:    a.value = x + y
+        case .Subtraction: a.value = x - y
+        case .Multiply:    a.value = x * y
+        case .Divide:
+            if y == 0 do return a, "Division by zero."
+            a.value = x / y
+        case: return a, fmt.aprintf("Can't use %s on floats.", ct_op_text(op))
+        }
+        return const_checked(a)
+    case i128:
+        y, same := b.value.(i128)
+        if !same do break
+        if res, is_cmp := ct_compare(op, x, y); is_cmp do return ConstLit{value = res}, ""
+        whole := true // the float value is just the integer one
+        #partial switch op {
+        case .Addition:    a.value, a.real, whole = x + y, a.real + b.real, false
+        case .Subtraction: a.value, a.real, whole = x - y, a.real - b.real, false
+        case .Multiply:
+            if x != 0 && abs(y) > (i128(1) << 100) / abs(x) do return a, "Integer constant is too large."
+            a.value, a.real, whole = x * y, a.real * b.real, false
+        case .Divide, .Modulo:
+            if y == 0 do return a, "Division by zero."
+            if op == .Divide do a.value, a.real, whole = x / y, a.real / b.real, false
+            else do a.value = x % y
+        case .BitAnd: a.value = x & y
+        case .BitOr:  a.value = x | y
+        case .BitXor: a.value = x ~ y
+        case .ShiftLeft, .ShiftRight:
+            if y < 0 || y >= 64 do return a, fmt.aprintf("Shift count %v is out of range (0 to 63).", y)
+            if op == .ShiftLeft && abs(x) > (i128(1) << 100) >> u64(y) do return a, "Integer constant is too large."
+            a.value = x << u64(y) if op == .ShiftLeft else x >> u64(y)
+        case: return a, mismatch(op, a, b)
+        }
+        if whole do a.real = f64(a.value.(i128))
+        return const_checked(a)
+    }
+    return a, mismatch(op, a, b)
+}
+
+// ---- constants in resolved code ----
+//
+// const_literal works out a resolved expression that comes down to one number,
+// bool or string. ok is false when there is no such literal, or when the
+// expression is wrong. The caller then keeps the expression, and the checker
+// reports what is wrong with it.
+
+// Set when const_literal gave up because a typed number left its type's range.
+const_overflow: string
+
+// The value of an integer expression, when it is known while compiling.
+const_int :: proc(id: ExprId) -> (i128, bool) {
+    lit, ok := const_literal(id)
+    if !ok do return 0, false
+    return lit.value.(i128)
+}
+
+const_literal :: proc(id: ExprId) -> (lit: ConstLit, ok: bool) {
+    why: string
+    #partial switch e in get_expr(id) {
+    case Number:
+        if is_float_literal(e.text) {
+            f := strconv.parse_f64(e.text) or_return
+            return ConstLit{value = f}, true
+        }
+        n := parse_integer_literal_exact(e.text) or_return
+        return const_untyped_int(n), true
+    case String:       return ConstLit{value = e.s}, true
+    case BoolLitTrue:  return ConstLit{value = true}, true
+    case BoolLitFalse: return ConstLit{value = false}, true
+    case Len:
+        target := const_literal(e.target) or_return
+        s := target.value.(string) or_return
+        return const_untyped_int(i128(len(s))), true
+    case SizeOf:
+        t := get_ctx().expr_types[id] or_return
+        if is_generic(t) || !is_complete_type(t) do return {}, false
+        return const_untyped_int(i128(type_size(t))), true
+    case UnNot:
+        inner := const_literal(e.expr) or_return
+        b := inner.value.(bool) or_return
+        return ConstLit{value = !b}, true
+    case UnNegative:
+        inner := const_literal(e.expr) or_return
+        lit, why = const_negate(inner)
+        return lit, why == ""
+    case Ternary:
+        cond := const_literal(e.cond) or_return
+        a := const_literal(e.then_expr) or_return
+        b := const_literal(e.else_expr) or_return
+        if !const_same_type(a, b) do return {}, false
+        return a if cond.value.(bool) or_return else b, true
+    case Cast:
+        inner := const_literal(e.target) or_return
+        to := get_ctx().expr_types[id] or_return
+        if e.coerce do lit, why = const_coerce(inner, to)
+        else        do lit, why = const_cast(inner, to)
+        return lit, why == ""
+    case Binop:
+        a := const_literal(e.left) or_return
+        // && and || need both sides here: a wrong right side is still an error
+        b := const_literal(e.right) or_return
+        lit, why = const_binop(e.kind, a, b)
+        return lit, why == ""
+    }
+    return {}, false
+}
+
+@(private="file")
+const_same_type :: proc(a, b: ConstLit) -> bool {
+    if a.typed != b.typed || a.type != b.type do return false
+    switch _ in a.value {
+    case i128:   _, same := b.value.(i128);   return same
+    case f64:    _, same := b.value.(f64);    return same
+    case bool:   _, same := b.value.(bool);   return same
+    case string: _, same := b.value.(string); return same
+    }
+    return false
+}
+
+// The literal as an expression. `made` is false when none can be written: an
+// integer larger than u64, or one that differs as a float (see ConstLit.real).
+const_literal_expr :: proc(l: ConstLit, span: Span) -> (id: ExprId, made: bool) {
+    if const_is_inexact(l) do return 0, false
+    #partial switch v in l.value {
+    case bool:
+        return add_expr(BoolLitTrue{} if v else Expr(BoolLitFalse{}), span), true
+    case string:
+        return add_expr(String{v}, span), true
+    case i128:
+        n := abs(v)
+        if n > i128(max(u64)) do return 0, false
+        id = add_expr(Number{fmt.aprintf("%d", u64(n))}, span)
+        if v < 0 do id = add_expr(UnNegative{id}, span)
+    case f64:
+        text := fmt.aprintf("%v", abs(v))
+        if !is_float_literal(text) { // 100 -> 100.0, 1e+30 -> 1.0e+30
+            at := strings.index_byte(text, 'e')
+            if at < 0 do at = len(text)
+            text = strings.concatenate({text[:at], ".0", text[at:]})
+        }
+        if back, ok := strconv.parse_f64(text); !ok || back != abs(v) do return 0, false
+        id = add_expr(Number{text}, span)
+        if v < 0 do id = add_expr(UnNegative{id}, span)
+    }
+    if l.typed {
+        // the built-in name, which every module knows
+        spec := BaseType{ident = get_type(l.type).name, span = span}
+        id = add_expr(Cast{to = spec, target = id, coerce = true}, span)
+    }
+    return id, true
 }

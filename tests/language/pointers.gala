@@ -1,0 +1,26 @@
+// OPUS-5.6: new test. What pointers can do: ^, ==, != and going through usize.
+import "tests/support/check.gala"
+import { usize, ptr_add } from "core/core.gala"
+
+struct Point { x: i64, y: i64 }
+
+fn main(): i32 {
+    a := [3]i64{10, 20, 30}
+    p := &a[0]
+    q := &a[1]
+    check(p != q && q == &a[1] && p != 0, "== and !=")
+    p^ += 1
+    check_int(a[0], 11, "dereference")
+
+    next := cast(^i64)(cast(usize)p + @size_of(i64))
+    check(next == q && next^ == 20, "forward through usize")
+    back := cast(^i64)(cast(usize)q - @size_of(i64))
+    check(back == p, "back through usize")
+    check(cast(usize)p < cast(usize)q, "addresses have an order")
+    check(cast(^i64)ptr_add(cast(rawptr)p, 16) == &a[2], "ptr_add")
+
+    point := Point{1, 2}
+    at := &point
+    check_int(at^.y, 2, "field through a pointer")
+    return finish()
+}

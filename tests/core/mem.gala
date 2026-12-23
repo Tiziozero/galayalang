@@ -1,0 +1,194 @@
+// CLAUDE OPUS 5.5: new test.
+// core/mem.gala: raw memory helpers and the heap, arena, pool and tracking
+// allocators.
+import "tests/support/check.gala"
+import "core/core.gala"
+import "core/mem.gala"
+
+struct V2 { x: f64, y: f64 }
+
+fn all_zero(p: rawptr, n: u64): bool {
+    bytes := bytes_from(p, cast(i64)n)
+    for b in bytes { if b != 0 { return false } }
+    return true
+}
+
+fn test_raw() {
+    a := [8]byte{1, 2, 3, 4, 5, 6, 7, 8}
+    b := [8]byte{}
+    mem_copy(cast(rawptr)&b[0], cast(rawptr)&a[0], 8)
+    check(mem_equal(cast(rawptr)&a[0], cast(rawptr)&b[0], 8), "mem_copy / mem_equal")
+    mem_set(cast(rawptr)&b[0], 9, 4)
+    check(b[0] == 9 && b[3] == 9 && b[4] == 5, "mem_set")
+    mem_zero(cast(rawptr)&b[0], 8)
+    check(all_zero(cast(rawptr)&b[0], 8), "mem_zero")
+    // Overlapping copies behave like memmove.
+    mem_copy(cast(rawptr)&a[1], cast(rawptr)&a[0], 4)
+    check(a[1] == 1 && a[4] == 4, "overlapping mem_copy")
+
+    check(is_power_of_two(16) && !is_power_of_two(12) && !is_power_of_two(0), "is_power_of_two")
+    check_int(cast(i64)align_forward(13, 8), 16, "align_forward rounds up")
+    check_int(cast(i64)align_forward(16, 8), 16, "align_forward keeps aligned values")
+    check_int(cast(i64)align_for_size(24), 16, "align_for_size")
+    check_int(cast(i64)min_u64(3, 9) + cast(i64)max_u64(3, 9), 12, "min / max")
+}
+
+// ASTRA-6.2 Use ptr_del, slice_del for cleanup. Handle the u64 slice length at this API boundary.
+fn test_heap() {
+    a := heap_allocator()
+    p := alloc(64, 16, a)
+    check(p != 0 && addr(p) % 16 == 0, "heap alloc is aligned")
+    check(all_zero(p, 64), "heap alloc is zeroed")
+    q := resize(p, 64, 4096, 16, a)
+    check(q != 0 && all_zero(ptr_add(q, 64), 4096 - 64), "resize zeroes the new bytes")
+    dealloc(q, 4096, a)
+    check(alloc(0, 16, a) == 0, "zero-size alloc fails")
+    check(alloc(8, 3, a) == 0, "bad alignment fails")
+    check(alloc(8, 32, a) == 0, "the heap only promises 16-byte alignment")
+
+    v := new::<V2>(a)
+    v^.x = 1.5
+    check_float(v^.x + v^.y, 1.5, "new gives a zeroed T")
+    ptr_del(v, a)
+
+    xs := make_slice::<i64>(10, a)
+    check_int(cast(i64)len(xs), 10, "make_slice length")
+    xs[9] = 4
+    check_int(xs[0] + xs[9], 4, "make_slice is zeroed and writable")
+    slice_del(xs, a)
+    empty := make_slice::<i64>(0, a)
+    check_int(cast(i64)len(empty), 0, "empty make_slice")
+
+    bytes := alloc_bytes(5, a)
+    check_int(cast(i64)len(bytes), 5, "alloc_bytes")
+    slice_del(bytes, a)
+
+    value: i64 = 77
+    nothing: i64 = 0
+    boxed: any = nothing
+    check(copy_any(value, &boxed, a), "copy_any")
+    check(boxed.id == @type_id(i64) && (cast(^i64)boxed.data)^ == 77, "copy_any copies the value") // OPUS-5.5: @type_id (plain form removed)
+    dealloc(boxed.data, 8, a)
+}
+
+// ASTRA-6.2 Use arena_del for cleanup.
+fn test_arena() {
+    arena := arena_make(1024, heap_allocator())
+    a := arena_allocator(&arena)
+    p1 := alloc(10, 1, a)
+    p2 := alloc(16, 16, a)
+    check(p1 != 0 && p2 != 0, "arena allocations")
+    check(addr(p2) % 16 == 0, "arena honours alignment")
+    used := arena_used(&arena)
+    check(used >= 26 && used <= 42, "arena_used counts padding")
+
+    mark := arena_mark(&arena)
+    alloc(100, 8, a)
+    arena_restore(&arena, mark)
+    check_int(cast(i64)arena_used(&arena), cast(i64)mark, "mark and restore")
+
+    // Resizing the newest allocation grows it in place.
+    last := alloc(8, 8, a)
+    grown := resize(last, 8, 64, 8, a)
+    check(grown == last, "newest allocation resizes in place")
+    // Freeing the newest allocation gives its bytes back.
+    before := arena_used(&arena)
+    newest := alloc(32, 8, a)
+    dealloc(newest, 32, a)
+    check_int(cast(i64)arena_used(&arena), cast(i64)before, "free of the newest allocation")
+
+    check(alloc(4096, 8, a) == 0, "arena runs out cleanly")
+    dealloc_all(a)
+    check_int(cast(i64)arena_used(&arena), 0, "dealloc_all resets the arena")
+    arena_del(&arena)
+    check(arena.buf == 0, "arena_del")
+
+    storage := [64]byte{}
+    fixed := arena_empty()
+    arena_init(&fixed, cast(rawptr)&storage[0], 64)
+    fa := arena_allocator(&fixed)
+    check(alloc(48, 8, fa) != 0 && alloc(48, 8, fa) == 0, "arena over a stack buffer")
+}
+
+fn test_temp() {
+    t := temp_allocator()
+    p := alloc(100, 8, t)
+    check(p != 0, "temp allocator")
+    temp_reset()
+    check_int(cast(i64)arena_used(&temp_arena), 0, "temp_reset")
+}
+
+// ASTRA-6.2 Use pool_del for cleanup.
+fn test_pool() {
+    pool := pool_make(24, 3)
+    a := pool_allocator(&pool)
+    check_int(cast(i64)pool.chunk_size, 32, "chunks round up to 16")
+    c1 := alloc(24, 8, a)
+    c2 := alloc(24, 8, a)
+    c3 := alloc(24, 8, a)
+    check(c1 != 0 && c2 != 0 && c3 != 0, "pool hands out its chunks")
+    check(alloc(24, 8, a) == 0, "pool is exhausted")
+    check(alloc(64, 8, a) == 0, "too big for a chunk")
+    dealloc(c2, 24, a)
+    check(alloc(8, 8, a) == c2, "freed chunk is reused")
+    check(pool_owns(&pool, c3) && !pool_owns(&pool, ptr_add(c3, 1)), "pool_owns")
+    dealloc_all(a)
+    check_int(cast(i64)pool.used, 0, "dealloc_all empties the pool")
+    pool_del(&pool)
+}
+
+fn test_tracking() {
+    tracker := Tracking{backing = heap_allocator(), allocs = 0, frees = 0, fails = 0, live = 0, peak = 0, total = 0}
+    tracking_init(&tracker, heap_allocator())
+    a := tracking_allocator(&tracker)
+    p := alloc(100, 8, a)
+    q := alloc(50, 8, a)
+    dealloc(p, 100, a)
+    check_int(tracker.allocs, 2, "tracking counts allocations")
+    check_int(tracker.frees, 1, "tracking counts frees")
+    check_int(tracker.live, 50, "tracking live bytes")
+    check_int(tracker.peak, 150, "tracking peak")
+    dealloc(q, 50, a)
+    check_int(tracker.live, 0, "everything freed")
+    tracking_reset(&tracker)
+    check_int(tracker.allocs, 0, "tracking_reset")
+}
+
+// ASTRA-6.2 Check byte accounting, failure atomicity and repeated deletion.
+fn test_owned_storage() {
+    pool := pool_make(32, 1)
+    stats := Tracking{pool_allocator(&pool), 0, 0, 0, 0, 0, 0}
+    owner := allocate::<i32>(2, tracking_allocator(&stats))
+    check(len(owner.items) == 2 && stats.live == 8, "owned allocation")
+    if len(owner.items) == 2 {
+        owner.items[1] = 23
+        check(allocation_resize(&owner, 4), "resize within pool chunk")
+        check(owner.items[1] == 23 && owner.items[3] == 0, "resize preserves and zeroes")
+        check(!allocation_resize(&owner, 16), "pool rejects large resize")
+        check(!allocation_resize(&owner, 0xffffffffffffffff), "reject byte overflow")
+        check(len(owner.items) == 4 && stats.live == 16 && owner.items[1] == 23,
+              "resize failure preserves ownership")
+    }
+    allocation_del(&owner)
+    allocation_del(&owner)
+    check(stats.live == 0 && stats.frees == 1, "return storage once")
+    check(allocation_resize(&owner, 1) && allocation_resize(&owner, 0), "reuse empty owner")
+    check(stats.live == 0 && pool.used == 0, "resize to zero returns pool chunk")
+    pool_del(&pool)
+    // ASTRA-6.2 Even single-element allocations select their allocator.
+    single := allocate::<i64>(1, heap_allocator())
+    check(len(single.items) == 1, "single element on the selected heap")
+    allocation_del(&single)
+}
+
+fn main(): i32 {
+    // ASTRA-6.2 Exercise the public ownership API alongside raw allocators.
+    test_owned_storage()
+    test_raw()
+    test_heap()
+    test_arena()
+    test_temp()
+    test_pool()
+    test_tracking()
+    return finish()
+}

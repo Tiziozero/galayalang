@@ -1,0 +1,30 @@
+// ASTRA-6.2 A borrowed slice aliases storage and always has a u64 element count.
+alias word = @target_unsigned_word
+fn borrow(p: ^$T, n: u64): []T { return @slice(p, n) }
+
+fn main(): i32 {
+    @assert(@size_of(word) == @size_of(rawptr))
+    @assert(@size_of(@target_unsigned_word) == @size_of(word))
+    values := [3]i32{10, 20, 30}
+    view := borrow(&values[1], 2)
+    // ASTRA-6.2 Both query expressions acquire the requested numeric type.
+    // OPUS-5.6: a run time length only does for i64 and u64, a byte could cut it off
+    total: byte = 2
+    if len(view) != cast(i64)total return 1
+    if cast(u64)total != len(view) return 7
+    if @size_of(i16) != total return 8 // OPUS-5.5: @size_of (plain form removed)
+    inferred := len(view)
+    if @type_id(inferred) != @type_id(i64) return 9 // OPUS-5.5: @type_id (plain form removed)
+    view[1] = 41
+    if values[2] != 41 || len(view) != 2 { return 2 }
+    empty := @slice(cast(^byte)0, 0)
+    if len(empty) != 0 { return 3 }
+    // Inspect only the descriptor to exercise all 64 bits of the count.
+    // OPUS-5.5: compared as u64; with no type on either side the literal
+    // would be an i64, which 0xffffffffffffffff doesn't fit (it used to wrap to -1)
+    if len(@slice(&values[0], 0xffffffffffffffff)) != cast(u64)0xffffffffffffffff { return 4 }
+    if len(@slice(&values[0], @size_of(i32))) != 4 { return 5 }
+    @slice(&values[0], 1)[0] = 99
+    if values[0] != 99 { return 6 }
+    return 0
+}

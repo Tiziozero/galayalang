@@ -1,0 +1,21 @@
+// CLAUDE OPUS 5.5: new test.
+// @if and @link.
+
+//--- unknown_condition
+// OPUS-5.5: conditions go through the compile-time evaluator now, new wording.
+// error: "MACOS" isn't known here
+@if(MACOS) {
+    NAME :: "mac"
+}
+fn main(): i32 { return 0 }
+
+//--- link_needs_a_string
+// error: Expected a string for the @link path
+@link(WINDOWS, user32)
+fn main(): i32 { return 0 }
+
+//--- unterminated_branch
+// The taken branch reports a missing "}", a skipped one an unterminated "{".
+// error: compile-time
+@if(POSIX) {
+    fn main(): i32 { return 0 }

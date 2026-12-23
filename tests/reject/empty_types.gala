@@ -1,0 +1,75 @@
+// OPUS-5.5: new test.
+// No type takes 0 bytes: fixed size arrays, structs and unions can't be empty,
+// and nothing they hold can be void.
+
+//--- inferred_array_with_no_elements
+// error: a fixed size array can't be empty
+fn main(): i32 { a := [?]i64{}; return 0 }
+
+//--- inferred_size_in_a_type
+// error: `[?]` only works in an array literal
+fn f(a: [?]i64) {}
+fn main(): i32 { return 0 }
+
+//--- zero_length_array_type
+// error: Array size must be greater than 0
+fn f(a: [0]i64) {}
+fn main(): i32 { return 0 }
+
+//--- empty_named_struct
+// error: A struct needs at least one field
+struct Empty {}
+fn main(): i32 { return 0 }
+
+//--- empty_generic_struct
+// error: A struct needs at least one field
+struct Empty::<$T> {}
+fn main(): i32 { return 0 }
+
+//--- empty_anonymous_struct
+// error: A struct needs at least one field
+fn f(p: ^struct {}) {}
+fn main(): i32 { return 0 }
+
+//--- empty_anonymous_union
+// error: A union needs at least one field
+fn f(p: ^union {}) {}
+fn main(): i32 { return 0 }
+
+//--- void_struct_field
+// error: Field "b" of struct V can't have type void
+struct V { a: i64, b: void }
+fn main(): i32 { return 0 }
+
+//--- void_anonymous_struct_field
+// error: "x" in a struct can't have type void
+fn f(p: ^struct { x: void }) {}
+fn main(): i32 { return 0 }
+
+//--- void_union_field
+// error: Field "a" of union U can't have type void
+union U { a: void }
+fn main(): i32 { return 0 }
+
+//--- void_tagged_union_variant
+// error: "none" in a union can't have type void
+union Maybe tagged { none: void, some: i64 }
+fn main(): i32 { return 0 }
+
+//--- void_array_element_type
+// error: An array element can't have type void
+fn f(p: ^[3]void) {}
+fn main(): i32 { return 0 }
+
+//--- void_array_literal
+// error: An array element can't have type void
+fn main(): i32 { a := [2]void{}; return 0 }
+
+//--- void_slice_literal
+// error: A slice literal's element can't have type void
+fn g() {}
+fn main(): i32 { s := []void{g()}; return 0 }
+
+//--- slice_literal_element_mismatch
+// error: Slice element type mismatch
+fn main(): i32 { s := []i64{1, true}; return 0 }

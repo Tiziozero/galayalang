@@ -1,38 +1,11 @@
-// io.gala ig
+// CLAUDE OPUS 5.5: removed the semicolons that end statements, to match tour.gala.
+// Compatibility import. New callers can import io.gala.
+// CLAUDE OPUS 5.5: io_windows.gala is the Windows twin of this file.
+forward import { os_file_open, os_file_create, os_file_size, os_file_read,
+                 os_file_write, os_file_close, OsDir, os_dir_make,
+                 os_dir_open, os_dir_next, os_dir_close } from "./io.gala"
 
-import "./core_posix.gala";
-import "./mem_posix.gala";
-import "./cfunctions_posix.gala";
-
-// Reads a whole file into one allocation. Returns an empty slice if the file
-// can't be opened or read (an empty file is empty too).
-// Free with free_bytes(data, a).
-//   page := open_file("index.html");
-fn open_file(path: string, a: Allocator = base_allocator): []byte {
-    cpath := clone_cstring(path, a);
-    if cpath == 0 { return alloc_bytes(0, a); }
-    f := fopen(cpath, &("rb")[0]);
-    dealloc(transmute(rawptr)cpath, cast(u64)len(path) + 1, a);
-    if f == NULL { return alloc_bytes(0, a); }
-
-    fseek(f, 0, SEEK_END);
-    size := ftell(f);
-    fseek(f, 0, SEEK_SET);
-    if size <= 0 {
-        fclose(f);
-        return alloc_bytes(0, a);
-    }
-
-    buf := alloc_bytes(size, a);
-    if len(buf) == 0 {
-        fclose(f);
-        return buf;
-    }
-    got := fread(&buf[0], 1, cast(u64)size, f);
-    fclose(f);
-    if cast(i64)got != size {
-        free_bytes(buf, a);
-        return alloc_bytes(0, a);
-    }
-    return buf;
+@if(!WINDOWS) {
+    forward import { DIRENT_TYPE_OFFSET, DIRENT_NAME_OFFSET, dirent_byte,
+                     dirent_kind_code } from "./io_dir_posix.gala"
 }

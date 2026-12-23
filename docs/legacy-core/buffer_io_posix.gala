@@ -1,0 +1,38 @@
+// Legacy buffer entry point. Both modules use the same Buffer and storage
+// operations. The old implicit allocator defaults to the CRT heap.
+import { heap_allocator, Allocator } from "./mem.gala";
+import { buffer_make_with_allocator, buffer_from_string_with_allocator,
+         buffer_from_bytes_with_allocator, buffer_to_string_with_allocator } from "./buffer_io.gala";
+
+forward import { clamp_index, CHAR_CR, CHAR_LF } from "./core.gala";
+// ASTRA-6.2 Use buffer_del for cleanup.
+forward import { Buffer, buffer_as_string, buffer_wrap, buffer_wrap_storage, buffer_del,
+                  buffer_clear, buffer_reserve, buffer_truncate, buffer_at, buffer_slice,
+                  buffer_slice_string, buffer_slice_from, buffer_bytes, buffer_string,
+                  buffer_unread, buffer_unread_string, buffer_to_cstring, buffer_write_raw,
+                  buffer_write, buffer_write_byte, buffer_write_bytes, buffer_write_string,
+                  buffer_write_buffer, buffer_write_repeat, buffer_write_u64,
+                  buffer_write_i64, buffer_write_hex, buffer_write_f64, buffer_write_crlf,
+                  buffer_write_line, buffer_write_html_escaped, buffer_print, buffer_println,
+                  buffer_printfmt, buffer_remaining, buffer_seek, buffer_skip, buffer_read,
+                  buffer_read_raw, buffer_read_byte, buffer_peek_byte, buffer_take,
+                  buffer_read_string, buffer_find, buffer_find_string, buffer_starts_with,
+                  buffer_read_line, buffer_read_until, buffer_read_until_string,
+                  buffer_skip_spaces, buffer_read_token, buffer_read_u64, buffer_read_i64,
+                  buffer_compact } from "./buffer_io.gala";
+
+fn buffer_make(capacity: i64 = 64, allocator: Allocator = heap_allocator()): Buffer {
+    return buffer_make_with_allocator(capacity, allocator);
+}
+
+fn buffer_from_string(s: string, allocator: Allocator = heap_allocator()): Buffer {
+    return buffer_from_string_with_allocator(s, allocator);
+}
+
+fn buffer_from_bytes(data: []byte): Buffer {
+    return buffer_from_bytes_with_allocator(data, heap_allocator());
+}
+
+fn buffer_to_string(b: ^Buffer, allocator: Allocator = heap_allocator()): string {
+    return buffer_to_string_with_allocator(b, allocator);
+}

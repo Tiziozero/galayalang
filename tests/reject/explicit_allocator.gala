@@ -1,0 +1,7 @@
+// ASTRA-6.2 Omitting the allocator must be a compile-time error.
+import { allocate } from "core/mem.gala"
+// error: expected 2 required, got 1
+fn main(): i32 {
+    storage := allocate::<i32>(3)
+    return 0
+}

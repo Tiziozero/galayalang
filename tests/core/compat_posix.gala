@@ -1,0 +1,25 @@
+// CLAUDE OPUS 5.5: new test.
+// The older *_posix import paths still work, on every target.
+import "tests/support/check.gala"
+import "core/core_posix.gala"
+import "core/mem_posix.gala"
+import "core/io_posix.gala"
+import "core/map_posix.gala"
+import "core/dynarray_posix.gala"
+import "core/json_posix.gala"
+import "core/buffer_io_posix.gala"
+import "core/cfunctions_posix.gala"
+
+// ASTRA-6.2 Use buffer_del, os_del for cleanup.
+fn main(): i32 {
+    b := buffer_make()
+    buffer_write_string(&b, "default allocator")
+    check(b.length == 17, "buffer_make with defaults")
+    buffer_del(&b)
+    p := os_alloc(8)
+    check(p != 0, "os_alloc")
+    os_del(p)
+    values := [2]i64{1, 2}
+    check(_raw_data(values[0:2]) == &values[0], "_raw_data")
+    return finish()
+}

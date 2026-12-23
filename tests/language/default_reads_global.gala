@@ -1,0 +1,14 @@
+// CLAUDE OPUS 5.5: new test.
+// A default value can read a global variable; it is read at each call.
+GLOBAL_N := 40
+
+fn d_global(a: i64 = GLOBAL_N): i64 {
+    return a
+}
+
+fn main(): i32 {
+    if d_global() != 40 { return 1 }
+    GLOBAL_N = 41
+    if d_global() != 41 { return 2 }
+    return 0
+}

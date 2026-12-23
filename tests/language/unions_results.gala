@@ -1,0 +1,94 @@
+// CLAUDE OPUS 5.5: moved from tests/pass.gala; semicolons removed. main returns the
+// number of the first check that fails.
+// OPUS-5.5: updated for `union Name tagged` and `value, ok := u.name`.
+union Value tagged { number: i64, other: i64, text: string }
+union Node tagged { leaf: i64, next: ^Node }
+union Nested tagged { inner: Value, flag: bool }
+
+fn once(counter: ^i64): Value {
+    counter^ += 1
+    return Value{number=42}
+}
+
+alias Raw = union { number: i64, flag: bool }
+union Tagged tagged { tag: i64, label: string } // OPUS-5.5: + tagged
+
+fn step(p: ^i64): i64 {
+    p^ += 1
+    return p^
+}
+fn ordered(p: ^i64): (i64, i64) {
+    return step(p), step(p)
+}
+fn forwarded(p: ^i64): (i64, i64) {
+    return ordered(p)
+}
+fn lookup(v: Value): (i64, bool) {
+    number, ok := v.number // OPUS-5.5: the two-value read is exactly this function
+    return number, ok
+}
+fn duplicate::<$T>(item: T): (T, T) {
+    return item, item
+}
+
+fn main(): i32 {
+    v := Value{number=42}
+    if v != .number { return 1 }
+    n, n_ok := v.number // OPUS-5.5
+    if !n_ok || n != 42 { return 2 } // OPUS-5.5
+    other, other_ok := v.other // OPUS-5.5
+    if other_ok || other != 0 { return 3 } // OPUS-5.5
+    v = Value{text="hello"}
+    _, number_ok := v.number // OPUS-5.5
+    if v != .text || number_ok { return 4 } // OPUS-5.5
+    text, text_ok := v.text // OPUS-5.5
+    if !text_ok || len(text) != 5 { return 5 } // OPUS-5.5
+    if n != 42 { return 6 } // OPUS-5.5
+    calls := 0
+    got, got_ok := once(&calls).number // OPUS-5.5
+    if calls != 1 || !got_ok || got != 42 { return 7 } // OPUS-5.5
+    if false && once(&calls) == .text { return 8 } // OPUS-5.5
+    if calls != 1 { return 9 }
+    box := Nested{inner=v}
+    inner, _ := box.inner // OPUS-5.5
+    _, inner_text := inner.text // OPUS-5.5
+    if !inner_text { return 10 } // OPUS-5.5
+    a := Node{leaf=9}
+    b := Node{next=&a}
+    next, _ := b.next // OPUS-5.5
+    leaf, _ := next^.leaf // OPUS-5.5
+    if leaf != 9 { return 11 } // OPUS-5.5
+    if .text != v { return 12 }
+    raw := Raw{number=13}
+    if raw.number != 13 { return 13 }
+    tagged := Tagged{tag=14}
+    tag, _ := tagged.tag // OPUS-5.5
+    if tagged != .tag || tag != 14 { return 14 } // OPUS-5.5
+    counter := 0
+    x, y := forwarded(&counter)
+    if x != 1 || y != 2 || counter != 2 { return 15 }
+    x, y = y, x
+    if x != 2 || y != 1 { return 16 }
+    x, y = ordered(&counter)
+    if x != 3 || y != 4 || counter != 4 { return 17 }
+    _v_123, z := ordered(&counter)
+    if z != 6 || counter != 6 { return 18 }
+    i, j := step(&counter), step(&counter)
+    if i != 7 || j != 8 { return 19 }
+    small: i32 = 0
+    flag := false
+    small, flag = 20, true
+    if small != 20 || !flag { return 20 }
+    number, ok := lookup(v)
+    if ok || number != 0 { return 21 }
+    number, ok = lookup(Value{number=22})
+    if !ok || number != 22 { return 22 }
+    a1, a2 := duplicate::<i64>(23)
+    if a1 != 23 || a2 != 23 { return 23 }
+    items := [2]i64{30, 40}
+    idx := 0
+    idx, items[idx] = 1, 24
+    if items[0] != 24 || items[1] != 40 { return 24 }
+    if once(&calls) != .number || calls != 2 { return 25 }
+    return 0
+}

@@ -1,0 +1,8 @@
+// CLAUDE OPUS 5.5: new file. Picks the thread backend, the way net.gala picks
+// the socket one: threads_posix.gala (pthreads) or threads_windows.gala
+// (Win32). Both have the same functions.
+@if(WINDOWS) {
+    forward import "./threads_windows.gala"
+} else {
+    forward import "./threads_posix.gala"
+}

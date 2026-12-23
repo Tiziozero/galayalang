@@ -1,0 +1,83 @@
+// CLAUDE OPUS 5.5: new test.
+// if / else, counted loops, collection loops, while, break and continue.
+import "tests/support/check.gala"
+
+calls := 0
+fn limit(): i64 { calls += 1; return 4 }
+
+fn classify(n: i64): i64 {
+    if n < 0 {
+        return -1
+    } else if n == 0 {
+        return 0
+    } else {
+        return 1
+    }
+}
+
+fn main(): i32 {
+    check(classify(-3) == -1 && classify(0) == 0 && classify(8) == 1, "if / else if / else")
+
+    // 'for i in n' counts 0 .. n-1 and reads n once.
+    bound := 4
+    sum := 0
+    for i in bound {
+        bound = 0
+        sum += i
+    }
+    check_int(sum, 6, "counted loop")
+    for j in limit() { }
+    check_int(calls, 1, "the bound is evaluated once")
+    ran := false
+    for k in -2 { ran = true }
+    check(!ran, "a negative count runs zero times")
+
+    // 'for value, index in xs' over arrays and slices.
+    values := [5]i64{7, 9, 13, 5, 21}
+    found := -1
+    for value, index in values {
+        if value > 10 {
+            found = index
+            break
+        }
+    }
+    check_int(found, 2, "break leaves the loop")
+    odd_sum := 0
+    for value in values[0:5] {
+        if value % 3 == 0 { continue }
+        odd_sum += value
+    }
+    check_int(odd_sum, 7 + 13 + 5, "continue skips to the next element")
+
+    // while
+    digits := 0
+    rest := 12345
+    while rest > 0 {
+        digits += 1
+        rest /= 10
+    }
+    check_int(digits, 5, "while loop")
+
+    // Nested loops with break.
+    pairs := 0
+    for row in 4 {
+        for col in 4 {
+            if col > row { break }
+            pairs += 1
+        }
+    }
+    check_int(pairs, 10, "nested loops")
+
+    // An infinite loop left with break.
+    n := 0
+    while true {
+        n += 1
+        if n == 3 { break }
+    }
+    check_int(n, 3, "while true with break")
+
+    // Names declared in sibling blocks don't clash.
+    if true { inner := 1; check_int(inner, 1, "block local") }
+    if true { inner := 2; check_int(inner, 2, "same name in a sibling block") }
+    return finish()
+}

@@ -1,0 +1,27 @@
+// CLAUDE OPUS 5.5: moved from dev_tests/regressions/pass/main.gala; semicolons removed.
+// ASTRA-6.2 FIX: Exercise literal scope, counted loops and specialization together,
+fn id::<$T>(arg: T): T {
+    inner := fn(arg: T): T => arg
+    return inner(arg)
+}
+fn bound(): i64 { return 5 }
+fn main(): i32 {
+    x := 0
+    // ASTRA-6.2 FIX: A void literal also gets its own names,
+    empty := fn(x: i64) {}
+    empty(1)
+    y := fn(x: i64): i64 {
+        nested := fn(x: i64): i64 => x + 1
+        return nested(x)
+    }
+    for i in bound() {
+        if i == 1 { continue }
+        x += i
+    }
+    if x != 9 { return 1 }
+    if y(2) != 3 { return 2 }
+    if id::<i64>(7) != 7 { return 3 }
+    if id::<i32>(8) != 8 { return 4 }
+    for unused in -2 { return 5 }
+    return 0
+}

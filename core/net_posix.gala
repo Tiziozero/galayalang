@@ -1,3 +1,4 @@
+// CLAUDE OPUS 5.5: removed the semicolons that end statements, to match tour.gala.
 // net_posix.gala: POSIX (Linux) implementation of the net API.
 // Types, error kinds and helpers live in net_common.gala; import both.
 //
@@ -5,82 +6,107 @@
 // tcp_send / tcp_send_all / tcp_recv / tcp_close / tcp_shutdown /
 // tcp_set_recv_timeout / ignore_sigpipe
 //
-// Self-contained externs (no-shadowing rule: do not declare the same names
-// in cfunctions_posix.gala).
+// Socket-specific bindings live here. The libc backend owns errno.
 
-forward import "core/net_common.gala";
+forward import "./net_common.gala"
+import { libc_errno } from "./libc.gala" // CLAUDE OPUS 5.5: see net_fail
 
 // ============================================================
 // Bindings
 // ============================================================
 
-extern fn socket(domain: i32, type: i32, protocol: i32): i32;
-extern fn connect(sockfd: i32, _addr: ^byte, addrlen: u32): i32;
-extern fn bind(sockfd: i32, _addr: ^byte, addrlen: u32): i32;
-extern fn listen(sockfd: i32, backlog: i32): i32;
-extern fn accept(sockfd: i32, _addr: ^byte, addrlen: ^u32): i32;
-extern fn send(sockfd: i32, buffer: ^byte, length: u64, flags: i32): i64;
-extern fn recv(sockfd: i32, buffer: ^byte, length: u64, flags: i32): i64;
-extern fn shutdown(sockfd: i32, how: i32): i32;
-extern fn close(fd: i32): i32;
-extern fn setsockopt(sockfd: i32, level: i32, option: i32, value: ^byte, value_len: u32): i32;
+extern fn socket(domain: i32, type: i32, protocol: i32): i32
+extern fn connect(sockfd: i32, _addr: ^byte, addrlen: u32): i32
+extern fn bind(sockfd: i32, _addr: ^byte, addrlen: u32): i32
+extern fn listen(sockfd: i32, backlog: i32): i32
+extern fn accept(sockfd: i32, _addr: ^byte, addrlen: ^u32): i32
+extern fn send(sockfd: i32, buffer: ^byte, length: u64, flags: i32): i64
+extern fn recv(sockfd: i32, buffer: ^byte, length: u64, flags: i32): i64
+extern fn shutdown(sockfd: i32, how: i32): i32
+extern fn close(fd: i32): i32
+extern fn setsockopt(sockfd: i32, level: i32, option: i32, value: ^byte, value_len: u32): i32
 
-extern fn htons(value: u16): u16;
-extern fn htonl(value: u32): u32;
+extern fn htons(value: u16): u16
+extern fn htonl(value: u32): u32
 
-extern fn __errno_location(): ^i32;
+// CLAUDE OPUS 5.5: removed `forward import { __errno_location } from "./libc_posix.gala"`:
+// it only exists on Linux and leaked a C name to every importer. net_fail
+// uses libc_errno instead.
 
-extern fn signal(signum: i32, handler: u64): u64;
+extern fn signal(signum: i32, handler: u64): u64
+
+// DNS resolution. `res` points at an AddrInfoOut, whose single pointer field
+// receives the head of the result list (same ABI as struct addrinfo **).
+extern fn getaddrinfo(node: ^byte, service: ^byte, hints: ^AddrInfo, res: ^AddrInfoOut): i32
+extern fn freeaddrinfo(res: ^AddrInfo)
 
 
 // ============================================================
 // Constants
 // ============================================================
 
-AF_INET: i32 = 2;
-SOCK_STREAM: i32 = 1;
-IPPROTO_TCP: i32 = 6;
+AF_INET: i32 = 2
+SOCK_STREAM: i32 = 1
+IPPROTO_TCP: i32 = 6
 
-SOL_SOCKET: i32 = 1;
-SO_REUSEADDR: i32 = 2;
-SO_RCVTIMEO: i32 = 20;
+SOL_SOCKET: i32 = 1
+SO_REUSEADDR: i32 = 2
+SO_RCVTIMEO: i32 = 20
 
-MSG_NOSIGNAL: i32 = 16384;
+MSG_NOSIGNAL: i32 = 16384
 
-SHUT_RD: i32 = 0;
-SHUT_WR: i32 = 1;
-SHUT_RDWR: i32 = 2;
+SHUT_RD: i32 = 0
+SHUT_WR: i32 = 1
+SHUT_RDWR: i32 = 2
 
-SIGPIPE: i32 = 13;
-SIG_IGN: u64 = 1;
+SIGPIPE: i32 = 13
+SIG_IGN: u64 = 1
 
 // errno values (Linux)
-EPERM: i32 = 1;
-EINTR: i32 = 4;
-EBADF: i32 = 9;
-EAGAIN: i32 = 11;
-ENOMEM: i32 = 12;
-EACCES: i32 = 13;
-EINVAL: i32 = 22;
-ENFILE: i32 = 23;
-EMFILE: i32 = 24;
-EPIPE: i32 = 32;
-ENOTSOCK: i32 = 88;
-EAFNOSUPPORT: i32 = 97;
-EADDRINUSE: i32 = 98;
-EADDRNOTAVAIL: i32 = 99;
-ENETUNREACH: i32 = 101;
-ECONNABORTED: i32 = 103;
-ECONNRESET: i32 = 104;
-ENOBUFS: i32 = 105;
-ENOTCONN: i32 = 107;
-ETIMEDOUT: i32 = 110;
-ECONNREFUSED: i32 = 111;
-EHOSTUNREACH: i32 = 113;
+EPERM: i32 = 1
+EINTR: i32 = 4
+EBADF: i32 = 9
+EAGAIN: i32 = 11
+ENOMEM: i32 = 12
+EACCES: i32 = 13
+EINVAL: i32 = 22
+ENFILE: i32 = 23
+EMFILE: i32 = 24
+EPIPE: i32 = 32
+ENOTSOCK: i32 = 88
+EAFNOSUPPORT: i32 = 97
+EADDRINUSE: i32 = 98
+EADDRNOTAVAIL: i32 = 99
+ENETUNREACH: i32 = 101
+ECONNABORTED: i32 = 103
+ECONNRESET: i32 = 104
+ENOBUFS: i32 = 105
+ENOTCONN: i32 = 107
+ETIMEDOUT: i32 = 110
+ECONNREFUSED: i32 = 111
+EHOSTUNREACH: i32 = 113
 
 struct TimeVal {
     sec: i64,
     usec: i64,
+}
+
+// Linux x86_64 struct addrinfo (48 bytes). `pad` is the alignment hole
+// after ai_addrlen so addr lands at offset 24.
+struct AddrInfo {
+    flags: i32,
+    family: i32,
+    socktype: i32,
+    protocol: i32,
+    addrlen: u32,
+    pad: u32,
+    addr: ^byte,
+    canonname: ^byte,
+    next: ^AddrInfo,
+}
+
+struct AddrInfoOut {
+    p: ^AddrInfo,
 }
 
 
@@ -88,34 +114,33 @@ struct TimeVal {
 // Error capture
 // ============================================================
 
-fn net_kind_from_errno(e: i32): i32 {
-    if e == EINTR { return NET_ERR_INTERRUPTED; }
-    if e == EAGAIN || e == ETIMEDOUT { return NET_ERR_TIMEOUT; }
-    if e == ECONNREFUSED { return NET_ERR_REFUSED; }
-    if e == EADDRINUSE { return NET_ERR_ADDR_IN_USE; }
-    if e == EADDRNOTAVAIL || e == EAFNOSUPPORT { return NET_ERR_BAD_ADDRESS; }
-    if e == EACCES || e == EPERM { return NET_ERR_ACCESS; }
-    if e == ENETUNREACH || e == EHOSTUNREACH { return NET_ERR_UNREACHABLE; }
+fn net_kind_from_errno(e: i32): NetErrorKind {
+    if e == EINTR { return NetErrorKind.interrupted }
+    if e == EAGAIN || e == ETIMEDOUT { return NetErrorKind.timeout }
+    if e == ECONNREFUSED { return NetErrorKind.refused }
+    if e == EADDRINUSE { return NetErrorKind.addr_in_use }
+    if e == EADDRNOTAVAIL || e == EAFNOSUPPORT { return NetErrorKind.bad_address }
+    if e == EACCES || e == EPERM { return NetErrorKind.access }
+    if e == ENETUNREACH || e == EHOSTUNREACH { return NetErrorKind.unreachable }
     if e == ECONNRESET || e == ECONNABORTED || e == EPIPE || e == ENOTCONN {
-        return NET_ERR_CLOSED;
+        return NetErrorKind.closed
     }
-    if e == EBADF || e == ENOTSOCK { return NET_ERR_INVALID_SOCKET; }
+    if e == EBADF || e == ENOTSOCK { return NetErrorKind.invalid_socket }
     if e == EMFILE || e == ENFILE || e == ENOBUFS || e == ENOMEM {
-        return NET_ERR_RESOURCES;
+        return NetErrorKind.resources
     }
-    if e == EINVAL { return NET_ERR_BAD_ARG; }
-    return NET_ERR_OTHER;
+    if e == EINVAL { return NetErrorKind.bad_arg }
+    return NetErrorKind.other
 }
 
 // Call this immediately after the failing syscall, before anything else.
 fn net_fail(): NetError {
-    loc := __errno_location();
-    e := loc^;
-    return net_error(net_kind_from_errno(e), e);
+    e := libc_errno() // CLAUDE OPUS 5.5: was __errno_location()^
+    return net_error(net_kind_from_errno(e), e)
 }
 
 fn net_bad_socket(): NetError {
-    return net_error(NET_ERR_INVALID_SOCKET, 0);
+    return net_error(NetErrorKind.invalid_socket, 0)
 }
 
 
@@ -125,15 +150,15 @@ fn net_bad_socket(): NetError {
 
 // Nothing to start on POSIX; exists so callers compile unchanged on Windows.
 fn net_init(): NetError {
-    return net_no_error();
+    return net_no_error()
 }
 
 fn net_cleanup() {
-    return;
+    return
 }
 
 fn ignore_sigpipe() {
-    signal(SIGPIPE, SIG_IGN);
+    signal(SIGPIPE, SIG_IGN)
 }
 
 
@@ -147,24 +172,24 @@ fn net_make_sockaddr(ip: i64, port: u16): SockAddrIn {
         port=htons(port),
         address=htonl(cast(u32)ip),
         zero=[8]byte{},
-    };
+    }
 }
 
 fn net_send_raw(s: TcpSocket, p: ^byte, count: i64): IoResult {
     if s.fd < 0 {
-        return net_io_err(net_bad_socket());
+        return net_io_err(net_bad_socket())
     }
     while true {
-        r := send(cast(i32)s.fd, p, cast(u64)count, MSG_NOSIGNAL);
+        r := send(cast(i32)s.fd, p, cast(u64)count, MSG_NOSIGNAL)
         if r >= 0 {
-            return net_io_ok(r);
+            return net_io_ok(r)
         }
-        err := net_fail();
-        if err.kind != NET_ERR_INTERRUPTED {
-            return net_io_err(err);
+        err := net_fail()
+        if err.kind != NetErrorKind.interrupted {
+            return net_io_err(err)
         }
     }
-    return net_io_err(net_error(NET_ERR_OTHER, 0));
+    return net_io_err(net_error(NetErrorKind.other, 0))
 }
 
 
@@ -172,26 +197,55 @@ fn net_send_raw(s: TcpSocket, p: ^byte, count: i64): IoResult {
 // Client
 // ============================================================
 
+// Resolves `host` (DNS name, "localhost" or an IPv4 literal) with
+// getaddrinfo and connects to the first address that accepts.
+// IPv4 only for now: the rest of the net API uses AF_INET sockets.
 fn tcp_connect(host: string, port: u16): SockResult {
-    ip := net_host_to_ipv4(host);
-    if ip < 0 {
-        return net_sock_err(net_error(NET_ERR_BAD_ADDRESS, 0));
+    // getaddrinfo needs C strings; a string slice isn't NUL-terminated.
+    // CLAUDE OPUS 5.5: the copying moved to net_host_cstring / net_port_cstring in
+    // net_common.gala, so net_windows.gala can share it.
+    host_buf := [256]byte{}
+    port_buf := [8]byte{}
+    if !net_host_cstring(host, host_buf[0:256]) {
+        return net_sock_err(net_error(NetErrorKind.bad_address, 0))
+    }
+    // Port as a decimal C string.
+    net_port_cstring(port, port_buf[0:8])
+
+    hints := AddrInfo{
+        flags = 0, family = AF_INET, socktype = SOCK_STREAM, protocol = 0,
+        addrlen = 0, pad = 0, addr = 0, canonname = 0, next = 0,
+    }
+    found := AddrInfoOut{ p = 0 }
+
+    rc := getaddrinfo(&host_buf[0], &port_buf[0], &hints, &found)
+    if rc != 0 || found.p == 0 {
+        return net_sock_err(net_error(NetErrorKind.bad_address, rc))
     }
 
-    fd := socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if fd < 0 {
-        return net_sock_err(net_fail());
+    last := net_error(NetErrorKind.bad_address, 0)
+    cur := found.p
+    while cur != 0 {
+        fd := socket(cur^.family, cur^.socktype, cur^.protocol)
+        if fd < 0 {
+            last = net_fail()
+            cur = cur^.next
+            continue
+        }
+
+        crc := connect(fd, cur^.addr, cur^.addrlen)
+        if crc == 0 {
+            freeaddrinfo(found.p)
+            return net_sock_ok(TcpSocket{fd=cast(i64)fd})
+        }
+
+        last = net_fail()
+        close(fd)
+        cur = cur^.next
     }
 
-    _addr := net_make_sockaddr(ip, port);
-    rc := connect(fd, cast(^byte)&_addr, 16);
-    if rc < 0 {
-        err := net_fail();
-        close(fd);
-        return net_sock_err(err);
-    }
-
-    return net_sock_ok(TcpSocket{fd=cast(i64)fd});
+    freeaddrinfo(found.p)
+    return net_sock_err(last)
 }
 
 
@@ -200,54 +254,54 @@ fn tcp_connect(host: string, port: u16): SockResult {
 // ============================================================
 
 fn tcp_listen(port: u16, backlog: i32): SockResult {
-    fd := socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    fd := socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
     if fd < 0 {
-        return net_sock_err(net_fail());
+        return net_sock_err(net_fail())
     }
 
     // Allow reusing the address after the server exits.
-    reuse: i32 = 1;
-    rc := setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, cast(^byte)&reuse, 4);
+    reuse: i32 = 1
+    rc := setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, cast(^byte)&reuse, 4)
     if rc < 0 {
-        err := net_fail();
-        close(fd);
-        return net_sock_err(err);
+        err := net_fail()
+        close(fd)
+        return net_sock_err(err)
     }
 
     // 0.0.0.0 = all IPv4 interfaces.
-    _addr := net_make_sockaddr(0, port);
-    rc = bind(fd, cast(^byte)&_addr, 16);
+    _addr := net_make_sockaddr(0, port)
+    rc = bind(fd, cast(^byte)&_addr, 16)
     if rc < 0 {
-        err := net_fail();
-        close(fd);
-        return net_sock_err(err);
+        err := net_fail()
+        close(fd)
+        return net_sock_err(err)
     }
 
-    rc = listen(fd, backlog);
+    rc = listen(fd, backlog)
     if rc < 0 {
-        err := net_fail();
-        close(fd);
-        return net_sock_err(err);
+        err := net_fail()
+        close(fd)
+        return net_sock_err(err)
     }
 
-    return net_sock_ok(TcpSocket{fd=cast(i64)fd});
+    return net_sock_ok(TcpSocket{fd=cast(i64)fd})
 }
 
 fn tcp_accept(server: TcpSocket): SockResult {
     if server.fd < 0 {
-        return net_sock_err(net_bad_socket());
+        return net_sock_err(net_bad_socket())
     }
     while true {
-        fd := accept(cast(i32)server.fd, 0, 0);
+        fd := accept(cast(i32)server.fd, 0, 0)
         if fd >= 0 {
-            return net_sock_ok(TcpSocket{fd=cast(i64)fd});
+            return net_sock_ok(TcpSocket{fd=cast(i64)fd})
         }
-        err := net_fail();
-        if err.kind != NET_ERR_INTERRUPTED {
-            return net_sock_err(err);
+        err := net_fail()
+        if err.kind != NetErrorKind.interrupted {
+            return net_sock_err(err)
         }
     }
-    return net_sock_err(net_error(NET_ERR_OTHER, 0));
+    return net_sock_err(net_error(NetErrorKind.other, 0))
 }
 
 
@@ -256,50 +310,52 @@ fn tcp_accept(server: TcpSocket): SockResult {
 // ============================================================
 
 // May send fewer bytes than asked (like send()).
+// ASTRA-6.2 Handle the u64 slice length at this API boundary.
 fn tcp_send(s: TcpSocket, data: []byte): IoResult {
-    n := len(data);
+    n := cast(i64)len(data)
     if n == 0 {
-        return net_io_ok(0);
+        return net_io_ok(0)
     }
-    return net_send_raw(s, &data[0], n);
+    return net_send_raw(s, &data[0], n)
 }
 
 // Sends everything or fails.
+// ASTRA-6.2 Handle the u64 slice length at this API boundary.
 fn tcp_send_all(s: TcpSocket, data: []byte): NetError {
-    n := len(data);
-    sent: i64 = 0;
+    n := cast(i64)len(data)
+    sent: i64 = 0
     while sent < n {
-        r := net_send_raw(s, &data[sent], n - sent);
+        r := net_send_raw(s, &data[sent], n - sent)
         if !net_ok(r.err) {
-            return r.err;
+            return r.err
         }
         if r.n == 0 {
-            return net_error(NET_ERR_CLOSED, 0);
+            return net_error(NetErrorKind.closed, 0)
         }
-        sent += r.n;
+        sent += r.n
     }
-    return net_no_error();
+    return net_no_error()
 }
 
 fn tcp_recv(s: TcpSocket, buffer: []byte): IoResult {
     if s.fd < 0 {
-        return net_io_err(net_bad_socket());
+        return net_io_err(net_bad_socket())
     }
-    n := len(buffer);
+    n := len(buffer)
     if n == 0 {
-        return net_io_err(net_error(NET_ERR_BAD_ARG, 0));
+        return net_io_err(net_error(NetErrorKind.bad_arg, 0))
     }
     while true {
-        r := recv(cast(i32)s.fd, &buffer[0], cast(u64)n, 0);
+        r := recv(cast(i32)s.fd, &buffer[0], cast(u64)n, 0)
         if r >= 0 {
-            return net_io_ok(r);
+            return net_io_ok(r)
         }
-        err := net_fail();
-        if err.kind != NET_ERR_INTERRUPTED {
-            return net_io_err(err);
+        err := net_fail()
+        if err.kind != NetErrorKind.interrupted {
+            return net_io_err(err)
         }
     }
-    return net_io_err(net_error(NET_ERR_OTHER, 0));
+    return net_io_err(net_error(NetErrorKind.other, 0))
 }
 
 
@@ -309,35 +365,35 @@ fn tcp_recv(s: TcpSocket, buffer: []byte): IoResult {
 
 fn tcp_close(s: TcpSocket): NetError {
     if s.fd < 0 {
-        return net_bad_socket();
+        return net_bad_socket()
     }
-    rc := close(cast(i32)s.fd);
+    rc := close(cast(i32)s.fd)
     if rc < 0 {
-        return net_fail();
+        return net_fail()
     }
-    return net_no_error();
+    return net_no_error()
 }
 
 fn tcp_shutdown(s: TcpSocket, how: i32): NetError {
     if s.fd < 0 {
-        return net_bad_socket();
+        return net_bad_socket()
     }
-    rc := shutdown(cast(i32)s.fd, how);
+    rc := shutdown(cast(i32)s.fd, how)
     if rc < 0 {
-        return net_fail();
+        return net_fail()
     }
-    return net_no_error();
+    return net_no_error()
 }
 
 // Zero seconds and microseconds = block forever.
 fn tcp_set_recv_timeout(s: TcpSocket, seconds: i64, microseconds: i64): NetError {
     if s.fd < 0 {
-        return net_bad_socket();
+        return net_bad_socket()
     }
-    tv := TimeVal{sec=seconds, usec=microseconds};
-    rc := setsockopt(cast(i32)s.fd, SOL_SOCKET, SO_RCVTIMEO, cast(^byte)&tv, 16);
+    tv := TimeVal{sec=seconds, usec=microseconds}
+    rc := setsockopt(cast(i32)s.fd, SOL_SOCKET, SO_RCVTIMEO, cast(^byte)&tv, 16)
     if rc < 0 {
-        return net_fail();
+        return net_fail()
     }
-    return net_no_error();
+    return net_no_error()
 }

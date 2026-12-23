@@ -1,0 +1,19 @@
+// OPUS-5.5: new test. `a := u.name` on the wrong variant prints a message to
+// stderr and exits with 1. Single-value reads are rejected by the type
+// checker for now (ALLOW_UNCHECKED_VARIANT_READS in typecheck.odin; OPUS-5.5:
+// was lower.odin), so this is a known gap until that is switched on.
+// todo: single-value variant reads are switched off (ALLOW_UNCHECKED_VARIANT_READS)
+// exit: 1
+// output: before
+import { println } from "core/fmt.gala"
+
+union Event tagged { count: i64, message: string }
+
+fn main(): i32 {
+    e := Event{count = 3}
+    n := e.count            // right variant: fine
+    println("before")
+    text := e.message       // wrong variant: panics here
+    println("after")
+    return cast(i32)(n + len(text))
+}

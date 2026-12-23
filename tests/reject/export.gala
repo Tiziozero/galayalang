@@ -1,0 +1,49 @@
+// OPUS-5.5: new tests. `export fn name` keeps `name` as its C symbol, so the
+// name must work as a C symbol and be unique among the program's symbols.
+
+//--- generic_function
+// error: Can't export generic function "first"
+export fn first(value: $T): T { return value }
+fn main(): i32 { return cast(i32)first(1) }
+
+//--- explicit_generic_function
+// error: Can't export generic function "pick"
+export fn pick::<$T>(value: T): T { return value }
+fn main(): i32 { return cast(i32)pick::<i64>(1) }
+
+//--- c_keyword
+// error: it is a C keyword
+export fn register(): i64 { return 1 }
+fn main(): i32 { return 0 }
+
+//--- c_reserved_name
+// error: C reserves names
+export fn __hidden(): i64 { return 1 }
+fn main(): i32 { return 0 }
+
+//--- generated_type_name
+// error: used by the generated C
+export fn T1(): i64 { return 1 }
+fn main(): i32 { return 0 }
+
+//--- generated_local_name
+// error: used by the generated C
+export fn l0(): i64 { return 1 }
+fn main(): i32 { return 0 }
+
+//--- runtime_prefix
+// error: used by the generated C
+export fn gala_argc(): i64 { return 1 }
+fn main(): i32 { return 0 }
+
+//--- exported_in_two_modules
+// error: "shared_symbol" is exported twice
+import { unrelated } from "tests/support/export_module.gala"
+export fn shared_symbol(): i64 { return 3 }
+fn main(): i32 { return cast(i32)(unrelated() + shared_symbol()) }
+
+//--- same_symbol_as_an_extern
+// error: has the same C symbol as `extern fn abs`
+import { unrelated } from "tests/support/export_module.gala"
+export fn abs(value: i32): i32 { return value }
+fn main(): i32 { return cast(i32)unrelated() }

@@ -1,0 +1,42 @@
+// CLAUDE OPUS 5.5: new test.
+// Function literals aren't closures: they can't read the enclosing
+// function's locals, so their parameters and locals may reuse those names
+// without any chance of confusion. Inside the literal the name always
+// means the literal's own variable.
+import "tests/support/check.gala"
+
+fn id::<$T>(arg: T): T {
+    inner := fn(arg: T): T => arg
+    return inner(arg)
+}
+
+fn outer(n: i64): i64 {
+    g := fn(n: i64): i64 => n * 10
+    return g(n + 1)
+}
+
+fn main(): i32 {
+    x := 123
+    increment := fn(x: i64): i64 => x + 1
+    check_int(increment(1), 2, "the parameter, not the outer x")
+    check_int(x, 123, "the outer x is untouched")
+
+    check_int(outer(4), 50, "a literal parameter named like the enclosing parameter")
+
+    y := 1
+    f := fn(): i64 {
+        y := 2
+        return y
+    }
+    check_int(f() + y, 3, "a literal local named like an enclosing local")
+
+    nested := fn(a: i64): i64 {
+        b := a
+        g := fn(b: i64): i64 => b + 100
+        return g(b)
+    }
+    check_int(nested(5), 105, "nested literals reuse names too")
+
+    check_int(id::<i64>(7), 7, "inside a generic function")
+    return finish()
+}

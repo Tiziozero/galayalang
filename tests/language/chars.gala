@@ -1,0 +1,37 @@
+// OPUS-5.5: new test. Character literals: 'a' is the number 97.
+import "tests/support/check.gala"
+
+LETTER_A :: 'A'
+@assert('a' == 97 && '\n' == 10 && '\'' == 39 && '\x41' == 'A', "character values")
+
+fn count_vowels(s: string): i64 {
+    n := 0
+    for b in s {
+        switch b { case 'a', 'e', 'i', 'o', 'u': n += 1 }
+    }
+    return n
+}
+
+fn is_digit(c: byte): bool => c >= '0' && c <= '9';
+
+fn main(): i32 {
+    c: byte = 'z'
+    check_int(cast(i64)c, 122, "stored in a byte")
+    check_int(LETTER_A, 65, "in a constant")
+    check_int('\\', 92, "backslash escape")
+    check_int('"', 34, "double quote needs no escape")
+    check_int('\t', 9, "tab escape")
+    check_int('\0', 0, "zero escape")
+    check_int('é', 233, "two-byte UTF-8 gives the code point")
+    check_int('€', 8364, "three-byte UTF-8 gives the code point")
+    check_int(count_vowels("audio file"), 6, "switch cases")
+    check(is_digit('7') && !is_digit('x'), "comparisons")
+    word := "hello"
+    check(word[0] == 'h', "compared with a string byte")
+    check_int(cast(i64)(word[1] - 'a'), 4, "arithmetic")
+    check_int(cast(i64)(c - 'a' + 'A'), 'Z', "upper case")
+    flag := false
+    @if('b' - 'a' == 1) { flag = true }
+    check(flag, "compile-time condition")
+    return finish()
+}

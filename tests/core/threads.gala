@@ -1,0 +1,69 @@
+// CLAUDE OPUS 5.5: new test.
+// core/threads.gala: threads, a mutex and a condition variable.
+import "tests/support/check.gala"
+import "core/core.gala"
+import "core/threads.gala"
+
+struct Shared {
+    lock: Mutex,
+    ready: Cond,
+    counter: i64,
+    started: i64,
+}
+
+WORKERS :: 4
+ROUNDS :: 10000
+
+shared_state: Shared = Shared{lock = MUTEX_ZERO, ready = COND_ZERO, counter = 0, started = 0}
+
+fn work(s: ^Shared) {
+    mutex_lock(&s^.lock)
+    s^.started += 1
+    cond_signal(&s^.ready)
+    mutex_unlock(&s^.lock)
+    for i in ROUNDS {
+        mutex_lock(&s^.lock)
+        s^.counter += 1
+        mutex_unlock(&s^.lock)
+    }
+}
+
+// ASTRA-6.2 Use cond_del, mutex_del for cleanup.
+fn main(): i32 {
+    s := &shared_state
+    check_int(cast(i64)mutex_init(&s^.lock), 0, "mutex_init")
+    check_int(cast(i64)cond_init(&s^.ready), 0, "cond_init")
+
+    pool := [WORKERS]Thread{}
+    for i in WORKERS {
+        pool[i] = thread_spawn(work, s)
+        check(pool[i].started, "thread_spawn")
+    }
+
+    // Wait until every worker has started, the usual condition-variable loop.
+    mutex_lock(&s^.lock)
+    while s^.started < WORKERS {
+        cond_wait(&s^.ready, &s^.lock)
+    }
+    mutex_unlock(&s^.lock)
+    check_int(s^.started, WORKERS, "cond_wait saw every start")
+
+    for i in WORKERS {
+        check_int(cast(i64)thread_join(pool[i]), 0, "thread_join")
+    }
+    check_int(s^.counter, WORKERS * ROUNDS, "the mutex protects the counter")
+
+    check(mutex_trylock(&s^.lock), "trylock on a free mutex")
+    mutex_unlock(&s^.lock)
+    local_lock := mutex_make()
+    local_cond := cond_make()
+    check(mutex_init(&local_lock) == 0 && cond_init(&local_cond) == 0, "mutex_make / cond_make")
+    mutex_del(&local_lock)
+    cond_del(&local_cond)
+    me := thread_self()
+    check(thread_equal(me, thread_self()), "thread_self compares equal")
+    thread_yield()
+    mutex_del(&s^.lock)
+    cond_del(&s^.ready)
+    return finish()
+}

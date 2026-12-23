@@ -1,0 +1,40 @@
+// CLAUDE OPUS 5.5: new file; cases moved from dev_tests are marked where they start.
+// Multiple results, parallel declarations and loop counters.
+
+//--- more_values_than_names
+// ASTRSA<GPT-6>: Reject mismatched parallel expression counts.
+// CLAUDE OPUS 5.5: moved from dev_tests/regressions/reject/bad_assignment_count.gala.
+// error: Different numbers of targets and values
+fn main(): i32 {
+    a, b := 1, 2, 3
+    return 0
+}
+
+//--- discards_count_towards_arity
+// ASTRSA<GPT-6>: Discards still count towards result arity.
+// CLAUDE OPUS 5.5: moved from dev_tests/regressions/reject/unpack_count.gala.
+// error: Unpack target count
+fn pair(): i64, i64 {
+    return 1, 2
+}
+fn main(): i32 {
+    a, _, b := pair()
+    return 0
+}
+
+//--- missing_result_type
+// ASTRSA<GPT-6>: Reject a missing type after the result separator.
+// CLAUDE OPUS 5.5: moved from dev_tests/regressions/reject/missing_result.gala.
+// error: Invalid token in type specifier
+fn broken(): i64, {
+    return 1, true
+}
+fn main(): i32 { return 0 }
+
+//--- integer_loop_takes_one_counter
+// ASTRA-6.2 FIX: Integer loops accept exactly one counter,
+// CLAUDE OPUS 5.5: moved from dev_tests/regressions/reject/count_names.gala.
+// error: integer loop takes one
+fn main() {
+    for i, j in 5 {}
+}

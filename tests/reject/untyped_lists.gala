@@ -1,0 +1,29 @@
+// OPUS-5.6: new test. Lists that don't fit, and arithmetic on pointers.
+
+//--- too_many_elements
+// error: Too many elements: the array holds 2, got 3
+fn main() { a: [2]i64 = { 1, 2, 3 } }
+
+//--- wrong_element_type
+// error: Element 1: Can't use untyped float as i64
+fn main() { a: [2]i64 = { 1, 2.5 } }
+
+//--- element_out_of_range
+// error: 300 doesn't fit in u8
+fn main() { a: []u8 = { 300 } }
+
+//--- named_elements
+// error: Array elements don't have names
+fn main() { a: [2]i64 = { x = 1, y = 2 } }
+
+//--- no_type_to_take
+// error: can't determine valid type
+fn main() { a := { 1, 2 } }
+
+//--- pointer_plus_integer
+// error: Can't use `+`
+fn main() { a := [2]i64{1, 2}; p := &a[0]; q := p + 1 }
+
+//--- runtime_integer_as_pointer
+// error: Only a constant can be used as ^i64
+fn main() { a := []i64{1, 2}; p := &a[0]; if p == len(a) + 1 { return } }

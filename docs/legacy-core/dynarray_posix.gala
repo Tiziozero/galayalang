@@ -1,0 +1,2 @@
+// Compatibility import. New callers can import dynarray.gala.
+forward import "./dynarray.gala";

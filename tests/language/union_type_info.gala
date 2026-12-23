@@ -1,0 +1,38 @@
+// OPUS-5.5: new test. Type information for `union Name tagged` and named C unions,
+// and named C unions being their own types.
+import "tests/support/check.gala"
+import { str_eq } from "core/core.gala"
+
+union Shape tagged { radius: f64, side: i32, label: string }
+union Bits { whole: u32, real: f32 }
+union Link { value: i64, next: ^Link }   // may point at itself
+alias Anonymous = union { whole: u32, real: f32 }
+
+// ASTRA-6.2 Handle the u64 slice length at this API boundary.
+fn main(): i32 {
+    info := type_info(@type_id(Shape)) // OPUS-5.5: @type_id (plain form removed)
+    check(info^.kind == .TaggedUnion, "tagged union kind")
+    check(str_eq(info^.name, "Shape"), "tagged union name")
+    check_int(cast(i64)len(info^.fields), 3, "one field per variant")
+    check(str_eq(info^.fields[0].name, "radius") && str_eq(info^.fields[2].name, "label"), "variant names in order")
+    check(info^.fields[1].typeid == @type_id(i32), "variant type") // OPUS-5.5: @type_id (plain form removed)
+    check_int(info^.fields[0].offset, 8, "payload offset")
+    check(info^.fields[0].offset == info^.fields[2].offset, "variants share the payload")
+    check(type_info(info^.elem)^.kind == .Enum, "elem is the tag enum")
+
+    // the tag at offset 0 holds the live variant's index
+    s := Shape{label = "x"}
+    tag := cast(^u64)&s
+    check_int(cast(i64)tag^, 2, "tag is the variant index")
+
+    @if(@type_info(Shape).kind != .TaggedUnion) { @assert(false, "comptime kind") }
+
+    raw := type_info(@type_id(Bits)) // OPUS-5.5: @type_id (plain form removed)
+    check(raw^.kind == .Union && str_eq(raw^.name, "Bits"), "named C union keeps its name")
+    check(@type_id(Bits) != @type_id(Anonymous), "named C union is its own type") // OPUS-5.5: @type_id (plain form removed)
+
+    a := Link{value = 1}
+    b := Link{next = &a}
+    check_int(b.next^.value, 1, "self-referencing C union")
+    return finish()
+}

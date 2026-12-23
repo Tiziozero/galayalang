@@ -1,0 +1,766 @@
+// CLAUDE OPUS 5.5: removed the semicolons that end statements, to match tour.gala.
+// fmt.gala
+//
+// Everything that turns values into text and prints it:
+//   Builder, number formatting, type_info driven value formatting,
+//   "{}" format strings, the print family, panic / assert.
+//
+// Platform independent: output goes through core's write_fd.
+
+import "./core.gala"
+import "./libc.gala"
+
+
+// ============================================================
+// PANIC / ASSERT
+// ============================================================
+
+// CLAUDE OPUS 5.5: panic and assert now print to stderr and exit with status 1
+// (they printed to stdout and exited with -1).
+fn panic(data: ..any) {
+    print_to_fd(FD_STDERR, data, true)
+    exit(1)
+}
+
+fn assert(cond: bool, data: ..any) {
+    if !cond {
+        print_to_fd(FD_STDERR, data, true) // CLAUDE OPUS 5.5: stderr, status 1
+        exit(1)
+    }
+}
+
+
+// ============================================================
+// BUILDER
+// ============================================================
+
+// Fixed-size output buffer on the caller's stack (thread-safe).
+// Output past BUILDER_CAPACITY bytes is dropped.
+// NOTE: array sizes below use the literal 4096 (keep in sync with this).
+// CLAUDE OPUS 5.5: BUILDER_CAPACITY is now a constant, so the array sizes use it
+// directly and the note above no longer needs keeping in sync by hand.
+BUILDER_CAPACITY :: 4096
+
+struct Builder {
+    data: [BUILDER_CAPACITY]byte,
+    count: i64,
+}
+
+fn builder_make(): Builder {
+    return Builder{ data=[BUILDER_CAPACITY]byte{}, count=0 }
+}
+
+fn builder_push_byte(b: ^Builder, c: byte) {
+    if b^.count < BUILDER_CAPACITY {
+        b^.data[b^.count] = c
+        b^.count += 1
+    }
+}
+
+fn builder_push_string(b: ^Builder, s: string) {
+    i := 0
+    while i < len(s) {
+        builder_push_byte(b, s[i])
+        i += 1
+    }
+}
+
+// One digit, 0-15, as '0'-'9' / 'a'-'f'.
+fn builder_push_digit(b: ^Builder, d: u64) {
+    if d < 10 {
+        builder_push_byte(b, cast(byte)(cast(u64)CHAR_ZERO + d))
+    } else {
+        builder_push_byte(b, cast(byte)(cast(u64)CHAR_LOWER_A + d - 10))
+    }
+}
+
+// The bytes written so far (aliases the builder's storage).
+fn builder_bytes(b: ^Builder): []byte {
+    return b^.data[0:b^.count]
+}
+
+// Writes the builder's contents to `fd` and empties it.
+fn builder_flush(b: ^Builder, fd: i32): i64 {
+    written := write_fd(fd, builder_bytes(b))
+    b^.count = 0
+    return written
+}
+
+
+// ============================================================
+// NUMBERS
+// ============================================================
+
+// `v` in the given base, with at least `width` digits (zero padded).
+fn fmt_u64_padded(b: ^Builder, v: u64, base: u64, width: i64) {
+    div: u64 = 1
+    digits := 1
+    while v / div >= base {
+        div = div * base
+        digits += 1
+    }
+    while digits < width {
+        builder_push_byte(b, CHAR_ZERO)
+        digits += 1
+    }
+    while div > 0 {
+        builder_push_digit(b, (v / div) % base)
+        div = div / base
+    }
+}
+
+fn fmt_u64(b: ^Builder, v: u64) {
+    fmt_u64_padded(b, v, 10, 1)
+}
+
+fn fmt_i64(b: ^Builder, v: i64) {
+    if v < 0 {
+        builder_push_byte(b, CHAR_MINUS)
+        // negate in u64 so i64 min works
+        fmt_u64(b, cast(u64)0 - cast(u64)v)
+    } else {
+        fmt_u64(b, cast(u64)v)
+    }
+}
+
+fn fmt_hex(b: ^Builder, v: u64) {
+    builder_push_string(b, "0x")
+    fmt_u64_padded(b, v, 16, 1)
+}
+
+// Up to 6 fractional digits, rounded, trailing zeros trimmed.
+// Values >= 2^64 are not supported.
+fn fmt_f64(b: ^Builder, x: f64) {
+    if x != x {
+        builder_push_string(b, "nan")
+        return
+    }
+    v := x
+    if v < 0.0 {
+        builder_push_byte(b, CHAR_MINUS)
+        v = 0.0 - v
+    }
+    if v - v != 0.0 {
+        builder_push_string(b, "inf")
+        return
+    }
+    if v >= 18446744073709551616.0 {
+        builder_push_string(b, "<too big>")
+        return
+    }
+
+    int_part := cast(u64)v
+    frac := cast(u64)((v - cast(f64)int_part) * 1000000.0 + 0.5)
+    if frac >= 1000000 {
+        int_part += 1
+        frac -= 1000000
+    }
+    fmt_u64(b, int_part)
+
+    frac_digits: i64 = 6
+    while frac_digits > 0 && frac % 10 == 0 {
+        frac = frac / 10
+        frac_digits -= 1
+    }
+    if frac_digits > 0 {
+        builder_push_byte(b, CHAR_DOT)
+        fmt_u64_padded(b, frac, 10, frac_digits)
+    }
+}
+
+
+// ============================================================
+// VALUE FORMATTING (driven by type_info)
+// ============================================================
+
+fn fmt_int_at(b: ^Builder, data: rawptr, size: i64) {
+    if size == 8 {
+        p := cast(^i64)data
+        fmt_i64(b, p^)
+    } else if size == 4 {
+        p := cast(^i32)data
+        fmt_i64(b, cast(i64)(p^))
+    } else if size == 2 {
+        p := cast(^i16)data
+        fmt_i64(b, cast(i64)(p^))
+    } else {
+        p := cast(^i8)data
+        fmt_i64(b, cast(i64)(p^))
+    }
+}
+
+fn fmt_uint_at(b: ^Builder, data: rawptr, size: i64) {
+    if size == 8 {
+        p := cast(^u64)data
+        fmt_u64(b, p^)
+    } else if size == 4 {
+        p := cast(^u32)data
+        fmt_u64(b, cast(u64)(p^))
+    } else if size == 2 {
+        p := cast(^u16)data
+        fmt_u64(b, cast(u64)(p^))
+    } else {
+        p := cast(^u8)data
+        fmt_u64(b, cast(u64)(p^))
+    }
+}
+
+fn fmt_float_at(b: ^Builder, data: rawptr, size: i64) {
+    if size == 8 {
+        p := cast(^f64)data
+        fmt_f64(b, p^)
+    } else {
+        p := cast(^f32)data
+        fmt_f64(b, cast(f64)(p^))
+    }
+}
+
+// An integer of `size` bytes, sign- or zero-extended to i64.
+fn read_int_at(data: rawptr, size: i64, signed: bool): i64 {
+    if size == 8 {
+        p8 := cast(^i64)data
+        return p8^
+    }
+    if size == 4 {
+        if signed {
+            ps4 := cast(^i32)data
+            return cast(i64)(ps4^)
+        }
+        pu4 := cast(^u32)data
+        return cast(i64)(pu4^)
+    }
+    if size == 2 {
+        if signed {
+            ps2 := cast(^i16)data
+            return cast(i64)(ps2^)
+        }
+        pu2 := cast(^u16)data
+        return cast(i64)(pu2^)
+    }
+    if signed {
+        ps1 := cast(^i8)data
+        return cast(i64)(ps1^)
+    }
+    pu1 := cast(^u8)data
+    return cast(i64)(pu1^)
+}
+
+// Enum entries: `elem` is the base type, each field is a variant with its
+// value stored in `offset`. Prints Name.Variant, or Name(value) if unknown.
+fn fmt_enum_at(b: ^Builder, data: rawptr, info: ^TypeInfo) {
+    base := type_info(info^.elem)
+    v := read_int_at(data, base^.size, base^.kind == .Int) // OPUS-5.5: TypeKind member, was KIND_*
+    builder_push_string(b, info^.name)
+    for f in info^.fields {
+        if f.offset == v {
+            builder_push_byte(b, CHAR_DOT)
+            builder_push_string(b, f.name)
+            return
+        }
+    }
+    builder_push_byte(b, CHAR_LPAREN)
+    fmt_i64(b, v)
+    builder_push_byte(b, CHAR_RPAREN)
+}
+
+// Which member is active isn't known, and reading the wrong one (a string,
+// say) could crash, so a union prints as its raw bytes in hex.
+fn fmt_union_at(b: ^Builder, data: rawptr, info: ^TypeInfo) {
+    builder_push_string(b, info^.name)
+    builder_push_string(b, " { ")
+    i: i64 = 0
+    while i < info^.size {
+        if i > 0 { builder_push_byte(b, CHAR_SPACE) }
+        byte_p := cast(^u8)ptr_add(data, cast(u64)i)
+        fmt_u64_padded(b, cast(u64)(byte_p^), 16, 2)
+        i += 1
+    }
+    builder_push_string(b, " }")
+}
+
+// OPUS-5.5: a tagged union prints like its literal: `Name { variant = value }`.
+// The tag (type `elem`, at offset 0) is the index of the live variant.
+// ASTRA-6.2 Handle the u64 slice length at this API boundary.
+fn fmt_tagged_union_at(b: ^Builder, data: rawptr, info: ^TypeInfo) {
+    tag := read_int_at(data, type_info(info^.elem)^.size, false)
+    builder_push_string(b, info^.name)
+    if tag < 0 || cast(u64)tag >= len(info^.fields) {
+        builder_push_string(b, " { ? }")
+        return
+    }
+    live := info^.fields[tag]
+    builder_push_string(b, " { ")
+    builder_push_string(b, live.name)
+    builder_push_string(b, " = ")
+    fmt_value(b, ptr_add(data, cast(u64)live.offset), live.typeid, true)
+    builder_push_string(b, " }")
+}
+
+fn fmt_struct_at(b: ^Builder, data: rawptr, info: ^TypeInfo) {
+    builder_push_string(b, info^.name)
+    if len(info^.fields) == 0 {
+        builder_push_string(b, " {}")
+        return
+    }
+    builder_push_string(b, " { ")
+    i := 0
+    for f in info^.fields {
+        if i > 0 { builder_push_string(b, ", ") }
+        builder_push_string(b, f.name)
+        builder_push_string(b, " = ")
+        fmt_value(b, ptr_add(data, cast(u64)f.offset), f.typeid, true)
+        i += 1
+    }
+    builder_push_string(b, " }")
+}
+
+// ASTRA-6.2 Handle the u64 slice length at this API boundary.
+fn fmt_list_at(b: ^Builder, data: rawptr, info: ^TypeInfo) {
+    elems: rawptr = data
+    n := cast(u64)info^.count
+    if info^.kind == .Slice { // OPUS-5.5: TypeKind member, was KIND_*
+        view := (cast(^[]byte)data)^
+        n = len(view)
+        if n > 0 { elems = cast(rawptr)&view[0] }
+    }
+    elem_size := cast(u64)type_info(info^.elem)^.size
+    builder_push_byte(b, CHAR_LBRACKET)
+    i: u64 = 0
+    while i < n {
+        if i > 0 { builder_push_string(b, ", ") }
+        fmt_value(b, ptr_add(elems, cast(u64)i * elem_size), info^.elem, true)
+        i += 1
+    }
+    builder_push_byte(b, CHAR_RBRACKET)
+}
+
+// Formats the value at `data` of type `id`. `nested` is true inside
+// structs/arrays/slices, where strings get quoted.
+fn fmt_value(b: ^Builder, data: rawptr, id: i64, nested: bool) {
+    info := type_info(id)
+    k := info^.kind
+
+    if k == .Int { // OPUS-5.5: TypeKind member, was KIND_*
+        fmt_int_at(b, data, info^.size)
+    } else if k == .UInt || k == .Byte || k == .Rune { // OPUS-5.5: TypeKind member, was KIND_*
+        fmt_uint_at(b, data, info^.size)
+    } else if k == .Float { // OPUS-5.5: TypeKind member, was KIND_*
+        fmt_float_at(b, data, info^.size)
+    } else if k == .Bool { // OPUS-5.5: TypeKind member, was KIND_*
+        bool_p := cast(^bool)data
+        if bool_p^ {
+            builder_push_string(b, "true")
+        } else {
+            builder_push_string(b, "false")
+        }
+    } else if k == .String { // OPUS-5.5: TypeKind member, was KIND_*
+        str_p := cast(^string)data
+        if nested { builder_push_byte(b, CHAR_QUOTE) }
+        builder_push_string(b, str_p^)
+        if nested { builder_push_byte(b, CHAR_QUOTE) }
+    } else if k == .Pointer { // OPUS-5.5: TypeKind member, was KIND_*
+        addr_p := cast(^u64)data
+        if addr_p^ == 0 {
+            builder_push_string(b, "nil")
+        } else {
+            fmt_hex(b, addr_p^)
+        }
+    } else if k == .Any { // OPUS-5.5: TypeKind member, was KIND_*
+        any_p := cast(^any)data
+        fmt_value(b, any_p^.data, any_p^.id, nested)
+    } else if k == .Struct { // OPUS-5.5: TypeKind member, was KIND_*
+        fmt_struct_at(b, data, info)
+    } else if k == .Array || k == .Slice { // OPUS-5.5: TypeKind member, was KIND_*
+        fmt_list_at(b, data, info)
+    } else if k == .Enum { // OPUS-5.5: TypeKind member, was KIND_*
+        fmt_enum_at(b, data, info)
+    } else if k == .Union { // OPUS-5.5: TypeKind member, was KIND_*
+        fmt_union_at(b, data, info)
+    } else if k == .TaggedUnion { // OPUS-5.5
+        fmt_tagged_union_at(b, data, info)
+    } else if k == .Function { // OPUS-5.5: TypeKind member, was KIND_*
+        fn_p := cast(^u64)data
+        builder_push_string(b, info^.name)
+        builder_push_string(b, "@")
+        fmt_hex(b, fn_p^)
+    } else {
+        // void, anything else: just the type name
+        builder_push_string(b, info^.name)
+    }
+}
+
+fn fmt_any(b: ^Builder, v: any) {
+    fmt_value(b, v.data, v.id, false)
+}
+
+
+// ============================================================
+// FORMAT STRINGS
+// ============================================================
+
+// true if s[i + 1] exists and equals c
+fn next_is(s: string, i: i64, c: byte): bool {
+    return i + 1 < len(s) && s[i + 1] == c
+}
+
+// ASTRA-6.2 {[alignment][width][.precision][style]}, with an optional colon.
+// Alignment is <, > or ^. Styles: s q d x X b o type pretty tag value bytes.
+struct FmtSpec {
+    span: i64,
+    width: i64,
+    places: i64,
+    align: byte,
+    style: string,
+}
+
+fn fmt_decimal(s: string, pos: ^i64): i64 {
+    number: i64 = 0
+    while pos^ < len(s) && s[pos^] >= CHAR_ZERO && s[pos^] <= CHAR_NINE {
+        number = number * 10 + cast(i64)s[pos^] - CHAR_ZERO
+        if number > BUILDER_CAPACITY { number = BUILDER_CAPACITY }
+        pos^ += 1
+    }
+    return number
+}
+
+fn fmt_placeholder(s: string, i: i64): FmtSpec {
+    spec := FmtSpec{ span=0, width=0, places=-1, align=0, style="" }
+    j := i + 1
+    if j < len(s) && s[j] == 58 { j += 1 }
+    if j < len(s) && (s[j] == 60 || s[j] == 62 || s[j] == 94) {
+        spec.align = s[j]
+        j += 1
+    }
+    spec.width = fmt_decimal(s, &j)
+    if j < len(s) && s[j] == CHAR_DOT {
+        j += 1
+        first := j
+        spec.places = fmt_decimal(s, &j)
+        if first == j { return spec }
+    }
+    styles := []string{ "s", "q", "d", "x", "X", "b", "o", "type", "pretty", "tag", "value", "bytes" }
+    if j < len(s) && s[j] != CHAR_RBRACE {
+        for style in styles {
+            k := 0
+            while k < len(style) && j+k < len(s) && s[j+k] == style[k] { k += 1 }
+            if k == len(style) && j+k < len(s) && s[j+k] == CHAR_RBRACE {
+                spec.style = style
+                j += k
+                break
+            }
+        }
+    }
+    if j < len(s) && s[j] == CHAR_RBRACE { spec.span = j-i+1 }
+    return spec
+}
+
+// Count UTF-8 code points. A continuation byte belongs to the preceding character.
+fn fmt_string_spec(b: ^Builder, s: string, places: i64, quoted: bool) {
+    if quoted { builder_push_byte(b, CHAR_QUOTE) }
+    i := 0
+    count := 0
+    while i < len(s) && b^.count < BUILDER_CAPACITY {
+        c := s[i]
+        if i == 0 || c < 128 || c >= 192 {
+            if count == places { break }
+            count += 1
+        }
+        if quoted && (c == CHAR_QUOTE || c == 92) {
+            builder_push_byte(b, 92)
+            builder_push_byte(b, c)
+        } else if quoted && c == CHAR_NEWLINE { builder_push_string(b, "\\n") }
+        else if quoted && c == CHAR_TAB { builder_push_string(b, "\\t") }
+        else if quoted && c == CHAR_CR { builder_push_string(b, "\\r") }
+        else if quoted && c < CHAR_SPACE {
+            builder_push_string(b, "\\x")
+            fmt_u64_padded(b, cast(u64)c, 16, 2)
+        } else { builder_push_byte(b, c) }
+        i += 1
+    }
+    if quoted { builder_push_byte(b, CHAR_QUOTE) }
+}
+
+fn fmt_spaces(b: ^Builder, n: i64) {
+    i := 0
+    while i < n && b^.count < BUILDER_CAPACITY {
+        builder_push_byte(b, CHAR_SPACE)
+        i += 1
+    }
+}
+
+fn fmt_pretty(b: ^Builder, data: rawptr, id: i64, depth: i64) {
+    info := type_info(id)
+    if info^.kind == .String {
+        fmt_string_spec(b, (cast(^string)data)^, -1, true)
+        return
+    }
+    if info^.kind != .Struct && info^.kind != .TaggedUnion {
+        fmt_value(b, data, id, true)
+        return
+    }
+    tag: i64 = -1
+    if info^.kind == .TaggedUnion {
+        tag = read_int_at(data, type_info(info^.elem)^.size, false)
+        if tag < 0 || cast(u64)tag >= len(info^.fields) {
+            fmt_value(b, data, id, true)
+            return
+        }
+    }
+    builder_push_string(b, info^.name)
+    builder_push_string(b, " {")
+    index := 0
+    for field in info^.fields {
+        if tag < 0 || tag == index {
+            builder_push_byte(b, CHAR_NEWLINE)
+            fmt_spaces(b, depth + 2)
+            builder_push_string(b, field.name)
+            builder_push_string(b, " = ")
+            fmt_pretty(b, ptr_add(data, cast(u64)field.offset), field.typeid, depth + 2)
+        }
+        index += 1
+    }
+    if index > 0 {
+        builder_push_byte(b, CHAR_NEWLINE)
+        fmt_spaces(b, depth)
+    }
+    builder_push_byte(b, CHAR_RBRACE)
+}
+
+fn fmt_styled(b: ^Builder, v: any, spec: FmtSpec) {
+    info := type_info(v.id)
+    style := spec.style
+    if str_eq(style, "type") { builder_push_string(b, info^.name) }
+    else if str_eq(style, "pretty") { fmt_pretty(b, v.data, v.id, 0) }
+    else if str_eq(style, "tag") || str_eq(style, "value") {
+        if info^.kind != .TaggedUnion { builder_push_string(b, "<format>"); return }
+        tag := read_int_at(v.data, type_info(info^.elem)^.size, false)
+        if tag < 0 || cast(u64)tag >= len(info^.fields) { builder_push_string(b, "<?>"); return }
+        field := info^.fields[tag]
+        if str_eq(style, "tag") { builder_push_string(b, field.name) }
+        else { fmt_value(b, ptr_add(v.data, cast(u64)field.offset), field.typeid, false) }
+    } else if str_eq(style, "bytes") && info^.kind == .Union {
+        i := 0
+        while i < info^.size {
+            if i > 0 { builder_push_byte(b, CHAR_SPACE) }
+            p := cast(^byte)ptr_add(v.data, cast(u64)i)
+            fmt_u64_padded(b, cast(u64)(p^), 16, 2)
+            i += 1
+        }
+    } else if info^.kind == .String && (len(style) == 0 || str_eq(style,"q") || str_eq(style,"s")) {
+        fmt_string_spec(b, (cast(^string)v.data)^, spec.places, str_eq(style,"q"))
+    } else if len(style) == 0 {
+        if spec.places >= 0 && info^.kind == .Float { fmt_fixed(b,v,spec.places) }
+        else { fmt_any(b,v) }
+    } else if (info^.kind == .Int || info^.kind == .UInt || info^.kind == .Byte || info^.kind == .Rune) &&
+              (str_eq(style,"x") || str_eq(style,"X") || str_eq(style,"o") || str_eq(style,"b") || str_eq(style,"d")) {
+        signed := info^.kind == .Int
+        num := read_int_at(v.data,info^.size,signed)
+        magnitude := cast(u64)num
+        if signed && num < 0 { builder_push_byte(b, CHAR_MINUS); magnitude = cast(u64)0 - magnitude }
+        base: u64 = 10
+        if str_eq(style,"x") || str_eq(style,"X") { base = 16 }
+        else if str_eq(style,"b") { base = 2 }
+        else if str_eq(style,"o") { base = 8 }
+        start := b^.count
+        fmt_u64_padded(b,magnitude,base,1)
+        if str_eq(style,"X") {
+            while start < b^.count {
+                if b^.data[start] >= CHAR_LOWER_A { b^.data[start] -= 32 }
+                start += 1
+            }
+        }
+    } else { builder_push_string(b,"<format>") }
+}
+
+fn fmt_spec_into(b: ^Builder, v: any, spec: FmtSpec) {
+    if spec.width == 0 {
+        fmt_styled(b,v,spec)
+        return
+    }
+    tmp := builder_make()
+    fmt_styled(&tmp,v,spec)
+    chars := 0
+    i := 0
+    while i < tmp.count {
+        c := tmp.data[i]
+        if c < 128 || c >= 192 { chars += 1 }
+        i += 1
+    }
+    pad := spec.width - chars
+    left := pad
+    if spec.align == 60 || (spec.align == 0 && type_info(v.id)^.kind == .String) { left = 0 }
+    else if spec.align == 94 { left = pad / 2 }
+    fmt_spaces(b,left)
+    for c in builder_bytes(&tmp) { builder_push_byte(b,c) }
+    fmt_spaces(b,pad-left)
+}
+
+// ASTRA-6.2 Limit fixed-point conversion to the remaining builder space.
+// The extra byte belongs to snprintf's terminator.
+fn fmt_fixed(b: ^Builder, v: any, places: i64) {
+    info := type_info(v.id)
+    if info^.kind != .Float {
+        fmt_any(b, v)
+        return
+    }
+    available := BUILDER_CAPACITY - b^.count
+    if available == 0 { return }
+    value: f64 = 0.0
+    if info^.size == 4 {
+        value = cast(f64)((cast(^f32)v.data)^)
+    } else {
+        value = (cast(^f64)v.data)^
+    }
+    tmp := [BUILDER_CAPACITY + 1]byte{}
+    n := snprintf(&tmp[0], cast(u64)(available + 1), &("%.*f\0")[0], cast(i32)places, value)
+    k: i64 = 0
+    while k < cast(i64)n && k < available {
+        builder_push_byte(b, tmp[k])
+        k += 1
+    }
+}
+
+// Detect format fields while skipping escaped braces.
+fn has_placeholder(s: string): bool {
+    size := len(s)
+    i := 0
+    while i < size {
+        c := s[i]
+        if c == CHAR_LBRACE {
+            spec := fmt_placeholder(s, i)
+            if spec.span > 0 { return true }
+        }
+        if (c == CHAR_LBRACE || c == CHAR_RBRACE) && next_is(s, i, c) {
+            i += 2
+        } else {
+            i += 1
+        }
+    }
+    return false
+}
+
+// "{}" takes the next arg, "{{" / "}}" are literal braces.
+// Missing args print "<missing>", extra args are ignored.
+// ASTRA-6.2 Read the native slice descriptor and use unsigned element indices.
+fn format_into(b: ^Builder, fmt_str: string, args: []any) {
+    size := len(fmt_str)
+    i := 0
+    arg_index: u64 = 0
+
+    while i < size {
+        c := fmt_str[i]
+        spec := FmtSpec{ span=0, width=0, places=-1, align=0, style="" }
+        if c == CHAR_LBRACE { spec = fmt_placeholder(fmt_str, i) }
+        if spec.span > 0 {
+            if arg_index < len(args) {
+                fmt_spec_into(b, args[arg_index], spec)
+            } else {
+                builder_push_string(b, "<missing>")
+            }
+            arg_index += 1
+            i += spec.span
+        } else if (c == CHAR_LBRACE || c == CHAR_RBRACE) && next_is(fmt_str, i, c) {
+            builder_push_byte(b, c)
+            i += 2
+        } else {
+            builder_push_byte(b, c)
+            i += 1
+        }
+    }
+}
+
+// The leading format string if it contains a recognised field, else 0.
+fn leading_format(data: []any): ^string {
+    if len(data) == 0 { return cast(^string)0 }
+    first := any_as::<string>(data[0])
+    if first != cast(^string)0 && has_placeholder(first^) {
+        return first
+    }
+    return cast(^string)0
+}
+
+// print("a is {}, b is {}", a, b)  or  print(a, b, c)
+fn print_into(b: ^Builder, data: []any, newline: bool) {
+    fmt_str := leading_format(data)
+    if fmt_str != cast(^string)0 {
+        format_into(b, fmt_str^, data[1:])
+    } else {
+        i := 0
+        for v in data {
+            if i > 0 { builder_push_byte(b, CHAR_SPACE) }
+            fmt_any(b, v)
+            i += 1
+        }
+    }
+    if newline {
+        builder_push_byte(b, CHAR_NEWLINE)
+    }
+}
+
+
+// ============================================================
+// PRINT FAMILY
+// ============================================================
+//   print / println / printfmt     -> stdout
+//   eprintln / eprintfmt           -> stderr
+//   fprintln / fprintfmt           -> any fd
+//   bprintln / bprintfmt           -> append to a Builder, no I/O
+//   (aprint & co. live in strings.gala: they need an allocator)
+//
+// Variadics can't be forwarded, so the wrappers share the []any helpers.
+
+fn print_to_fd(fd: i32, data: []any, newline: bool) {
+    b := builder_make()
+    print_into(&b, data, newline)
+    builder_flush(&b, fd)
+}
+
+fn format_to_fd(fd: i32, fmt_str: string, args: []any) {
+    b := builder_make()
+    format_into(&b, fmt_str, args)
+    builder_flush(&b, fd)
+}
+
+// ---- stdout ----
+
+fn print(data: ..any) {
+    print_to_fd(FD_STDOUT, data, false)
+}
+
+fn println(data: ..any) {
+    print_to_fd(FD_STDOUT, data, true)
+}
+
+fn printfmt(fmt_str: string, args: ..any) {
+    format_to_fd(FD_STDOUT, fmt_str, args)
+}
+
+// ---- stderr ----
+
+fn eprintln(data: ..any) {
+    print_to_fd(FD_STDERR, data, true)
+}
+
+fn eprintfmt(fmt_str: string, args: ..any) {
+    format_to_fd(FD_STDERR, fmt_str, args)
+}
+
+// ---- any fd ----
+
+fn fprintln(fd: i32, data: ..any) {
+    print_to_fd(fd, data, true)
+}
+
+fn fprintfmt(fd: i32, fmt_str: string, args: ..any) {
+    format_to_fd(fd, fmt_str, args)
+}
+
+// ---- into a builder ----
+
+fn bprintln(b: ^Builder, data: ..any) {
+    print_into(b, data, true)
+}
+
+fn bprintfmt(b: ^Builder, fmt_str: string, args: ..any) {
+    format_into(b, fmt_str, args)
+}

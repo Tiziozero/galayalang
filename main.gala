@@ -1,7 +1,0 @@
-import "core/core.gala"
-
-struct abc($T, $G) { a: T, b: G }
-// entry point
-fn main() {
-    fff := abc{1, 2.2};
-}

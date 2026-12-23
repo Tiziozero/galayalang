@@ -1,0 +1,16 @@
+// OPUS-5.6: new file.
+// Importing one module twice is fine (tests/language/duplicate_imports.gala).
+// Two modules that each declare a name are still a clash, whatever the name is
+// bound to: math.gala's pow is generic, libc.gala's is C's.
+
+//--- same_name_from_two_modules
+// error: "pow" is already declared (shadowing isn't allowed)
+import { pow } from "core/math.gala"
+import { pow } from "core/libc.gala"
+fn main(): i32 { return 0 }
+
+//--- same_name_through_a_forward
+// error: "pow" is already declared (shadowing isn't allowed)
+import { pow } from "core/math.gala"
+import { pow } from "core/cfunctions_posix.gala"
+fn main(): i32 { return 0 }

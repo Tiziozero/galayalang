@@ -1,0 +1,65 @@
+// OPUS-5.5: new test. `union Name tagged`, `value, ok := u.name`, and C unions.
+import "tests/support/check.gala"
+
+struct Reading { channel: i32, value: i64 }
+union Event tagged { reading: Reading, message: string, count: i64 }
+union Bits { whole: u32, real: f32 }      // C union: no tag
+union Pair tagged { tagged: i64, other: bool } // `tagged` is still a normal name
+
+calls := 0
+fn make(n: i64): Event { calls += 1; return Event{count = n} }
+
+fn describe(e: Event): i64 {
+    switch v := e {
+    case .reading: return v.value
+    case .message: return len(v)
+    case .count:   return v * 10
+    }
+    return -1
+}
+
+fn main(): i32 {
+    e := Event{reading = Reading{channel = 1, value = 42}}
+
+    // the live variant
+    r, ok := e.reading
+    check(ok && r.value == 42 && r.channel == 1, "live variant gives value and true")
+
+    // another variant: zero value and false
+    text, has_text := e.message
+    check(!has_text && len(text) == 0, "other variant gives zero and false")
+
+    // only `ok`, and assignment instead of declaration
+    _, is_count := e.count
+    check(!is_count, "discarded value")
+    n: i64 = 5
+    is_count = true
+    e = Event{count = 7}
+    n, is_count = e.count
+    check(is_count && n == 7, "assignment form")
+
+    // the union expression runs once
+    calls = 0
+    c, c_ok := make(3).count
+    check(calls == 1 && c_ok && c == 3, "subject evaluated once")
+
+    // tag tests
+    check(e == .count && e != .reading, "== / != against a variant")
+
+    // switch binds the payload directly
+    check_int(describe(Event{message = "four"}), 4, "switch on message")
+    check_int(describe(Event{count = 2}), 20, "switch on count")
+    check_int(describe(Event{reading = Reading{channel = 0, value = 9}}), 9, "switch on reading")
+
+    // a variant named `tagged`
+    p := Pair{tagged = 11}
+    t, t_ok := p.tagged
+    check(t_ok && t == 11, "variant called tagged")
+
+    // a named C union shares memory between fields
+    b := Bits{real = 1.0}
+    check_int(cast(i64)b.whole, 1065353216, "C union overlays storage")
+    check_int(@size_of(Bits), 4, "C union has no tag") // OPUS-5.5: @size_of (plain form removed)
+    check(@size_of(Event) > @size_of(Reading), "tagged union stores a tag")
+    return finish()
+}

@@ -1,5 +1,9 @@
+// CLAUDE OPUS 5.5: net.gala selects the TCP socket backend: net_posix.gala (BSD
+// sockets) or net_windows.gala (Winsock, which was missing). Both forward
+// the shared types and helpers in net_common.gala.
+// CLAUDE OPUS 5.5: removed the semicolons that end statements, to match tour.gala.
 @if(WINDOWS) {
-    forward import "core/net_windows.gala";
+    forward import "./net_windows.gala"
 } else {
-    forward import "core/net_posix.gala";
+    forward import "./net_posix.gala"
 }

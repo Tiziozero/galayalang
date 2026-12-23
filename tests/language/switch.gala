@@ -1,0 +1,98 @@
+// OPUS-5.5: new test.
+// `switch` on values and `switch v := u` on tagged unions (OPUS-5.5: was `u.(type)`).
+// OPUS-5.5: updated for `union Name tagged` and `value, ok := u.name`.
+import "tests/support/check.gala"
+
+enum Mode: u8 { idle, sampling = 4, done }
+struct Reading { channel: i32, value: i64 }
+union Event tagged { reading: Reading, message: string, count: i64, other: i64 } // OPUS-5.5: + tagged
+
+fn size_name(n: i64): string {
+    switch n {
+    case 1: return "one"
+    case 2, 3: return "few"
+    case: return "many"
+    }
+}
+
+fn mode_number(m: Mode): i64 {
+    switch m { case .idle: return 0; case .sampling: return 1; case: return 2 }
+}
+
+fn pick::<$T>(n: i64, a: T, b: T): T {
+    switch n { case 0: return a; case: return b }
+}
+
+fn event_value(e: Event): i64 {
+    switch v := e {
+    case .reading: return v.value + cast(i64)v.channel
+    case .message: return len(v)
+    case .count, .other:
+        // several variants: v is the whole union
+        count, is_count := v.count // OPUS-5.5: was v.count.value / v.other.value
+        if is_count { return count }
+        other, _ := v.other
+        return -other
+    }
+    return -100
+}
+
+fn without_binding(e: Event): i64 {
+    switch e { case .message: return 1; case: return 2 }
+}
+
+calls := 0
+fn next(): i64 {
+    calls += 1
+    return calls
+}
+
+fn main(): i32 {
+    check_str(size_name(1), "one", "single value")
+    check_str(size_name(3), "few", "second value of a list")
+    check_str(size_name(9), "many", "default")
+    check_int(mode_number(.idle), 0, "enum selector")
+    check_int(mode_number(Mode.sampling), 1, "enum selector, full name")
+    check_int(mode_number(.done), 2, "enum default")
+    check_int(pick(0, 10, 20), 10, "generic, first case")
+    check_str(pick(1, "a", "b"), "b", "generic, default")
+
+    check_int(event_value(Event{reading = Reading{channel = 2, value = 40}}), 42, "payload is the variant's type")
+    check_int(event_value(Event{message = "four"}), 4, "string payload")
+    check_int(event_value(Event{count = 7}), 7, "shared case, first variant")
+    check_int(event_value(Event{other = 3}), -3, "shared case, second variant")
+    check_int(without_binding(Event{message = "x"}), 1, "no binding")
+    check_int(without_binding(Event{count = 1}), 2, "no binding, default")
+
+    // the subject runs once even with several cases
+    hit := 0
+    switch next() { case 5: hit = 5; case 1: hit = 1; case: hit = -1 }
+    check_int(calls, 1, "subject evaluated once")
+    check_int(hit, 1, "matching case after a miss")
+
+    word := "b"
+    seen := ""
+    switch word { case "a": seen = "A"; case "b": seen = "B" }
+    check_str(seen, "B", "strings")
+
+    // no match and no default: nothing runs
+    ran := false
+    switch 4 { case 1: ran = true }
+    check(!ran, "no match")
+
+    // break and continue belong to the loop
+    total := 0
+    values := [4]i64{1, 2, 3, 4}
+    for x in values {
+        switch x {
+        case 2: continue
+        case 4: break
+        case: total += x
+        }
+    }
+    check_int(total, 4, "continue and break inside a switch")
+
+    switch e := (Event{count = 3}) { case .count: total = e; case: total = 0 }
+    check_int(total, 3, "struct literal subject in brackets")
+    return finish()
+}

@@ -1,6 +1,27 @@
-galac
-main
-program
-.gala_build
-tests/main
-abi_fuzz_out
+# Build output
+/dist/
+.gala_build/
+*.pdb
+*.ilk
+*.exp
+*.obj
+*.o
+!/src/lib/stb_image.o
+/abi_fuzz_out/
+
+# Standalone galac builds and older root-level builds
+/galac
+/prog
+/program
+/main
+/tour
+/mda
+/*.exe
+/main.c
+
+# Tooling and local files
+node_modules/
+__pycache__/
+*.py[cod]
+.DS_Store
+Thumbs.db

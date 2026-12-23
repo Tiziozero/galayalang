@@ -1,0 +1,279 @@
+// CLAUDE OPUS 5.5: removed the semicolons that end statements, to match tour.gala.
+// io.gala
+//
+// Files share the C stdio implementation. Directory adapters supply
+// OsDir and its open, read and close operations. A name is valid until the
+// next read or close.
+
+@if(WINDOWS) {
+    forward import "./io_dir_windows.gala"
+} else {
+    forward import "./io_dir_posix.gala"
+}
+
+import "./core.gala"
+import "./libc.gala" // OPUS-5.6: core.gala and mem.gala no longer forward it
+import "./mem.gala"
+import "./strings.gala"
+
+
+// ============================================================
+// FILES
+// ============================================================
+
+fn os_file_open(cpath: cstring): rawptr {
+    return fopen(cpath, &("rb\0")[0])
+}
+
+// Opens for writing, creating the file or truncating it. 0 on failure.
+fn os_file_create(cpath: cstring): rawptr {
+    return fopen(cpath, &("wb\0")[0])
+}
+
+fn os_file_size(f: rawptr): i64 {
+    if libc_seek(f, 0, SEEK_END) != 0 { return -1 }
+    size := libc_tell(f)
+    if libc_seek(f, 0, SEEK_SET) != 0 { return -1 }
+    return size
+}
+
+fn os_file_read(f: rawptr, buf: ^byte, n: i64): i64 {
+    got := fread(buf, 1, cast(u64)n, f)
+    return cast(i64)got
+}
+
+// Bytes written, may be short.
+fn os_file_write(f: rawptr, buf: ^byte, n: i64): i64 {
+    wrote := fwrite(buf, 1, cast(u64)n, f)
+    return cast(i64)wrote
+}
+
+fn os_file_close(f: rawptr) {
+    fclose(f)
+}
+
+// Reads a whole file into one allocation. Returns an empty slice if the file
+// can't be opened or read (an empty file is empty too).
+// ASTRA-6.2 Use slice_del for cleanup.
+// Free with slice_del(data, a).
+//   page := open_file("index.html", a);
+// ASTRA-6.2 Use allocation_del, slice_del for cleanup. Keep the C string and its allocator together.
+fn open_file(path: string, a: Allocator): []byte {
+    path_storage := owned_cstring(path, a)
+    cpath := raw_data(path_storage.items)
+    if cpath == 0 { return alloc_bytes(0, a) }
+    f := os_file_open(cpath)
+    allocation_del(&path_storage)
+    if f == 0 { return alloc_bytes(0, a) }
+
+    size := os_file_size(f)
+    if size <= 0 {
+        os_file_close(f)
+        return alloc_bytes(0, a)
+    }
+
+    buf := alloc_bytes(size, a)
+    if len(buf) == 0 {
+        os_file_close(f)
+        return buf
+    }
+    got := os_file_read(f, &buf[0], size)
+    os_file_close(f)
+    if got != size {
+        slice_del(buf, a)
+        return alloc_bytes(0, a)
+    }
+    return buf
+}
+
+
+// ============================================================
+// STANDARD INPUT
+// ============================================================
+
+// Reads one line from standard input into `out`, without the line ending
+// ("\n" or "\r\n"). The text is a fresh allocation from `a`: free it with
+// ASTRA-6.2 Use string_del for cleanup.
+// string_del(out^, a). A last line with no newline still counts, and an
+// empty line gives "" and true.
+// Returns false (and sets `out` to "") at end of input with nothing read,
+// on a read error, or if allocation fails.
+// Blocks until a full line arrives. It reads a byte at a time, so nothing
+// past the newline is consumed.
+//   line: string
+// ASTRA-6.2 Use string_del for cleanup.
+//   if read_line(&line, a) { println("hi ", line) string_del(line, a) }
+// ASTRA-6.2 Use sb_del for cleanup.
+fn read_line(out: ^string, a: Allocator): bool {
+    out^ = ""
+    sb := sb_make(a)
+    got_any := false
+    c: byte = 0
+    while true {
+        n := libc_read_once(FD_STDIN, &c, 1)
+        if n < 0 {
+            sb_del(&sb)
+            return false
+        }
+        if n == 0 { break }
+        got_any = true
+        if c == CHAR_LF { break }
+        if !sb_append_byte(&sb, c) {
+            sb_del(&sb)
+            return false
+        }
+    }
+    if !got_any {
+        sb_del(&sb)
+        return false
+    }
+    // drop the CR of a "\r\n" ending
+    if sb_len(&sb) > 0 && sb_bytes(&sb)[sb_len(&sb) - 1] == CHAR_CR {
+        sb_truncate(&sb, sb_len(&sb) - 1)
+    }
+    out^ = sb_to_string(&sb, a)
+    sb_del(&sb)
+    return true
+}
+
+// Prints `prompt` (no newline added), then reads a line like read_line.
+//   name: string
+// ASTRA-6.2 Use string_del for cleanup.
+//   if input("Name: ", &name, a) { ... string_del(name, a) }
+fn input(prompt: string, out: ^string, a: Allocator): bool {
+    if len(prompt) > 0 {
+        libc_write_once(FD_STDOUT, str_data(prompt), len(prompt))
+    }
+    return read_line(out, a)
+}
+
+
+// ============================================================
+// DIRECTORIES
+// ============================================================
+
+// Advance past "." and ".." on either platform.
+fn os_dir_next(d: ^OsDir): bool {
+    while os_dir_read(d) {
+        if d^.name^ == 46 {
+            second := transmute(^byte)ptr_add(cast(rawptr)d^.name, 1)
+            if second^ == 0 { continue }
+            if second^ == 46 {
+                third := transmute(^byte)ptr_add(cast(rawptr)d^.name, 2)
+                if third^ == 0 { continue }
+            }
+        }
+        return true
+    }
+    return false
+}
+
+enum FileKind {
+    Unknown,    // the filesystem didn't say
+    File,
+    Dir,
+    Symlink,
+    Other,      // sockets, devices, fifos, ...
+}
+
+struct DirEntry {
+    name: string,     // just the name, no path
+    kind: FileKind,
+}
+
+// The platform files report kinds as numbers:
+// 0 unknown, 1 file, 2 dir, 3 symlink, anything else other.
+fn kind_from_code(code: i64): FileKind {
+    if code == 0 { return FileKind.Unknown }
+    if code == 1 { return FileKind.File }
+    if code == 2 { return FileKind.Dir }
+    if code == 3 { return FileKind.Symlink }
+    return FileKind.Other
+}
+
+fn dir_name_less(x: string, y: string): bool {
+    n := len(x)
+    if len(y) < n { n = len(y) }
+    i: i64 = 0
+    while i < n {
+        if x[i] != y[i] { return x[i] < y[i] }
+        i += 1
+    }
+    return len(x) < len(y)
+}
+
+// ASTRA-6.2 Handle the u64 slice length at this API boundary.
+fn sort_dir_entries(v: []DirEntry) {
+    i: i64 = 1
+    while i < cast(i64)len(v) {
+        cur := v[i]
+        j := i - 1
+        while j >= 0 {
+            prev := v[j]
+            if !dir_name_less(cur.name, prev.name) { break }
+            v[j + 1] = prev
+            j -= 1
+        }
+        v[j + 1] = cur
+        i += 1
+    }
+}
+
+// Lists the entries of a directory (without "." and ".."), sorted by name.
+// Names are copied into `a`. Returns an empty slice if the directory can't be
+// opened (or is empty).
+//   for e in list_dir("components", a) { println(e.name, e.kind); }
+// ASTRA-6.2 Use allocation_del for cleanup. Keep the C string and its allocator together. Handle the u64 slice length at this API boundary.
+fn list_dir(path: string, a: Allocator): []DirEntry {
+    path_storage := owned_cstring(path, a)
+    cpath := raw_data(path_storage.items)
+    if cpath == 0 { return make_slice::<DirEntry>(0, a) }
+
+    // first pass: count, so the result is one exact allocation
+    d := os_dir_make()
+    count: i64 = 0
+    if os_dir_open(cpath, &d) {
+        while os_dir_next(&d) { count += 1 }
+        os_dir_close(&d)
+    }
+
+    out := make_slice::<DirEntry>(count, a)
+    i: i64 = 0
+    if len(out) > 0 && os_dir_open(cpath, &d) {
+        while i < cast(i64)len(out) && os_dir_next(&d) {
+            n := cstr_len(d.name)
+            buf := alloc_bytes(n, a)
+            if n > 0 && cast(i64)len(buf) == n {
+                mem_copy(cast(rawptr)raw_data(buf), cast(rawptr)d.name, cast(u64)n)
+            }
+            out[i] = DirEntry{ name = transmute(string)buf, kind = kind_from_code(d.kind) }
+            i += 1
+        }
+        os_dir_close(&d)
+    }
+    allocation_del(&path_storage)
+
+    result := out[0:i]
+    sort_dir_entries(result)
+    return result
+}
+
+// Writes `data` to `path`, replacing the file if it exists.
+// Returns false if it can't be created or written completely.
+// ASTRA-6.2 Use allocation_del for cleanup. Keep the C string and its allocator together. Handle the u64 slice length at this API boundary.
+fn write_file(path: string, data: []byte, a: Allocator): bool {
+    path_storage := owned_cstring(path, a)
+    cpath := raw_data(path_storage.items)
+    if cpath == 0 { return false }
+    f := os_file_create(cpath)
+    allocation_del(&path_storage)
+    if f == 0 { return false }
+
+    ok := true
+    n := cast(i64)len(data)
+    if n > 0 {
+        wrote := os_file_write(f, &data[0], n)
+        ok = wrote == n
+    }
+    return fclose(f) == 0 && ok
+}

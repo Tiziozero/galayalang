@@ -1,0 +1,14 @@
+// OPUS-5.5: new test. An exported function is called like any other; its C
+// symbol is its own name (checked by hand with -emit-c: `uint64_t add_two(`).
+import "tests/support/check.gala"
+
+export fn add_two(value: i64): i64 { return value + 2 }
+fn through_mangled(value: i64): i64 { return add_two(value) }
+
+fn main(): i32 {
+    check_int(add_two(1), 3, "direct call")
+    check_int(through_mangled(5), 7, "call from a mangled function")
+    callback := add_two
+    check_int(callback(10), 12, "exported function as a value")
+    return finish()
+}

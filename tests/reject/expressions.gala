@@ -1,0 +1,23 @@
+// CLAUDE OPUS 5.5: new test.
+// Literal forms that are only allowed at the start of an expression.
+
+// OPUS-5.6: string_literal_as_right_operand and indexing_a_string_literal removed.
+// Both are allowed now, see language/string_literals.gala.
+
+//--- struct_literal_as_right_operand
+// error: "Point" is a type, not a value
+struct Point { x: i64, y: i64 }
+fn main(): i32 {
+    origin := Point{x = 0, y = 0}
+    same := origin == Point{x = 0, y = 0}
+    return 0
+}
+
+// OPUS-5.6: these two reached lowering and stopped galac with an internal error
+//--- braces_alone
+// error: on its own does nothing
+fn main() { { } }
+
+//--- selector_alone
+// error: on its own does nothing
+fn main() { .red }

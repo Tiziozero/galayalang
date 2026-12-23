@@ -1,0 +1,14 @@
+// CLAUDE OPUS 5.5: moved from dev_tests/regressions/pass/nested.gala; semicolons removed.
+// ASTRSA<GPT-6>: Assignment to an outer name is legal. Redeclaration is forbidden.
+fn main(): i32 {
+    total := 0
+    numbers := [3]i64{2, 4, 6}
+    for element, position in numbers {
+        if position >= 1 {
+            contribution := element * 2
+            total += contribution
+        }
+    }
+    if total != 20 { return 1 }
+    return 0
+}

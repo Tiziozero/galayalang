@@ -1,0 +1,49 @@
+// CLAUDE OPUS 5.5: new file; cases moved from dev_tests are marked where they start.
+// Function literals don't capture: they see globals and their own
+// parameters only. They can't be generic either.
+
+//--- reads_enclosing_local
+// ASTRA-6.2 FIX: An enclosing local cannot be captured,
+// CLAUDE OPUS 5.5: moved from dev_tests/regressions/reject/capture.gala.
+// error: Symbol "x" doesn't exist
+fn main() {
+    x := 2
+    f := fn(): i64 => x
+}
+
+//--- default_reads_enclosing_local
+// ASTRA-6.2 FIX: A literal default cannot read an enclosing local,
+// CLAUDE OPUS 5.5: moved from dev_tests/regressions/reject/capture_default.gala.
+// error: Symbol "x" doesn't exist
+fn main() {
+    x := 2
+    f := fn(n := x): i64 => n
+}
+
+//--- generic_literal
+// ASTRA-6.2 FIX: Reject unspecializable literals at their declaration,
+// CLAUDE OPUS 5.5: moved from dev_tests/regressions/reject/generic_literal.gala.
+// error: Function literals cannot declare type parameters
+fn main() {
+    f := fn(value: $T): T => value
+}
+
+//--- function_value_leaves_type_parameter_unbound
+// ASTRA-6.2 FIX: A standalone function value must bind every implicit type parameter,
+// CLAUDE OPUS 5.5: moved from dev_tests/regressions/reject/implicit_generic.gala.
+// error: Can't infer type argument
+fn both::<$T>(left: T, right: $U): T { return left }
+fn main() {
+    f := both::<i64>
+}
+
+//--- defaulted_parameter_still_counts_for_callbacks
+// ASTRA-6.2 FIX: A defaulted parameter still occupies a callback argument slot,
+// CLAUDE OPUS 5.5: moved from dev_tests/regressions/reject/callback_abi.gala.
+// OPUS-5.5: was "Failed to tc fn call"
+// error: Argument 1:
+fn take(cb: fn(v: i32): i32): i32 { return cb(4) }
+fn two(a: i32, b: i32 = 1): i32 { return a + b }
+fn main() {
+    x := take(two)
+}

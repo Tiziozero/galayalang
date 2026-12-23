@@ -1,0 +1,2 @@
+// Compatibility import. New callers can import map.gala.
+forward import "./map.gala";

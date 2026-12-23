@@ -1,0 +1,9 @@
+// Compatibility import. New callers can import io.gala.
+forward import { os_file_open, os_file_create, os_file_size, os_file_read,
+                 os_file_write, os_file_close, OsDir, os_dir_make,
+                 os_dir_open, os_dir_next, os_dir_close } from "./io.gala";
+
+@if(!WINDOWS) {
+    forward import { DIRENT_TYPE_OFFSET, DIRENT_NAME_OFFSET, dirent_byte,
+                     dirent_kind_code } from "./io_dir_posix.gala";
+}

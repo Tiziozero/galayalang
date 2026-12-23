@@ -1,0 +1,22 @@
+// OPUS-5.5: new file. Malformed character literals.
+
+//--- empty
+// error: empty character literal
+fn main(): i32 { x := ''; return 0 }
+
+//--- two_characters
+// error: a character literal holds one character
+fn main(): i32 { x := 'ab'; return 0 }
+
+//--- unterminated
+// error: unterminated character literal
+fn main(): i32 { x := 'a
+    return 0 }
+
+//--- unknown_escape
+// error: unknown escape sequence
+fn main(): i32 { x := '\q'; return 0 }
+
+//--- bad_hex_escape
+// error: expected two hex digits after \x
+fn main(): i32 { x := '\xZZ'; return 0 }

@@ -1,0 +1,112 @@
+// OPUS-5.5: new test.
+// @if / @switch / @assert at the top level and in function bodies, the
+// compile-time evaluator, and @type_id / @size_of / @type_info.
+import "tests/support/check.gala"
+import "tests/support/comptime_config.gala"
+
+MAX :: 4
+NAME_A :: "a"
+NAME_B :: "b"
+
+// top level: imported constants, constants above, operators
+@if(CONFIG_DEBUG && CONFIG_LEVEL >= 2 && MAX * 4 > 10) {
+    MODE :: "debug"
+} else {
+    MODE :: "release"
+}
+
+@switch CONFIG_LEVEL {
+case 1: fn level_name(): string { return "one" }
+case 2, 3: fn level_name(): string { return "two or three" }
+case: fn level_name(): string { return "other" }
+}
+
+// no case matches: the default is used
+@switch MAX {
+case 1: NEVER :: 1
+case: FELL_THROUGH :: true
+}
+
+// built-in types are known while the file is read
+@if(@size_of(i64) == 8 && @size_of(^u8) == 8 && @size_of([]i32) == 16) {
+    SIZES_OK :: true
+}
+
+struct Player { x: f32, y: f32, hp: i32, alive: bool }
+enum Mode: u8 { idle, run, done }
+CURRENT :: Mode.run
+
+// top-level @assert runs once every type is complete, so it sees Player
+@assert(@size_of(Player) == 16, "Player layout changed")
+@assert(@type_info(Player).count == 0)
+
+fn describe::<$T>(v: T): string {
+    // the untaken branches are never checked, so `return v` is fine for numbers
+    @if(@type_id(T) == @type_id(string)) {
+        return v
+    } else if (@size_of(T) == 8) {
+        return "eight"
+    } else {
+        return "other"
+    }
+}
+
+fn size_class::<$T>(): i64 {
+    @assert(@size_of(T) <= 16, "T too big")
+    @switch @size_of(T) {
+    case 1: return 1
+    case 4, 8: return 48
+    case: return 0
+    }
+}
+
+@if(WINDOWS) { EXPECTED_INSIDE :: 1 } else { EXPECTED_INSIDE :: 2 }
+
+fn declared_inside(): i64 {
+    @if(WINDOWS) { value := 1 } else { value := 2 }
+    return value // a name from the taken branch stays visible
+}
+
+fn untaken_is_not_checked(): i64 {
+    @if(false) { this_function_does_not_exist(1, 2, 3) }
+    return 7
+}
+
+fn main(): i32 {
+    check_str(MODE, "debug", "top-level @if with imported constants")
+    check_str(level_name(), "two or three", "top-level @switch")
+    check(FELL_THROUGH, "top-level @switch default")
+    check(SIZES_OK, "@size_of of built-in types at the top level")
+
+    check_str(describe("hi"), "hi", "@type_id comparison in a generic")
+    check_str(describe(5), "eight", "else if branch")
+    check_str(describe(true), "other", "else branch")
+    check_int(size_class::<bool>(), 1, "@switch on @size_of")
+    check_int(size_class::<i32>(), 48, "@switch case list")
+    check_int(size_class::<string>(), 0, "@switch default")
+
+    check_int(@size_of(Player), 16, "@size_of at run time")
+    check_str(@type_info(Player).name, "Player", "@type_info name at run time")
+    check_int(@type_info(Player).size, 16, "@type_info size at run time")
+    check(@type_id(i64) == @type_id(i64), "@type_id matches type_id") // OPUS-5.5: @type_id (plain form removed)
+
+    buf := [@size_of(Player) * 2]u8{}
+    check_int(len(buf), 32, "@size_of in an array size")
+
+    picked := 0
+    @switch CURRENT { case .idle: picked = 1; case .run: picked = 2; case: picked = 3 }
+    check_int(picked, 2, "@switch on an enum constant")
+
+    check_int(declared_inside(), EXPECTED_INSIDE, "names from the taken branch")
+    check_int(untaken_is_not_checked(), 7, "untaken branch is not checked")
+
+    flags := 0
+    // OPUS-5.6: was cast(u8)300 == 44; that is an error in ordinary code, so here too
+    @if(cast(u8)cast(u16)300 == 44) { flags += 1 }
+    @if(NAME_A < NAME_B && len(NAME_A) == 1) { flags += 2 }
+    @if(1.5 * 2 == 3.0 && 7 / 2 == 3 && -7 % 3 == -1) { flags += 4 }
+    @if(@type_info([3]i64).count == 3 && @type_info(f32).size == 4) { flags += 8 }
+    @if(!(1 > 2) || this_name_is_never_looked_at) { flags += 16 }
+    check_int(flags, 31, "evaluator operators")
+    return finish()
+}

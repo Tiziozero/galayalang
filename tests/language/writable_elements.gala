@@ -1,0 +1,23 @@
+// OPUS-5.6: new test. What can be written to through an index.
+import "tests/support/check.gala"
+
+struct View { items: []i64, row: ^[2]i64 }
+
+// the parameters are read-only, what they point at isn't
+fn fill(s: []i64, v: View) {
+    s[0] = 5
+    v.items[1] = 6
+    v.row^[0] = 7
+}
+
+fn main(): i32 {
+    grid := [2][2]i64{ {1, 2}, {3, 4} }
+    fill(grid[0][:], View{items = grid[0][:], row = &grid[1]})
+    grid[1][1] += 1
+    check(grid[0][0] == 5 && grid[0][1] == 6 && grid[1][0] == 7 && grid[1][1] == 5, "elements")
+    grid[0][0], grid[0][1] = grid[0][1], grid[0][0]
+    check(grid[0][0] == 6 && grid[0][1] == 5, "swap")
+    word := "abc"
+    check((&word[1])^ == 'b', "a string's byte can still be pointed at")
+    return finish()
+}

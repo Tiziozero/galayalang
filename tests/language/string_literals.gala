@@ -1,0 +1,17 @@
+// OPUS-5.6: new test. String literals anywhere in an expression.
+import "tests/support/check.gala"
+
+NAME :: "bob"
+@assert(NAME == "bob" && NAME != "bo")
+
+fn main(): i32 {
+    word := "Gala"
+    check(word == "Gala", "literal on the right")
+    check("Gala" == word, "literal on the left")
+    check(word != "gala", "case matters")
+    check(!(word == "Gal"), "length matters")
+    check(NAME == "bob", "constant")
+    check("abc"[1] == 'b', "indexing a literal")
+    check(1 + "abc"[0] == 98, "literal in arithmetic")
+    return finish()
+}

@@ -1,0 +1,78 @@
+// CLAUDE OPUS 5.5: new test.
+// core/json.gala: parse, read, build and dump JSON objects.
+import "tests/support/check.gala"
+import "core/core.gala"
+import "core/mem.gala"
+import "core/json.gala"
+import "core/strings.gala"
+
+fn empty(): JsonValue { return JsonValue{invalid = false} }
+
+// ASTRA-6.2 Use arena_del for cleanup.
+fn test_parse() {
+    arena := arena_make(256 * KB, heap_allocator())
+    a := arena_allocator(&arena)
+    text := "{ \"name\": \"gala\", \"version\": 0.01, \"nested\": {\"x\": -2.5e1, \"esc\": \"a\\\"b\\n\\u00e9\"} }"
+    v := empty()
+    check(json_parse(text, &v, a), "parse an object")
+    check(v == .obj, "top level is an object")
+    name, found_name := json_lookup(v, "name")
+    title, is_str := name.str
+    check(found_name && is_str && str_eq(title, "gala"), "string member")
+    version, found_version := json_lookup(v, "version")
+    number, is_num := version.num
+    check(found_version && is_num && number == 0.01, "number member")
+    nested, found_nested := json_lookup(v, "nested")
+    check(found_nested && nested == .obj, "nested object")
+    x, found_x := json_lookup(nested, "x")
+    exponent, is_number := x.num
+    check(found_x && is_number && exponent == -25.0, "exponent")
+    esc, found_esc := json_lookup(nested, "esc")
+    decoded, is_string := esc.str
+    check(found_esc && is_string, "escaped string")
+    check_int(len(decoded), 6, "escapes decode, \\u00e9 becomes two UTF-8 bytes")
+    _, wrong_variant := name.num
+    check(!wrong_variant, "string has no number payload")
+    check(!json_get(v, "missing", &x), "missing member")
+    arena_del(&arena)
+}
+
+fn test_errors() {
+    a := heap_allocator()
+    v := empty()
+    bad_inputs := [6]string{"", "{", "{\"a\" 1}", "[1, 2]", "{\"a\": tru}", "{} extra"}
+    for input in bad_inputs {
+        check(!json_parse(input, &v, a), "rejects invalid input")
+        check(len(json_error) > 0, "sets json_error")
+    }
+}
+
+// ASTRA-6.2 Use json_del, string_del for cleanup.
+fn test_build_and_dump() {
+    a := heap_allocator()
+    obj := json_object(a)
+    check(json_set(obj, clone_string("count", a), JsonValue{num = 3.0}), "set a number")
+    check(json_set(obj, clone_string("label", a), JsonValue{str = clone_string("say \"hi\"", a)}), "set a string")
+    out := json_dump(obj, a)
+    check(str_contains(out, "\"count\":3"), "dump has the number")
+    check(str_contains(out, "\"label\":\"say \\\"hi\\\"\""), "dump escapes quotes")
+
+    // What json_dump writes, json_parse reads back.
+    again := empty()
+    check(json_parse(out, &again, a), "dump output parses")
+    label := empty()
+    got_label := json_get(again, "label", &label)
+    value, is_text := label.str
+    check(got_label && is_text && str_eq(value, "say \"hi\""), "round trip")
+    json_del(again, a)
+    string_del(out, a)
+    check(!json_set(JsonValue{num = 1.0}, "k", obj), "set on a non-object fails")
+    json_del(obj, a)
+}
+
+fn main(): i32 {
+    test_parse()
+    test_errors()
+    test_build_and_dump()
+    return finish()
+}

@@ -1,0 +1,162 @@
+// CLAUDE OPUS 5.5: new test.
+// core/strings.gala: views, searching, trimming, splitting, parsing,
+// allocating helpers and the growable StringBuilder.
+import "tests/support/check.gala"
+import "core/core.gala"
+import "core/mem.gala"
+import "core/strings.gala"
+
+fn test_views() {
+    s := "hello world"
+    check_str(str_slice(s, 0, 5), "hello", "str_slice")
+    check_str(str_slice(s, 6, 100), "world", "str_slice clamps hi")
+    check_str(str_slice(s, 8, 3), "", "hi below lo gives an empty view")
+    check_str(str_take(s, 4), "hell", "str_take")
+    check_str(str_drop(s, 6), "world", "str_drop")
+    c := "abc\0"
+    check_int(cstr_len(&c[0]), 3, "cstr_len")
+    check_str(cstr_view(&c[0]), "abc", "cstr_view")
+    check_int(cstr_len(cast(^byte)0), 0, "cstr_len of null")
+    check_str(str_from_ptr(cast(^byte)0, 4), "", "str_from_ptr of null")
+}
+
+fn test_characters() {
+    check(is_space(32) && is_space(9) && is_space(13) && !is_space(65), "is_space")
+    check(is_digit(48) && is_digit(57) && !is_digit(47), "is_digit")
+    check(is_alpha(65) && is_alpha(122) && !is_alpha(64), "is_alpha")
+    check(is_alnum(55) && !is_alnum(45), "is_alnum")
+    check(to_lower(65) == 97 && to_lower(49) == 49, "to_lower")
+    check(to_upper(122) == 90, "to_upper")
+}
+
+fn test_search() {
+    s := "abracadabra"
+    check(str_starts_with(s, "abra") && !str_starts_with(s, "bra"), "str_starts_with")
+    check(str_ends_with(s, "dabra") && !str_ends_with(s, "x"), "str_ends_with")
+    check_int(str_index(s, "cad"), 4, "str_index")
+    check_int(str_index(s, "zzz"), -1, "str_index miss")
+    check_int(str_index(s, ""), 0, "empty needle at 0")
+    check_int(str_index_byte(s, 99), 4, "str_index_byte")
+    check_int(str_last_index_byte(s, 97), 10, "str_last_index_byte")
+    check(str_contains(s, "dab") && str_contains(s, "abr") && !str_contains(s, "xyz"), "str_contains")
+    check_int(str_count(s, "abra"), 2, "str_count")
+    check_int(str_count("aaaa", "aa"), 2, "str_count doesn't overlap")
+    check(str_eq_nocase("HeLLo", "hello"), "str_eq_nocase")
+    check(str_eq("same", "same") && !str_eq("same", "sane"), "str_eq")
+}
+
+// ASTRA-6.2 Use slice_del for cleanup. Handle the u64 slice length at this API boundary.
+fn test_trim_split() {
+    check_str(str_trim("  \t hi there \n"), "hi there", "str_trim")
+    check_str(str_trim_left("  x "), "x ", "str_trim_left")
+    check_str(str_trim_right("  x "), "  x", "str_trim_right")
+    check_str(str_trim_prefix("v1.2", "v"), "1.2", "str_trim_prefix")
+    check_str(str_trim_suffix("file.gala", ".gala"), "file", "str_trim_suffix")
+
+    before := ""
+    after := ""
+    check(str_cut("Host: example.com", ": ", &before, &after), "str_cut finds the separator")
+    check_str(before, "Host", "str_cut before")
+    check_str(after, "example.com", "str_cut after")
+    check(!str_cut("no-separator", "=", &before, &after), "str_cut without a separator")
+    check_str(before, "no-separator", "str_cut keeps everything before")
+
+    a := heap_allocator()
+    parts := str_split("a,b,,c", ",", a)
+    check_int(cast(i64)len(parts), 4, "str_split count")
+    check_str(parts[2], "", "str_split keeps empty parts")
+    check_str(parts[3], "c", "str_split last part")
+    slice_del(parts, a)
+    whole := str_split("abc", "", a)
+    check(len(whole) == 1 && str_eq(whole[0], "abc"), "empty separator gives the whole string")
+    slice_del(whole, a)
+}
+
+fn test_parse() {
+    u: u64 = 0
+    check(parse_u64("18446744073709551615", &u) && u == 18446744073709551615, "parse_u64 max")
+    check(!parse_u64("18446744073709551616", &u), "parse_u64 overflow")
+    check(!parse_u64("", &u) && !parse_u64("12a", &u), "parse_u64 rejects junk")
+    i: i64 = 0
+    check(parse_i64("-9223372036854775808", &i) && i == -9223372036854775807 - 1, "parse_i64 min")
+    check(parse_i64("+42", &i) && i == 42, "parse_i64 plus sign")
+    check(!parse_i64("9223372036854775808", &i), "parse_i64 overflow")
+    check(!parse_i64("-", &i), "a sign alone is not a number")
+    f: f64 = 0.0
+    check(parse_f64("-3.5", &f) && f == -3.5, "parse_f64")
+    check(parse_f64(".5", &f) && f == 0.5, "parse_f64 leading dot")
+    check(parse_f64("2.5E+2", &f) && f == 250.0, "parse_f64 exponent")
+    check(parse_f64("1e-3", &f) && f > 0.000999 && f < 0.001001, "parse_f64 negative exponent")
+    check(!parse_f64("1e", &f) && !parse_f64("abc", &f) && !parse_f64("1.2.3", &f), "parse_f64 rejects junk")
+}
+
+// ASTRA-6.2 Use arena_del, string_del for cleanup.
+fn test_allocating() {
+    arena := arena_make(64 * KB, heap_allocator())
+    a := arena_allocator(&arena)
+    original := "copy me"
+    copy := clone_string(original, a)
+    check_str(copy, original, "clone_string")
+    check(str_data(copy) != str_data(original), "clone_string copies")
+    c := clone_cstring("abc", a)
+    check_int(cstr_len(c), 3, "clone_cstring is NUL-terminated")
+    check_str(str_repeat("ab", 3, a), "ababab", "str_repeat")
+    words := [3]string{"x", "y", "z"}
+    check_str(str_join(words[0:3], ", ", a), "x, y, z", "str_join")
+    check_str(str_replace("a-b-c", "-", "+=", a), "a+=b+=c", "str_replace")
+    check_str(str_replace("aaa", "aa", "b", a), "ba", "str_replace doesn't overlap")
+    check_str(str_replace("abc", "", "x", a), "abc", "empty old string")
+    check_str(str_to_upper("MiXed 1", a), "MIXED 1", "str_to_upper")
+    check_str(str_to_lower("MiXed 1", a), "mixed 1", "str_to_lower")
+    check_str(tprint(a, "{} + {} = {}", 1, 2, 3), "1 + 2 = 3", "tprint with a format")
+    check_str(tprint(a, 1, "x"), "1 x", "tprint with values")
+    check_str(tprintln(a, "line"), "line\n", "tprintln")
+    check_str(tprintfmt(a, "{}!", "hey"), "hey!", "tprintfmt")
+    check_str(aprint(a, "v{}", 2), "v2", "aprint")
+    arena_del(&arena)
+
+    h := heap_allocator()
+    heap_copy := clone_string("on the heap", h)
+    check_int(len(heap_copy), 11, "heap clone")
+    string_del(heap_copy, h)
+}
+
+// ASTRA-6.2 Use sb_del, string_del for cleanup.
+fn test_builder() {
+    a := heap_allocator()
+    sb := sb_make(a)
+    check(sb_append(&sb, "abc"), "sb_append")
+    check(sb_append_byte(&sb, 100), "sb_append_byte")
+    check(sb_append_i64(&sb, -12), "sb_append_i64")
+    check(sb_append_u64(&sb, 7), "sb_append_u64")
+    check(sb_append_hex(&sb, 255), "sb_append_hex")
+    check(sb_append_f64(&sb, 0.5), "sb_append_f64")
+    check_str(sb_string(&sb), "abcd-1270xff0.5", "builder contents")
+    sb_truncate(&sb, 3)
+    check_str(sb_string(&sb), "abc", "sb_truncate")
+    // Appending part of the builder to itself survives the reallocation.
+    for i in 6 { sb_append_bytes(&sb, sb_bytes(&sb)) }
+    check_int(sb_len(&sb), 3 * 64, "self-append while growing")
+    check(sb_capacity(&sb) >= sb_len(&sb), "capacity covers the length")
+    sb_clear(&sb)
+    sb_printfmt(&sb, "{}:{}", "k", 9)
+    sb_append_repeat(&sb, 46, 3)
+    sb_append_html_escaped(&sb, "<a&'\">")
+    check_str(sb_string(&sb), "k:9...&lt;a&amp;&#39;&quot;&gt;", "formatting and escaping")
+    copy := sb_to_string(&sb, a)
+    sb_del(&sb)
+    check_int(sb_len(&sb), 0, "sb_del empties the builder")
+    check_str(str_take(copy, 3), "k:9", "sb_to_string outlives the builder")
+    string_del(copy, a)
+}
+
+fn main(): i32 {
+    test_views()
+    test_characters()
+    test_search()
+    test_trim_split()
+    test_parse()
+    test_allocating()
+    test_builder()
+    return finish()
+}

@@ -1,0 +1,70 @@
+// CLAUDE OPUS 5.5: removed the semicolons that end statements, to match tour.gala.
+// POSIX C ABI for 64-bit targets (LP64).
+
+extern fn fseek(file: rawptr, offset: i64, whence: i32): i32
+extern fn ftell(file: rawptr): i64
+extern fn opendir(path: ^byte): rawptr
+extern fn readdir(dir: rawptr): rawptr
+extern fn rewinddir(dir: rawptr)
+extern fn closedir(dir: rawptr): i32
+
+extern fn atol(str: ^byte): i64
+extern fn strtol(str: ^byte, end: ^^byte, base: i32): i64
+extern fn strtoul(str: ^byte, end: ^^byte, base: i32): u64
+extern fn time(timer: rawptr): i64
+
+extern fn write(fd: i32, buf: ^byte, count: i64): i64
+extern fn read(fd: i32, buf: ^byte, count: i64): i64
+
+struct Timespec {
+    tv_sec: i64,
+    tv_nsec: i64,
+}
+
+extern fn nanosleep(req: ^Timespec, rem: ^Timespec): i32
+
+@if(LINUX) {
+    extern fn __errno_location(): ^i32
+
+    fn libc_errno(): i32 {
+        return __errno_location()^
+    }
+} else {
+    // Darwin uses a different errno accessor.
+    extern fn __error(): ^i32
+
+    fn libc_errno(): i32 {
+        return __error()^
+    }
+}
+
+fn libc_seek(file: rawptr, offset: i64, whence: i32): i32 {
+    return fseek(file, offset, whence)
+}
+
+fn libc_tell(file: rawptr): i64 {
+    return ftell(file)
+}
+
+fn libc_write_once(fd: i32, buf: ^byte, count: i64): i64 {
+    written := write(fd, buf, count)
+    while written < 0 && libc_errno() == 4 { // EINTR
+        written = write(fd, buf, count)
+    }
+    return written
+}
+
+// One read(2). Bytes read, 0 at end of input, -1 on error.
+fn libc_read_once(fd: i32, buf: ^byte, count: i64): i64 {
+    got := read(fd, buf, count)
+    while got < 0 && libc_errno() == 4 { // EINTR
+        got = read(fd, buf, count)
+    }
+    return got
+}
+
+fn libc_sleep_ms(ms: i64) {
+    remaining := Timespec{ tv_sec = ms / 1000, tv_nsec = (ms % 1000) * 1000000 }
+    while nanosleep(&remaining, &remaining) < 0 && libc_errno() == 4 { // EINTR
+    }
+}

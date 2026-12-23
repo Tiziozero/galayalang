@@ -1,0 +1,62 @@
+// OPUS-5.6: new test. Typed constants, and indices known while compiling.
+
+//--- value_does_not_fit
+// error: 300 doesn't fit in u8
+X : u8 : 300
+fn main() {}
+
+//--- wrong_kind_of_value
+// error: Can't use untyped integer as string
+X : string : 7
+fn main() {}
+
+//--- used_as_another_type
+// error: Types i32 and i64 don't match
+X : i32 : 5
+fn main() { z: i64 = X }
+
+//--- index_too_large
+// error: Index 7 is out of range
+fn main() { a := [3]i64{1, 2, 3}; a[7] = 5 }
+
+//--- negative_index
+// error: Index -1 is out of range
+fn main() { a := [3]i64{1, 2, 3}; x := a[-1] }
+
+//--- slice_past_the_end
+// error: Slice bound 4 is out of range
+fn main() { a := [3]i64{1, 2, 3}; x := a[1:4] }
+
+//--- slice_backwards
+// error: The slice starts at 2, after its end at 1
+fn main() { a := [3]i64{1, 2, 3}; x := a[2:1] }
+
+//--- size_of_type_declared_below
+// error: isn't complete at this point
+struct A { b: [@size_of(Later)]byte }
+struct Later { a: i64 }
+fn main() {}
+
+//--- constant_made_from_a_typed_one_overflows
+// error: 300 doesn't fit in u8
+X : u8 : 200
+Y :: X + 100
+fn main() {}
+
+//--- overflow_in_an_assert
+// error: 300 doesn't fit in u8
+X : u8 : 200
+@assert(X + 100 == 300)
+fn main() {}
+
+//--- overflow_in_an_expression
+// error: 300 doesn't fit in u8
+X : u8 : 200
+fn main() { y := X + 100 }
+
+//--- mixed_types_in_an_assert
+// error: convert one with cast
+X : u8 : 200
+Y : i32 : 1
+@assert(X + Y == 201)
+fn main() {}

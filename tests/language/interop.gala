@@ -1,0 +1,38 @@
+// CLAUDE OPUS 5.5: new test.
+// extern functions from the C library, including C varargs.
+import "tests/support/check.gala"
+
+extern fn toupper(character: i32): i32
+extern fn abs(value: i32): i32
+extern fn strlen(text: ^byte): u64
+extern fn snprintf(buffer: ^byte, size: u64, format: ^byte, values: ..any): i32
+extern fn qsort(base: rawptr, count: u64, size: u64, compare: fn(a, b: rawptr): i32)
+
+fn compare_i64(a, b: rawptr): i32 {
+    x := (cast(^i64)a)^
+    y := (cast(^i64)b)^
+    if x < y { return -1 }
+    if x > y { return 1 }
+    return 0
+}
+
+fn main(): i32 {
+    check_int(cast(i64)toupper(103), 71, "C toupper")
+    check_int(cast(i64)abs(-9), 9, "C abs")
+
+    text := "hello\0"
+    check_int(cast(i64)strlen(&text[0]), 5, "pass a pointer to C")
+
+    buffer := [32]byte{}
+    format := "%d-%s\0"
+    word := "ok\0"
+    n := snprintf(&buffer[0], 32, &format[0], cast(i32)42, &word[0])
+    check_int(cast(i64)n, 5, "C varargs")
+    check_int(cast(i64)buffer[0], 52, "C wrote into a Gala array")
+
+    // A Gala function as a C callback.
+    values := [5]i64{5, 1, 4, 2, 3}
+    qsort(cast(rawptr)&values[0], 5, 8, compare_i64)
+    check(values[0] == 1 && values[4] == 5, "Gala callback called by C")
+    return finish()
+}

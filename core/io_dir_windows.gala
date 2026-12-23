@@ -1,0 +1,76 @@
+// CLAUDE OPUS 5.5: removed the semicolons that end statements, to match tour.gala.
+// Win32 directory enumeration. Paths use the native narrow encoding,
+// as they do for fopen in the shared file layer.
+// CLAUDE OPUS 5.5: import from libc_windows.gala directly, so this file also
+// type-checks when compiled for Linux; slice_from comes from mem.gala
+// (it was used without an import, so io.gala didn't compile on Windows).
+import { WinFindData, FindFirstFileA, FindNextFileA, FindClose } from "./libc_windows.gala"
+import { strlen, calloc, memcpy, free } from "./libc.gala"
+import { slice_from } from "./mem.gala"
+
+struct OsDir {
+    handle: rawptr,
+    first: bool,
+    entry: WinFindData,
+    name: ^byte,
+    kind: i64,
+}
+
+fn os_dir_make(): OsDir {
+    // CLAUDE OPUS 5.5: was `OsDir{}`; a struct literal must list every field.
+    entry := WinFindData{
+        attributes = 0, creation_time = [2]u32{}, access_time = [2]u32{},
+        write_time = [2]u32{}, size_high = 0, size_low = 0, reparse_tag = 0,
+        reserved = 0, file_name = [260]byte{}, alternate_name = [14]byte{},
+    }
+    return OsDir{handle = 0, first = false, entry = entry, name = transmute(^byte)0, kind = 0}
+}
+
+fn os_dir_open(cpath: ^byte, d: ^OsDir): bool {
+    n := strlen(cpath)
+    if n == 0 { return false }
+
+    // Append a wildcard. "C:*" retains drive-relative semantics.
+    storage := calloc(1, n + 3)
+    if storage == 0 { return false }
+    memcpy(storage, cast(rawptr)cpath, n)
+
+    pos := cast(i64)n
+    pattern := slice_from(cast(^byte)storage, pos + 3)
+    last := pattern[pos - 1]
+    if last != 92 && last != 47 && !(n == 2 && last == 58) {
+        pattern[pos] = 92 // backslash
+        pos += 1
+    }
+    pattern[pos] = 42 // '*'
+
+    entry_ptr := &d^.entry
+    h := FindFirstFileA(&pattern[0], entry_ptr)
+    free(storage)
+    if transmute(i64)h == -1 { return false }
+    d^.handle = h
+    d^.first = true
+    return true
+}
+
+fn os_dir_read(d: ^OsDir): bool {
+    if !d^.first && FindNextFileA(d^.handle, &d^.entry) == 0 {
+        return false
+    }
+    d^.first = false
+    d^.name = &d^.entry.file_name[0]
+    flags := d^.entry.attributes
+    if (flags & 1024) != 0 && d^.entry.reparse_tag == cast(u32)2684354572 {
+        d^.kind = 3 // FILE_ATTRIBUTE_REPARSE_POINT and IO_REPARSE_TAG_SYMLINK
+    } else if (flags & 16) != 0 {
+        d^.kind = 2 // FILE_ATTRIBUTE_DIRECTORY
+    } else {
+        d^.kind = 1
+    }
+    return true
+}
+
+fn os_dir_close(d: ^OsDir) {
+    FindClose(d^.handle)
+    d^ = os_dir_make()
+}

@@ -1,5 +1,180 @@
-@if (WINDOWS) {
-    forward import "core/core_windows.gala";
-} else {
-    forward import "core/core_posix.gala";
+// CLAUDE OPUS 5.5: removed the semicolons that end statements, to match tour.gala.
+// Primitive types and helpers. Nothing here allocates.
+// OPUS-5.6: libc.gala is imported, no longer forwarded. A program that calls C
+// functions such as exit or strlen imports core/libc.gala itself.
+//
+// CLAUDE OPUS 5.5: a map of the core library, lowest layer first. Every module
+// works on Linux and Windows; the ones marked * pick a backend with
+// @if(WINDOWS):
+//
+//   core.gala       this file                      libc.gala*   C runtime
+//   mem.gala        allocators, raw memory         fmt.gala     print, format
+//   strings.gala    string views and builders      buffer_io.gala  byte buffer
+//   dynarray.gala   growable array                 map.gala     hash map
+//   json.gala       JSON objects                   io.gala*     files, folders
+//   net.gala*       TCP sockets                    threads.gala*  threads, locks
+//   args.gala       command-line arguments         rl.gala      raylib
+//
+// Backends: libc_posix / libc_windows, io_dir_posix / io_dir_windows,
+// net_posix / net_windows, threads_posix / threads_windows. Import the
+// module above rather than a backend. The other *_posix.gala /
+// *_windows.gala files only forward the module they are named after, so
+// older imports keep working on both platforms.
+import "./libc.gala"
+
+alias int = i64
+alias cint = i32
+alias float = f64
+alias cfloat = f32
+// ASTRA-6.2 Derive usize from the selected target.
+// ASTRA-6.2 A slice stores a u64 count. Its len() expression is an untyped integer.
+alias usize = @target_unsigned_word
+
+alias cstring = ^byte      // NUL-terminated, for C
+// OPUS-5.5: `alias flt = f32` removed; write f32
+
+NULL            ::          0
+MAX_I64         ::          9223372036854775807
+PI              ::          3.141592653589793
+
+FD_STDIN        ::          0
+FD_STDOUT       ::          1
+FD_STDERR       ::          2
+
+// ASCII codes (no char literals yet)
+CHAR_TAB        ::          9
+CHAR_NEWLINE    ::          10
+CHAR_LF         ::          10
+CHAR_CR         ::          13
+CHAR_SPACE      ::          32
+CHAR_QUOTE      ::          34
+CHAR_PLUS       ::          43
+CHAR_MINUS      ::          45
+CHAR_DOT        ::          46
+CHAR_LPAREN     ::          40
+CHAR_RPAREN     ::          41
+CHAR_ZERO       ::          48
+CHAR_NINE       ::          57
+CHAR_UPPER_A    ::          65
+CHAR_UPPER_Z    ::          90
+CHAR_LBRACKET   ::          91
+CHAR_RBRACKET   ::          93
+CHAR_LOWER_A    ::          97
+CHAR_LOWER_Z    ::          122
+CHAR_LBRACE     ::          123
+CHAR_RBRACE     ::          125
+
+
+// ============================================================
+// TYPE INFO KINDS
+// ============================================================
+
+// OPUS-5.5: the KIND_* numbers are gone. TypeInfo.kind is now the built-in
+// enum TypeKind: compare with `info^.kind == .String`, or switch on it
+// (`case .Int, .UInt:`). It also works at compile time:
+// `@if(@type_info(T).kind == .Struct)`. Members: Other, Int, UInt, Float,
+// Bool, Byte, Rune, String, Pointer, Any, Struct, Union, Array, Slice, Enum, Function,
+// TaggedUnion.
+// OPUS-5.5: TaggedUnion is `union Name tagged`. Its `fields` are the variants
+// (offset = where the payload starts), `elem` is the tag's enum type, and the
+// tag at offset 0 holds the index of the live variant in `fields`.
+
+
+// ============================================================
+// SMALL MATH
+// ============================================================
+
+fn clamp_index(x: i64, lo: i64, hi: i64): i64 {
+    if x < lo { return lo }
+    if x > hi { return hi }
+    return x
+}
+
+fn min_i64(a: i64, b: i64): i64 {
+    if a < b { return a }
+    return b
+}
+
+fn max_i64(a: i64, b: i64): i64 {
+    if a > b { return a }
+    return b
+}
+
+
+// ============================================================
+// RAW OUTPUT
+// ============================================================
+
+// Writes all bytes, retrying on short writes. Returns -1 on failure.
+// ASTRA-6.2 Handle the u64 slice length at this API boundary.
+fn write_fd(fd: i32, data: []byte): i64 {
+    total: i64 = 0
+    if len(data) > MAX_I64 { return -1 }
+    count := cast(i64)len(data)
+    while total < count {
+        written := libc_write_once(fd, &data[total], count - total)
+        if written <= 0 {
+            return -1
+        }
+        total += written
+    }
+    return total
+}
+
+fn sleep_ms(ms: i64) {
+    if ms > 0 {
+        libc_sleep_ms(ms)
+    }
+}
+
+fn write_stdout(data: []byte): i64 {
+    return write_fd(FD_STDOUT, data)
+}
+
+
+// ============================================================
+// ANY / SLICES / POINTERS
+// ============================================================
+
+// `any` is { data: ptr, id: i64 }; `data` points at the spilled value.
+// Returns 0 if the value isn't a T.
+fn any_as::<$T>(v: any): ^T {
+    if v.id == @type_id(T) { // OPUS-5.5: @type_id (plain form removed)
+        return cast(^T)v.data
+    }
+    return cast(^T)0
+}
+
+// Pointer to the first element, or 0 if the slice is empty.
+fn raw_data(v: []$T): ^T {
+    if len(v) == 0 { return cast(^T)0 }
+    return &v[0]
+}
+
+// The address `bytes` further on.
+// OPUS-5.6: goes through usize (was u64). Pointers have no arithmetic of their
+// own: they are only dereferenced and compared with == and !=.
+fn ptr_add(p: rawptr, bytes: usize): rawptr {
+    return cast(rawptr)(cast(usize)p + bytes)
+}
+
+
+// ============================================================
+// STRINGS (primitives, no allocation; see strings.gala for the rest)
+// ============================================================
+
+// Pointer to the first byte (0 if empty). Not NUL-terminated.
+fn str_data(s: string): ^byte {
+    if len(s) == 0 { return cast(^byte)0 }
+    return &s[0]
+}
+
+fn str_eq(a: string, b: string): bool {
+    if len(a) != len(b) { return false }
+    i := 0
+    while i < len(a) {
+        if a[i] != b[i] { return false }
+        i += 1
+    }
+    return true
 }

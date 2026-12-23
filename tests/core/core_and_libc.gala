@@ -1,0 +1,45 @@
+// CLAUDE OPUS 5.5: new test.
+// core/core.gala and the C runtime underneath it (core/libc.gala).
+import "tests/support/check.gala"
+import "core/core.gala"
+import "core/libc.gala" // OPUS-5.6: core.gala no longer forwards it
+import "core/mem.gala"
+import "core/args.gala"
+
+// ASTRA-6.2 Use slice_del for cleanup.
+fn main(): i32 {
+    check_int(clamp_index(-4, 0, 10), 0, "clamp_index low")
+    check_int(clamp_index(40, 0, 10), 10, "clamp_index high")
+    check_int(min_i64(3, -2) + max_i64(3, -2), 1, "min_i64 / max_i64")
+
+    values := [3]i64{4, 5, 6}
+    check(raw_data(values[0:3]) == &values[0], "raw_data")
+    check(raw_data(values[0:0]) == cast(^i64)0, "raw_data of an empty slice")
+    word := "abc"
+    check(str_data(word) == &word[0], "str_data")
+    v: i64 = 9
+    check(any_as::<i64>(v)^ == 9, "any_as with the right type")
+    check(any_as::<f64>(v) == cast(^f64)0, "any_as with the wrong type")
+    check(ptr_add(cast(rawptr)16, 4) == cast(rawptr)20, "ptr_add")
+
+    message := "written by write_stdout\n"
+    check_int(write_stdout(transmute([]byte)message), len(message), "write_stdout")
+    sleep_ms(1)
+
+    // The C library, the same on every target.
+    check(time(0) > 1700000000, "time")
+    path := "definitely_missing_file\0"
+    mode := "rb\0"
+    check(fopen(&path[0], &mode[0]) == 0, "fopen of a missing file")
+    check_int(cast(i64)libc_errno(), 2, "errno is ENOENT")
+    digits := "1234\0"
+    check_int(atoll(&digits[0]), 1234, "atoll")
+    check_float(sqrt(16.0), 4.0, "sqrt from libm")
+    check_float(floor(-1.5), -2.0, "floor")
+    check_int(cast(i64)strlen(&digits[0]), 4, "strlen")
+
+    args := get_gala_args(heap_allocator())
+    check(len(args) >= 1 && len(args[0]) > 0, "args[0] is the program")
+    slice_del(args, heap_allocator())
+    return finish()
+}

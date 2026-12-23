@@ -1,0 +1,270 @@
+// CLAUDE OPUS 5.5: removed the semicolons that end statements, to match tour.gala.
+// map.gala
+//
+// Hash map: open addressing, linear probing, power-of-two capacity.
+// m := map_make::<string, i64>(0, a)
+// Override m.hash and m.eq before inserting custom keys.
+// OPUS-5.5: hash_item and hash_compare_items pick their code at compile time
+//   (@switch on @type_info(K).kind, a TypeKind): integer, byte and string keys work out of
+//   the box; any other key type panics when used, unless m.hash / m.eq are replaced.
+// K and V are given explicitly with ::<K, V> on map_make; every other
+// function infers them from the map argument.
+// Slot states live in a separate byte array; deleted slots are tombstones.
+
+import "./core.gala"
+import "./fmt.gala"
+import "./mem.gala"
+
+// ASTRA-6.2 Keep the original numeric representation.
+enum SlotState: u8 {
+    empty = 0,
+    full = 1,
+    deleted = 2,
+}
+
+struct Map::<$K, $V> {
+    keys: []K,
+    vals: []V,
+    state: []SlotState,
+    count: i64,      // live entries
+    used: i64,       // live + tombstones, drives the load factor
+    hash: fn(a: K): u64,
+    eq: fn(a, b: K): bool,
+    allocator: Allocator,
+}
+
+// ---------------------------------------------------------------- hashing
+
+HASH_BASE :: (cast(u64)14695981039346656037)
+// CLAUDE OPUS 5.5: renamed `_p` to `key`.
+// OPUS-5.5: the key kind is chosen at compile time with @switch instead of
+// reading type_info at run time; each instance only contains its own case.
+// The string case uses `key` as a string directly, no pointer casts.
+// ASTRA-6.2 Construct the borrowed view directly from its typed pointer.
+fn hash_item::<$T>(key: T): u64 {
+    h := HASH_BASE
+    @switch @type_info(T).kind {
+    case .Int, .UInt, .Byte:
+        copy := key
+        hash_bytes(&h, @slice(cast(^byte)&copy, @size_of(T)))
+    case .String:
+        data := cast([]byte)key
+        hash_bytes(&h, data)
+        count := len(data)
+        hash_bytes(&h, @slice(cast(^byte)&count, @size_of(u64)))
+    case:
+        panic("Can't hash map keys of type", @type_info(T).name) // CLAUDE OPUS 5.5: name the type
+    }
+    return h
+}
+fn slice_cmp(d1, d2: []$T): bool {
+    if len(d1) != len(d2) { return false }
+    // CLAUDE OPUS 5.5: use the loop's value instead of the unused `_i`.
+    for value, index in d1 {
+        if value != d2[index] { return false }
+    }
+    return true
+}
+// CLAUDE OPUS 5.5: renamed i, j, _i, _j to left, right, left_copy, right_copy.
+// OPUS-5.5: chosen at compile time like hash_item. Every supported kind has
+// `==` (strings compare length and bytes), so the byte-by-byte copies are gone.
+fn hash_compare_items::<$T>(left, right: T): bool {
+    @switch @type_info(T).kind {
+    case .Int, .UInt, .Byte, .String:
+        return left == right
+    case:
+        panic("Can't compare map keys of type", @type_info(T).name) // CLAUDE OPUS 5.5: name the type
+    }
+    return false
+}
+fn hash_bytes(h: ^u64, bytes: []byte) {
+    for b in bytes {
+        h^ = (h^ ~ cast(u64)b) * HASH_BASE
+    }
+}
+
+// Inserts without growing. The table must have at least one empty slot.
+// ASTRA-6.2 Handle the u64 slice length at this API boundary.
+fn map_insert_nogrow(m: ^Map::<$K, $V>, k: K, v: V) {
+    h := m^.hash
+    eq := m^.eq
+    mask := cast(i64)len(m^.state) - 1
+    i := cast(i64)(h(k) & cast(u64)mask)
+    tomb := -1
+    while true {
+        st := m^.state[i]
+        if st == .empty {
+            if tomb >= 0 {
+                i = tomb
+            } else {
+                m^.used += 1
+            }
+            m^.keys[i] = k
+            m^.vals[i] = v
+            m^.state[i] = SlotState.full
+            m^.count += 1
+            return
+        }
+        if st == .deleted {
+            if tomb < 0 { tomb = i }
+        } else if eq(m^.keys[i], k) {
+            m^.vals[i] = v
+            return
+        }
+        i = (i + 1) & mask
+    }
+}
+
+// Rebuilds the table with new_cap slots (a power of two), dropping tombstones.
+// On allocation failure returns false and leaves the map untouched.
+// ASTRA-6.2 Use slice_del for cleanup. Handle the u64 slice length at this API boundary.
+fn map_resize(m: ^Map::<$K, $V>, new_cap: i64): bool {
+    nk := make_slice::<K>(new_cap, m^.allocator)
+    nv := make_slice::<V>(new_cap, m^.allocator)
+    ns := make_slice::<SlotState>(new_cap, m^.allocator)
+    if len(nk) == 0 || len(nv) == 0 || len(ns) == 0 {
+        slice_del(nk, m^.allocator)
+        slice_del(nv, m^.allocator)
+        slice_del(ns, m^.allocator)
+        return false
+    }
+    fresh := Map::<K, V>{nk, nv, ns, 0, 0, m^.hash, m^.eq, m^.allocator}
+    for state, i in m^.state {
+        if state == .full { map_insert_nogrow(&fresh, m^.keys[i], m^.vals[i]) }
+    }
+    slice_del(m^.keys, m^.allocator)
+    slice_del(m^.vals, m^.allocator)
+    slice_del(m^.state, m^.allocator)
+    m^ = fresh
+    return true
+}
+
+// Slot index of k, or -1.
+// ASTRA-6.2 Handle the u64 slice length at this API boundary.
+fn map_find(m: ^Map::<$K, $V>, k: K): i64 {
+    cap := cast(i64)len(m^.state)
+    if cap == 0 { return -1 }
+    h := m^.hash
+    eq := m^.eq
+    mask := cap - 1
+    i := cast(i64)(h(k) & cast(u64)mask)
+    for probe in cap {
+        st := m^.state[i]
+        if st == .empty { return -1 }
+        if st == .full && eq(m^.keys[i], k) { return i }
+        i = (i + 1) & mask
+    }
+    return -1
+}
+
+// ---------------------------------------------------------------- public API
+
+fn map_make::<$K, $V>(cap: i64, a: Allocator): Map::<K, V> {
+    m := Map::<K, V>{make_slice::<K>(0, a), make_slice::<V>(0, a), make_slice::<SlotState>(0, a), 0, 0, hash_item::<K>, hash_compare_items::<K>, a}
+    if cap > 0 { map_reserve(&m, cap) }
+    return m
+}
+
+// Room for n entries without further growth.
+// ASTRA-6.2 Handle the u64 slice length at this API boundary.
+fn map_reserve(m: ^Map::<$K, $V>, n: i64): bool {
+    need := n * 4 / 3 + 1
+    if cast(i64)len(m^.state) >= need { return true }
+    c := 8
+    while c < need { c *= 2 }
+    return map_resize(m, c)
+}
+
+// Inserts or overwrites. False on allocation failure.
+// ASTRA-6.2 Handle the u64 slice length at this API boundary.
+fn map_put(m: ^Map::<$K, $V>, k: K, v: V): bool {
+    cap := cast(i64)len(m^.state)
+    if (m^.used + 1) * 4 > cap * 3 {
+        new_cap := cap
+        if (m^.count + 1) * 2 > cap { new_cap = cap * 2 }
+        if new_cap < 8 { new_cap = 8 }
+        if !map_resize(m, new_cap) { return false }
+    }
+    map_insert_nogrow(m, k, v)
+    return true
+}
+
+fn map_has(m: ^Map::<$K, $V>, k: K): bool => map_find(m, k) >= 0; // OPUS-5.5: `=>` body
+
+// Pointer to the stored value (valid until the next put), or 0 if missing.
+fn map_get_ptr(m: ^Map::<$K, $V>, k: K): ^V {
+    i := map_find(m, k)
+    if i < 0 { return transmute(^V)0 }
+    return &m^.vals[i]
+}
+
+// Copies the value into `out` if found.
+fn map_get(m: ^Map::<$K, $V>, k: K, out: ^V): bool {
+    i := map_find(m, k)
+    if i < 0 { return false }
+    out^ = m^.vals[i]
+    return true
+}
+fn map_get_m(m: Map::<$K, $V>, k: K, out: ^V): bool {
+    copy := m
+    return map_get(&copy, k, out)
+}
+
+fn map_remove(m: ^Map::<$K, $V>, k: K): bool {
+    i := map_find(m, k)
+    if i < 0 { return false }
+    m^.state[i] = SlotState.deleted
+    m^.count -= 1
+    return true
+}
+
+// ASTRA-6.2 Handle the u64 slice length at this API boundary.
+fn map_clear(m: ^Map::<$K, $V>) {
+    for i in len(m^.state) { m^.state[i] = SlotState.empty }
+    m^.count = 0
+    m^.used = 0
+}
+
+// ASTRA-6.2 Use map_del, slice_del for cleanup.
+fn map_del(m: ^Map::<$K, $V>) {
+    slice_del(m^.keys, m^.allocator)
+    slice_del(m^.vals, m^.allocator)
+    slice_del(m^.state, m^.allocator)
+    m^.count = 0
+    m^.used = 0
+    m^.keys = slice_from(transmute(^K)0, 0)
+    m^.vals = slice_from(transmute(^V)0, 0)
+    m^.state = slice_from(cast(^SlotState)0, 0)
+}
+
+// Iteration also works directly with for state, i in m.state and state == .full.
+fn map_slots(m: ^Map::<$K, $V>): i64 => cast(i64)len(m^.state); // OPUS-5.5: `=>` body
+fn map_slot_full(m: ^Map::<$K, $V>, i: i64): bool => m^.state[i] == .full; // OPUS-5.5: `=>` body
+
+// ASTRA-6.2 Handle the u64 slice length at this API boundary.
+fn map_keys(m: Map::<$K, $V>, a: Allocator): []K {
+    result := make_slice::<K>(m.count, a)
+    if cast(i64)len(result) != m.count { return result }
+
+    j := 0
+    for state, i in m.state {
+        if state != .full continue
+        result[j] = m.keys[i]
+        j += 1
+    }
+    return result
+}
+
+// ASTRA-6.2 Handle the u64 slice length at this API boundary.
+fn map_values(m: Map::<$K, $V>, a: Allocator): []V {
+    result := make_slice::<V>(m.count, a)
+    if cast(i64)len(result) != m.count { return result }
+
+    j := 0
+    for state, i in m.state {
+        if state != .full continue
+        result[j] = m.vals[i]
+        j += 1
+    }
+    return result
+}

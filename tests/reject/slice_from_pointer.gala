@@ -1,0 +1,25 @@
+//--- pointer_required
+// ASTRA-6.2 Require a pointer as the first argument.
+// error: typed pointer
+fn main(): i32 { s := @slice(1, 0); return 0 }
+
+//--- raw_pointer_has_no_element_type
+// ASTRA-6.2 Require an explicit element type for raw pointers.
+// error: typed pointer
+fn main(): i32 { s := @slice(cast(rawptr)0, 0); return 0 }
+
+//--- signed_count
+// ASTRA-6.2 Reject signed count.
+// error: u64 element count
+fn main(): i32 { n: i64 = 1; s := @slice(&n, n); return 0 }
+
+//--- negative_count
+// ASTRA-6.2 Reject negative count.
+// error: cannot be negative
+fn main(): i32 { v := 1; s := @slice(&v, -1); return 0 }
+
+//--- count_overflow
+// ASTRA-6.2 Reject count overflow.
+// OPUS-5.5: now the general literal range check
+// error: too large for any integer type
+fn main(): i32 { v := 1; s := @slice(&v, 18446744073709551616); return 0 }

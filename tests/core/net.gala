@@ -35,8 +35,8 @@ fn test_parsing() {
     check_int(net_parse_ipv4("1.2.3.256"), -1, "part above 255")
     check_int(net_parse_ipv4("1..2.3"), -1, "empty part")
     check_int(net_host_to_ipv4("localhost"), 2130706433, "localhost")
-    check_str(net_error_message(NET_ERR_REFUSED), "connection refused", "error message")
-    check(net_ok(net_no_error()) && !net_ok(net_error(NET_ERR_TIMEOUT, 0)), "net_ok")
+    check_str(net_error_message(NetErrorKind.refused), "connection refused", "error message")
+    check(net_ok(net_no_error()) && !net_ok(net_error(NetErrorKind.timeout, 0)), "net_ok")
     check(!tcp_valid(net_invalid_socket()), "invalid socket")
     text := [8]byte{}
     net_port_cstring(8080, text[0:8])
@@ -86,7 +86,7 @@ fn test_echo() {
     check(!net_ok(refused.err), "connecting to a closed port fails")
     check(!net_ok(tcp_close(net_invalid_socket())), "closing an invalid socket fails")
     bad := tcp_connect("", port)
-    check(bad.err.kind == NET_ERR_BAD_ADDRESS, "an empty host is a bad address")
+    check(bad.err.kind == NetErrorKind.bad_address, "an empty host is a bad address")
     net_cleanup()
 }
 

@@ -7,7 +7,7 @@
 //   CHARACTERS          is_space, is_digit, to_lower ...        (ASCII only)
 //   COMPARE & SEARCH    str_starts_with, str_index, str_contains, str_count
 //   TRIM & SPLIT        str_trim, str_cut, str_split
-//   PARSE               parse_i64, parse_u64, parse_f64
+//   PARSE               try_parse_i64, try_parse_u64, try_parse_f64
 //   ALLOCATING          clone_string, str_join, str_replace, str_repeat ...
 //   STRING BUILDER      sb_make, sb_append, sb_append_i64 ...
 //   FORMATTING          tprint, tprintln, tprintfmt, sb_printfmt
@@ -270,19 +270,19 @@ fn str_trim_suffix(s: string, suffix: string): string {
     return s
 }
 
-// Splits around the first `sep`: before / after (neither contains `sep`).
-// If there is no `sep` it returns false with before = s and after = "".
-//   if str_cut("Host: example.com", ": ", &name, &value) { ... }
-fn str_cut(s: string, sep: string, before: ^string, after: ^string): bool {
+// ASTRA-6.2 Both halves borrow from s. An empty separator never matches.
+fn str_cut_once(s, sep: string): string, string, bool {
+    if len(sep) == 0 { return s, "", false }
     i := str_index(s, sep)
-    if len(sep) == 0 || i < 0 {
-        before^ = s
-        after^ = ""
-        return false
-    }
-    before^ = str_take(s, i)
-    after^ = str_drop(s, i + len(sep))
-    return true
+    if i < 0 { return s, "", false }
+    return str_take(s, i), str_drop(s, i + len(sep)), true
+}
+
+fn str_cut(s: string, sep: string, before: ^string, after: ^string): bool {
+    left, right, found := str_cut_once(s, sep)
+    before^ = left
+    after^ = right
+    return found
 }
 
 // All the pieces between `sep`s, as views into `s`. Only the []string itself
@@ -323,63 +323,38 @@ fn str_split(s: string, sep: string, a: Allocator): []string {
 // ============================================================
 // PARSE
 // ============================================================
-// All of these want the WHOLE string to be the number (no spaces, no
-// trailing junk) and return false, leaving `out` alone, if it isn't.
-
-fn parse_u64(s: string, out: ^u64): bool {
-    n := len(s)
-    if n == 0 {
-        return false
-    }
-    max_value: u64 = 0xFFFFFFFFFFFFFFFF // OPUS-5.6: was cast(u64)0 - cast(u64)1, an overflow error now
+// ASTRA-6.2 Require the whole string to match. On failure return zero and false.
+fn try_parse_u64(s: string): u64, bool {
+    if len(s) == 0 { return 0, false }
+    max_value: u64 = 0xFFFFFFFFFFFFFFFF
     v: u64 = 0
-    i: i64 = 0
-    while i < n {
-        c := s[i]
-        if !is_digit(c) {
-            return false
-        }
+    for c in s {
+        if !is_digit(c) { return 0, false }
         d := cast(u64)c - cast(u64)CHAR_ZERO
-        if v > (max_value - d) / 10 {
-            return false      // would overflow
-        }
+        if v > (max_value - d) / 10 { return 0, false }
         v = v * 10 + d
-        i += 1
     }
-    out^ = v
-    return true
+    return v, true
 }
 
-// Optional leading '-' or '+', then digits.
-fn parse_i64(s: string, out: ^i64): bool {
-    neg := false
-    start: i64 = 0
-    if len(s) > 0 && (s[0] == CHAR_MINUS || s[0] == CHAR_PLUS) {
-        neg = s[0] == CHAR_MINUS
-        start = 1
-    }
-    mag: u64 = 0
-    if !parse_u64(str_drop(s, start), &mag) {
-        return false
-    }
+fn try_parse_i64(s: string): i64, bool {
+    neg := len(s) > 0 && s[0] == CHAR_MINUS
+    signed_input := neg || (len(s) > 0 && s[0] == CHAR_PLUS)
+    start := signed_input ? 1 : 0
+    mag, ok := try_parse_u64(str_drop(s, start))
+    if !ok { return 0, false }
     limit := cast(u64)MAX_I64 + 1
     if neg {
-        if mag > limit {
-            return false
-        }
-        out^ = cast(i64)(cast(u64)0 - mag)
-    } else {
-        if mag >= limit {
-            return false
-        }
-        out^ = cast(i64)mag
+        if mag > limit { return 0, false }
+        return cast(i64)(cast(u64)0 - mag), true
     }
-    return true
+    if mag >= limit { return 0, false }
+    return cast(i64)mag, true
 }
 
 // "12", "-3.5", ".5", "1e-3", "2.5E+10". Not correctly rounded in every
 // last digit (it multiplies/divides by 10), fine for config and input.
-fn parse_f64(s: string, out: ^f64): bool {
+fn try_parse_f64(s: string): f64, bool {
     n := len(s)
     i: i64 = 0
     neg := false
@@ -406,7 +381,7 @@ fn parse_f64(s: string, out: ^f64): bool {
         }
     }
     if digits == 0 {
-        return false
+        return 0.0, false
     }
 
     if i < n && (s[i] == 101 || s[i] == 69) {       // 'e' / 'E'
@@ -426,7 +401,7 @@ fn parse_f64(s: string, out: ^f64): bool {
             i += 1
         }
         if exp_digits == 0 {
-            return false
+            return 0.0, false
         }
         if exp_neg {
             exp10 -= ex
@@ -435,7 +410,7 @@ fn parse_f64(s: string, out: ^f64): bool {
         }
     }
     if i != n {
-        return false
+        return 0.0, false
     }
 
     if exp10 > 400 { exp10 = 400 }
@@ -451,8 +426,26 @@ fn parse_f64(s: string, out: ^f64): bool {
     if neg {
         mant = 0.0 - mant
     }
-    out^ = mant
-    return true
+    return mant, true
+}
+
+// Preserve the pointer API and leave the destination alone on failure.
+fn parse_u64(s: string, out: ^u64): bool {
+    value, ok := try_parse_u64(s)
+    if ok { out^ = value }
+    return ok
+}
+
+fn parse_i64(s: string, out: ^i64): bool {
+    value, ok := try_parse_i64(s)
+    if ok { out^ = value }
+    return ok
+}
+
+fn parse_f64(s: string, out: ^f64): bool {
+    value, ok := try_parse_f64(s)
+    if ok { out^ = value }
+    return ok
 }
 
 

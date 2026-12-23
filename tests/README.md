@@ -22,7 +22,8 @@ so Windows-only and Linux-only mistakes in `core/` show up on either machine.
 
 Any other folder under `tests/` works too; the folder only organises things.
 What the runner expects comes from the comments in each file. `.gala` files
-placed directly in `tests/` are ignored.
+placed directly in `tests/` run only when named `*_test.gala`.
+Run both modern tests with `python tests/run.py modern_test`.
 
 ## Adding a test
 

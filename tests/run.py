@@ -11,7 +11,7 @@ Run it from anywhere; the compiler always runs from the repository root, so
 imports such as "core/fmt.gala" and "tests/support/check.gala" resolve the
 same way they do for your own programs.
 
-A test is a .gala file in a folder under tests/. Files directly in tests/,
+A test is a .gala file in a folder under tests/. Files directly in tests/ without the _test.gala suffix,
 files in tests/support/ and files whose name starts with "_" are not tests. Comment lines starting with one
 of these words tell the runner what to expect:
 
@@ -101,9 +101,11 @@ class Result:
 # ---------------------------------------------------------------- discovery
 
 def is_helper(path):
-    # Tests live in subfolders; .gala files directly in tests/ are ignored.
+    # Standalone tests at the suite root opt in with the _test.gala suffix.
     rel = path.relative_to(TESTS_DIR)
-    return len(rel.parts) == 1 or rel.parts[0] == "support" or path.name.startswith("_")
+    if rel.parts[0] == "support" or path.name.startswith("_"):
+        return True
+    return len(rel.parts) == 1 and not path.name.endswith("_test.gala")
 
 
 def parse_case(name, text):

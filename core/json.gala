@@ -1,20 +1,10 @@
-// CLAUDE OPUS 5.5: removed the semicolons that end statements, to match tour.gala.
-// json.gala
-//
-// JSON values are a string, a number (f64) or an object (string -> value).
-// No arrays, bool or null yet: parsing them is an error.
-//
-//   v := JsonValue{0, "", 0.0, 0};
-//   if !json_parse(text, &v) { println(json_error, json_error_pos); }
-//   name := JsonValue{0, "", 0.0, 0};
-//   if json_get(v, "name", &name) { println(name.str); }
-//   out := json_dump(v)
-//   CLAUDE OPUS 5.5: json_parse and json_dump also take the allocator:
-//   json_parse(text, &v, a) and json_dump(v, a);
-//
-// Everything is allocated from `a`. With an arena just destroy it; with the
-// ASTRA-6.2 Use json_del, string_del for cleanup.
-// heap call json_del(v, a) on parsed values and string_del(out, a) on dumps.
+// ASTRA-6.2 Supported JSON values are strings, numbers and objects.
+// root, err := json_read(src, a)
+// if err.message != "" { return }
+// name, found := json_lookup(root, "name")
+// text, is_text := name.str
+// A lookup borrows from root. Release the root once with json_del(root, a).
+// json_dump returns a separate owned string. Release it with string_del.
 
 import "./core.gala"
 import "./strings.gala"
@@ -23,20 +13,17 @@ import { snprintf, strtod } from "./libc.gala"
 import "./map.gala"
 import "./dynarray.gala"
 
-JSON_STRING: i32 = 1
-JSON_NUMBER: i32 = 2
-JSON_OBJECT: i32 = 3
-
-// `kind` says which of the other fields is used. `obj` points to a heap/arena
-// map so the struct stays small and can contain itself.
-struct JsonValue {
-    kind: i32,
+// The zero tag marks failure or a missing key. It is not JSON null.
+union JsonValue tagged {
+    invalid: bool,
     str: string,
     num: f64,
     obj: ^Map::<string, JsonValue>,
 }
 
-// Set by json_parse on failure: what went wrong and the byte offset.
+struct JsonError { message: string, pos: i64 }
+
+// Only the compatibility entry point json_parse writes these globals.
 json_error: string = ""
 json_error_pos: i64 = 0
 
@@ -44,13 +31,13 @@ struct JsonParser {
     src: string,
     pos: i64,
     a: Allocator,
+    err: JsonError,
 }
 
 // ---------------------------------------------------------------- helpers
 
 fn json_fail(p: ^JsonParser, msg: string, pos: i64) {
-    json_error = msg
-    json_error_pos = pos
+    p^.err = JsonError{msg, pos}
 }
 
 fn json_skip_ws(p: ^JsonParser) {
@@ -98,19 +85,15 @@ fn json_emit(dst: []byte, store: bool, pos: i64, b: byte) {
 // For parsed values allocated from the heap (or any allocator that frees).
 // ASTRA-6.2 Use json_del, map_del, ptr_del, string_del for cleanup.
 fn json_del(v: JsonValue, a: Allocator) {
-    if v.kind == JSON_STRING {
-        string_del(v.str, a)
-        return
-    }
-    if v.kind == JSON_OBJECT && v.obj != 0 {
-        m := v.obj
-        i := 0
-        while i < map_slots(m) {
-            if map_slot_full(m, i) {
-                string_del(m^.keys[i], a)
-                json_del(m^.vals[i], a)
-            }
-            i += 1
+    switch payload := v {
+    case .str: string_del(payload, a)
+    case .obj:
+        m := payload
+        if m == 0 return
+        for state, i in m^.state {
+            if state != .full continue
+            string_del(m^.keys[i], a)
+            json_del(m^.vals[i], a)
         }
         map_del(m)
         ptr_del(m, a)
@@ -263,7 +246,7 @@ fn json_parse_number(p: ^JsonParser, out: ^f64): bool {
 
 // ASTRA-6.2 Use json_del for cleanup.
 fn json_obj_fail(p: ^JsonParser, m: ^Map::<string, JsonValue>): bool {
-    json_del(JsonValue{JSON_OBJECT, "", 0.0, m}, p^.a)
+    json_del(JsonValue{obj = m}, p^.a)
     return false
 }
 
@@ -281,7 +264,7 @@ fn json_parse_object(p: ^JsonParser, out: ^JsonValue, depth: i64): bool {
     json_skip_ws(p)
     if p^.pos < len(p^.src) && p^.src[p^.pos] == 125 {
         p^.pos += 1
-        out^ = JsonValue{JSON_OBJECT, "", 0.0, m}
+        out^ = JsonValue{obj = m}
         return true
     }
 
@@ -302,7 +285,7 @@ fn json_parse_object(p: ^JsonParser, out: ^JsonValue, depth: i64): bool {
         }
         p^.pos += 1
 
-        val := JsonValue{0, "", 0.0, 0}
+        val := JsonValue{invalid = false}
         if !json_parse_value(p, &val, depth + 1) {
             string_del(key, p^.a)
             return json_obj_fail(p, m)
@@ -326,7 +309,7 @@ fn json_parse_object(p: ^JsonParser, out: ^JsonValue, depth: i64): bool {
             p^.pos += 1
         } else if p^.pos < len(p^.src) && p^.src[p^.pos] == 125 {
             p^.pos += 1
-            out^ = JsonValue{JSON_OBJECT, "", 0.0, m}
+            out^ = JsonValue{obj = m}
             return true
         } else {
             json_fail(p, "expected a comma or a closing brace", p^.pos)
@@ -350,7 +333,7 @@ fn json_parse_value(p: ^JsonParser, out: ^JsonValue, depth: i64): bool {
     if c == 34 {
         s := ""
         if !json_parse_string(p, &s) { return false }
-        out^ = JsonValue{JSON_STRING, s, 0.0, 0}
+        out^ = JsonValue{str = s}
         return true
     }
     if c == 123 {
@@ -359,27 +342,32 @@ fn json_parse_value(p: ^JsonParser, out: ^JsonValue, depth: i64): bool {
     if c == 45 || (c >= 48 && c <= 57) {
         x := 0.0
         if !json_parse_number(p, &x) { return false }
-        out^ = JsonValue{JSON_NUMBER, "", x, 0}
+        out^ = JsonValue{num = x}
         return true
     }
     json_fail(p, "unexpected character", p^.pos)
     return false
 }
 
-// Parses `src` into *out. On failure returns false, sets json_error and
-// json_error_pos, and leaves nothing allocated.
-// ASTRA-6.2 Use json_del for cleanup.
-fn json_parse(src: string, out: ^JsonValue, a: Allocator): bool {
-    json_error = ""
-    json_error_pos = 0
-    p := JsonParser{src, 0, a}
-    if !json_parse_value(&p, out, 0) { return false }
+// ASTRA-6.2 Error positions are byte offsets. An empty message means success.
+fn json_read(src: string, a: Allocator): JsonValue, JsonError {
+    p := JsonParser{src, 0, a, JsonError{"", 0}}
+    value := JsonValue{invalid = false}
+    if !json_parse_value(&p, &value, 0) { return value, p.err }
     json_skip_ws(&p)
     if p.pos != len(src) {
-        json_del(out^, a)
-        json_fail(&p, "unexpected data after the value", p.pos)
-        return false
+        json_del(value, a)
+        return JsonValue{invalid = false}, JsonError{"unexpected data after the value", p.pos}
     }
+    return value, p.err
+}
+
+fn json_parse(src: string, out: ^JsonValue, a: Allocator): bool {
+    value, err := json_read(src, a)
+    json_error = err.message
+    json_error_pos = err.pos
+    if len(err.message) != 0 { return false }
+    out^ = value
     return true
 }
 
@@ -387,20 +375,32 @@ fn json_parse(src: string, out: ^JsonValue, a: Allocator): bool {
 
 fn json_object(a: Allocator): JsonValue {
     m := new::<Map::<string, JsonValue> >(a)
+    if m == 0 { return JsonValue{invalid = false} }
     m^ = map_make::<string, JsonValue>(0, a)
-    return JsonValue{JSON_OBJECT, "", 0.0, m}
+    return JsonValue{obj = m}
 }
 
 // Stores `v` under `key` (overwrites). The map keeps the key string as given,
 // so it must outlive the object. False if `obj` isn't an object or on OOM.
 fn json_set(obj: JsonValue, key: string, v: JsonValue): bool {
-    if obj.kind != JSON_OBJECT || obj.obj == 0 { return false }
-    return map_put(obj.obj, key, v)
+    m, ok := obj.obj
+    if !ok || m == 0 return false
+    return map_put(m, key, v)
+}
+
+fn json_lookup(v: JsonValue, key: string): JsonValue, bool {
+    m, ok := v.obj
+    if ok && m != 0 {
+        item := map_get_ptr(m, key)
+        if item != 0 { return item^, true }
+    }
+    return JsonValue{invalid = false}, false
 }
 
 fn json_get(v: JsonValue, key: string, out: ^JsonValue): bool {
-    if v.kind != JSON_OBJECT || v.obj == 0 { return false }
-    return map_get(v.obj, key, out)
+    item, ok := json_lookup(v, key)
+    if ok { out^ = item }
+    return ok
 }
 
 // ---------------------------------------------------------------- dump
@@ -476,35 +476,26 @@ fn json_write_number(w: ^JsonWriter, x: f64) {
 }
 
 fn json_write_value(w: ^JsonWriter, v: JsonValue) {
-    if v.kind == JSON_STRING {
-        json_write_string(w, v.str)
-        return
-    }
-    if v.kind == JSON_NUMBER {
-        json_write_number(w, v.num)
-        return
-    }
-    if v.kind == JSON_OBJECT {
+    switch payload := v {
+    case .str: json_write_string(w, payload)
+    case .num: json_write_number(w, payload)
+    case .obj:
         json_put(w, 123)
-        if v.obj != 0 {
-            m := v.obj
+        m := payload
+        if m != 0 {
             first := true
-            i := 0
-            while i < map_slots(m) {
-                if map_slot_full(m, i) {
-                    if !first { json_put(w, 44) }
-                    first = false
-                    json_write_string(w, m^.keys[i])
-                    json_put(w, 58)
-                    json_write_value(w, m^.vals[i])
-                }
-                i += 1
+            for state, i in m^.state {
+                if state != .full continue
+                if !first { json_put(w, 44) }
+                first = false
+                json_write_string(w, m^.keys[i])
+                json_put(w, 58)
+                json_write_value(w, m^.vals[i])
             }
         }
         json_put(w, 125)
-        return
+    case .invalid: json_put_str(w, "{}")
     }
-    json_put_str(w, "{}")
 }
 
 // Compact JSON text (keys come out in map order, not insertion order).

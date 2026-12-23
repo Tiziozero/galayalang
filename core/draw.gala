@@ -1,12 +1,9 @@
-// CLAUDE OPUS 5.5: restored from core_old/draw.gala (unchanged apart from removing
-// the semicolons that end statements, to match tour.gala).
-// OPUS-5.5: `flt` (removed from core.gala) replaced with f32 throughout.
-import "core/core.gala"
-import "core/libc.gala" // OPUS-5.6: core.gala and mem.gala no longer forward it
-import "core/mem.gala"
-import "core/rl_posix.gala"
-import "core/fmt.gala"
-import "core/strings.gala"
+import "./core.gala"
+import "./libc.gala"
+import "./mem.gala"
+import "./rl.gala"
+import "./fmt.gala"
+import "./strings.gala"
 
 // Whatever clone_cstring returns / DrawText takes. Adjust if your binding differs.
 alias CStr = ^byte
@@ -19,52 +16,39 @@ CIRCLE_SEGS :: 64
 PERSISTENT_SIZE :: 1 * MB
 FRAME_SIZE      :: 1 * MB
 
-enum ActionKind: u32 {
-    FuckassNothing,
-    Point,
-    Line,
-    Circle,
-    Function,
-    FunctionT,
-    FunctionAny,
-    Transformed,
-    Text,
-}
-
 // A point map: takes a vertex, returns where it ends up.
 // Works on any action because every action is tessellated to vertices first.
 alias PointMap = fn(p: v2, data: []any): v2
 
-struct Action {
-    kind: ActionKind,
-    data: union {
-        point: struct { x, y: f32 }, // OPUS-5.5: f32 (was flt)
-        line: struct { x1, y1, x2, y2: f32 },
-        circle: struct { x, y, r: f32 },
-        function: struct {
-            f: fn(i: f32): f32, // OPUS-5.5: f32 (was flt)
-            x1, x2: f32,
-        },
-        function_t: struct {
-            f: fn(i, t: f32): f32, // OPUS-5.5: f32 (was flt)
-            x1, x2, t: f32,
-        },
-        function_any: struct {
-            f: fn(i: f32, data: []any): f32, // OPUS-5.5: f32 (was flt)
-            x1, x2: f32,
-            data: []any,   // slice AND pointed-to values live in the allocator given to function_any
-        },
-        transformed: struct {
-            inner: ^Action,      // copy of the original action (ANY kind), in the allocator
-            t: PointMap,         // applied to every vertex of inner
-            data: []any,         // extra args for t, deep-copied
-        },
-        text: struct {
-            x, y: f32,           // anchor (top-left of the text), world coords // OPUS-5.5: f32 (was flt)
-            size: i32,           // font size in pixels
-            s: CStr,             // NUL-terminated copy, lives in the allocator given to text()
-        },
-    }
+// ASTRA-6.2 Store the active drawing command and its arguments together.
+union Action tagged {
+    empty: bool,
+    point: struct { x, y: f32 }, // OPUS-5.5: f32 (was flt)
+    line: struct { x1, y1, x2, y2: f32 },
+    circle: struct { x, y, r: f32 },
+    function: struct {
+        f: fn(i: f32): f32, // OPUS-5.5: f32 (was flt)
+        x1, x2: f32,
+    },
+    function_t: struct {
+        f: fn(i, t: f32): f32, // OPUS-5.5: f32 (was flt)
+        x1, x2, t: f32,
+    },
+    function_any: struct {
+        f: fn(i: f32, data: []any): f32, // OPUS-5.5: f32 (was flt)
+        x1, x2: f32,
+        data: []any,   // slice AND pointed-to values live in the allocator given to function_any
+    },
+    transformed: struct {
+        inner: ^Action,      // copy of the original action (ANY kind), in the allocator
+        t: PointMap,         // applied to every vertex of inner
+        data: []any,         // extra args for t, deep-copied
+    },
+    text: struct {
+        x, y: f32,           // anchor (top-left of the text), world coords // OPUS-5.5: f32 (was flt)
+        size: i32,           // font size in pixels
+        s: CStr,             // NUL-terminated copy, lives in the allocator given to text()
+    },
 }
 
 // Scratch vertex buffer used when tessellating. 4096 = POLY_CAP.
@@ -280,21 +264,21 @@ fn poly_push(p: ^Poly, x, y: f32) { // OPUS-5.5: f32 (was flt)
 // inner action first, then map only the vertices it just added, so
 // transforms stack naturally (inner first, outer last).
 fn tessellate(a: ^Action, out: ^Poly) {
-    k := a^.kind
+    switch cmd := a^ {
+    case .empty: return;
+    case .point:
+        poly_push(out, cmd.x, cmd.y)
 
-    if k == ActionKind.Point {
-        poly_push(out, a^.data.point.x, a^.data.point.y)
-
-    } else if k == ActionKind.Text {
+    case .text:
         // text is one vertex: its anchor. Transforms move the anchor;
         // state_flush draws the actual text there.
-        poly_push(out, a^.data.text.x, a^.data.text.y)
+        poly_push(out, cmd.x, cmd.y)
 
-    } else if k == ActionKind.Line {
-        x1 := a^.data.line.x1
-        y1 := a^.data.line.y1
-        x2 := a^.data.line.x2
-        y2 := a^.data.line.y2
+    case .line:
+        x1 := cmd.x1
+        y1 := cmd.y1
+        x2 := cmd.x2
+        y2 := cmd.y2
         // subdivide (~1 vertex per 4 units) so non-linear transforms can bend it
         dx := x2 - x1
         dy := y2 - y1
@@ -307,10 +291,10 @@ fn tessellate(a: ^Action, out: ^Poly) {
             i += 1
         }
 
-    } else if k == ActionKind.Circle {
-        cx := a^.data.circle.x
-        cy := a^.data.circle.y
-        r := a^.data.circle.r
+    case .circle:
+        cx := cmd.x
+        cy := cmd.y
+        r := cmd.r
         tau := cast(f32)(2.0*PI) // OPUS-5.5: f32 (was flt)
         i := 0
         while i <= CIRCLE_SEGS {   // <= so the polygon closes
@@ -319,40 +303,40 @@ fn tessellate(a: ^Action, out: ^Poly) {
             i += 1
         }
 
-    } else if k == ActionKind.Function {
-        f := a^.data.function.f
-        x := a^.data.function.x1
-        x2 := a^.data.function.x2
+    case .function:
+        f := cmd.f
+        x := cmd.x1
+        x2 := cmd.x2
         while x <= x2 {
             poly_push(out, x, f(x))
             x += 1
         }
 
-    } else if k == ActionKind.FunctionT {
-        f := a^.data.function_t.f
-        t := a^.data.function_t.t
-        x := a^.data.function_t.x1
-        x2 := a^.data.function_t.x2
+    case .function_t:
+        f := cmd.f
+        t := cmd.t
+        x := cmd.x1
+        x2 := cmd.x2
         while x <= x2 {
             poly_push(out, x, f(x, t))
             x += 1
         }
 
-    } else if k == ActionKind.FunctionAny {
-        f := a^.data.function_any.f
-        d := a^.data.function_any.data
-        x := a^.data.function_any.x1
-        x2 := a^.data.function_any.x2
+    case .function_any:
+        f := cmd.f
+        d := cmd.data
+        x := cmd.x1
+        x2 := cmd.x2
         while x <= x2 {
             poly_push(out, x, f(x, d))
             x += 1
         }
 
-    } else if k == ActionKind.Transformed {
+    case .transformed:
         start := out^.n
-        tessellate(a^.data.transformed.inner, out)
-        t := a^.data.transformed.t
-        d := a^.data.transformed.data
+        tessellate(cmd.inner, out)
+        t := cmd.t
+        d := cmd.data
         i := start
         while i < out^.n {
             out^.pts[i] = t(out^.pts[i], d)
@@ -365,73 +349,40 @@ fn tessellate(a: ^Action, out: ^Poly) {
 // Action constructors (pure: build and return, no State involved)
 // ============================================================
 fn action_empty(): Action {
-    a: Action = { .FuckassNothing, { point = { 0, 0 } } }
-    return a
+    return Action{empty = false}
 }
 
 fn point(x, y: f32): Action { // OPUS-5.5: f32 (was flt)
-    a: Action = { .FuckassNothing, { point = { 0, 0 } } }
-    a.kind = ActionKind.Point
-    a.data.point.x = x
-    a.data.point.y = y
-    return a
+    return Action{point = { x, y }}
 }
 
 fn line(x1, y1, x2, y2: f32): Action { // OPUS-5.5: f32 (was flt)
-    a: Action = { .FuckassNothing, { point = { 0, 0 } } }
-    a.kind = ActionKind.Line
-    a.data.line.x1 = x1
-    a.data.line.y1 = y1
-    a.data.line.x2 = x2
-    a.data.line.y2 = y2
-    return a
+    return Action{line = { x1, y1, x2, y2 }}
 }
 
 fn circle(x, y, r: f32): Action { // OPUS-5.5: f32 (was flt)
-    a: Action = { .FuckassNothing, { point = { 0, 0 } } }
-    a.kind = ActionKind.Circle
-    a.data.circle.x = x
-    a.data.circle.y = y
-    a.data.circle.r = r
-    return a
+    return Action{circle = { x, y, r }}
 }
 
 // Text at (x, y) (top-left, world coords). The string is copied (NUL-terminated)
 // into `al`, so it doesn't need to outlive this call. `al` must live at least
 // until the action is flushed (e.g. e^.frame_al). Allocation failure gives
-// FuckassNothing.
+// an empty action.
 fn text(al: Allocator, x, y: f32, size: i32, str: string): Action { // OPUS-5.5: f32 (was flt)
-    a: Action = { .FuckassNothing, { point = { 0, 0 } } }
     cs := clone_cstring(str, al)
     if cs == 0 {
         println("Failed to allocate for text")
-        return a
+        return action_empty()
     }
-    a.kind = ActionKind.Text
-    a.data.text.x = x
-    a.data.text.y = y
-    a.data.text.size = size
-    a.data.text.s = cs
-    return a
+    return Action{text = { x, y, size, cs }}
 }
 
 fn function(f: fn(i: f32): f32, x1, x2: f32): Action { // OPUS-5.5: f32 (was flt)
-    a: Action = { .FuckassNothing, { point = { 0, 0 } } }
-    a.kind = ActionKind.Function
-    a.data.function.f = f
-    a.data.function.x1 = x1
-    a.data.function.x2 = x2
-    return a
+    return Action{function = { f, x1, x2 }}
 }
 
 fn function_t(f: fn(i, t: f32): f32, x1, x2, t: f32): Action { // OPUS-5.5: f32 (was flt)
-    a: Action = { .FuckassNothing, { point = { 0, 0 } } }
-    a.kind = ActionKind.FunctionT
-    a.data.function_t.f = f
-    a.data.function_t.x1 = x1
-    a.data.function_t.x2 = x2
-    a.data.function_t.t = t
-    return a
+    return Action{function_t = { f, x1, x2, t }}
 }
 
 // The variadic slice and the values behind each `any` are deep-copied into
@@ -439,40 +390,33 @@ fn function_t(f: fn(i, t: f32): f32, x1, x2, t: f32): Action { // OPUS-5.5: f32 
 // until the action is flushed (e.g. e^.frame_al).
 // ASTRA-6.2 Handle the u64 slice length at this API boundary.
 fn function_any(al: Allocator, f: fn(i: f32, data: []any): f32, x1, x2: f32, _data: ..any): Action { // OPUS-5.5: f32 (was flt)
-    a: Action = { .FuckassNothing, { point = { 0, 0 } } }
     n := cast(i64)len(_data)
     copy := make_slice::<any>(n, al)
-    if cast(i64)len(copy) != n { return a }   // allocation failed: FuckassNothing, flush skips it
+    if cast(i64)len(copy) != n { return action_empty() }   // allocation failed: an empty action, flush skips it
     i := 0
     while i < n {
-        if !copy_any(_data[i], &copy[i], al) { return a }
+        if !copy_any(_data[i], &copy[i], al) { return action_empty() }
         i += 1
     }
-    a.kind = ActionKind.FunctionAny
-    a.data.function_any.f = f
-    a.data.function_any.x1 = x1
-    a.data.function_any.x2 = x2
-    a.data.function_any.data = copy
-    return a
+    return Action{function_any = { f, x1, x2, copy }}
 }
 
 // Wraps ANY action (point, line, circle, text, function, even another Transformed).
 // At draw time the inner action is tessellated to vertices and every vertex
 // goes through t(p, data); the mapped vertices are what's drawn.
 // `inner` is copied into `al`, as are the extra args, so nothing needs to
-// outlive this call. FuckassNothing inners give FuckassNothing.
+// outlive this call. An empty inner action stays empty.
 // ASTRA-6.2 Handle the u64 slice length at this API boundary.
 fn transformed(al: Allocator, inner: Action, t: PointMap, _data: ..any): Action {
-    a: Action = { .FuckassNothing, { point = { 0, 0 } } }
-    if inner.kind == ActionKind.FuckassNothing {
+    if inner == .empty {
         println("inner is nothing")
-        return a
+        return action_empty()
     }
 
     p := new::<Action>(al)
     if p == 0 {
         println("Failed to allocate for p")
-        return a
+        return action_empty()
     }
     p^ = inner
 
@@ -480,22 +424,18 @@ fn transformed(al: Allocator, inner: Action, t: PointMap, _data: ..any): Action 
     copy := make_slice::<any>(n, al)
     if cast(i64)len(copy) != n {
         println("Failed to allocate for data")
-        return a
+        return action_empty()
     }
     i := 0
     while i < n {
         if !copy_any(_data[i], &copy[i], al) {
             println("Failed to copy any", i)
-            return a
+            return action_empty()
         }
         i += 1
     }
 
-    a.kind = ActionKind.Transformed
-    a.data.transformed.inner = p
-    a.data.transformed.t = t
-    a.data.transformed.data = copy
-    return a
+    return Action{transformed = { p, t, copy }}
 }
 
 // ============================================================
@@ -503,7 +443,7 @@ fn transformed(al: Allocator, inner: Action, t: PointMap, _data: ..any): Action 
 // ============================================================
 // Copies *a into the state's queue.
 fn push_action(s: ^State, a: ^Action) {
-    if a^.kind == .FuckassNothing { println("Can't push action of fuckass nothing to state. {}", cast(int)a^.kind); panic() }
+    if a^ == .empty { panic("Cannot queue an empty action") }
     if s^.count >= MAX_ACTIONS { return }   // queue full: drop
     s^.actions[s^.count] = a^
     s^.count += 1
@@ -516,47 +456,50 @@ fn state_begin(s: ^State) {
 // Walks through any Transformed wrappers down to the action that was wrapped.
 fn base_action(a: ^Action): ^Action {
     cur := a
-    while cur^.kind == ActionKind.Transformed {
-        cur = cur^.data.transformed.inner
+    while true {
+        wrapper, wrapped := cur^.transformed
+        if !wrapped break
+        cur = wrapper.inner
     }
     return cur
 }
 
 // Draws everything that was queued this frame.
 fn state_flush(s: ^State) {
-    i := 0
-    while i < s^.count {
+    for i in s^.count {
         a := s^.actions[i]
-        if a.kind == ActionKind.Point {
-            draw_point(s, a.data.point.x, a.data.point.y)
-        } else if a.kind == ActionKind.Line {
-            draw_line(s, a.data.line.x1, a.data.line.y1, a.data.line.x2, a.data.line.y2)
-        } else if a.kind == ActionKind.Circle {
-            draw_circle(s, a.data.circle.x, a.data.circle.y, a.data.circle.r)
-        } else if a.kind == ActionKind.Text {
-            draw_text(s, a.data.text.s, a.data.text.x, a.data.text.y, a.data.text.size)
-        } else if a.kind == ActionKind.Function {
-            draw_function(s, a.data.function.f, a.data.function.x1, a.data.function.x2)
-        } else if a.kind == ActionKind.FunctionT {
-            draw_function_t(s, a.data.function_t.f, a.data.function_t.x1,
-                            a.data.function_t.x2, a.data.function_t.t)
-        } else if a.kind == ActionKind.FunctionAny {
-            draw_function_any(s, a.data.function_any.f, a.data.function_any.x1,
-                              a.data.function_any.x2, a.data.function_any.data)
-        } else if a.kind == ActionKind.Transformed {
+        switch cmd := a {
+        case .empty: continue
+        case .point:
+            draw_point(s, cmd.x, cmd.y)
+        case .line:
+            draw_line(s, cmd.x1, cmd.y1, cmd.x2, cmd.y2)
+        case .circle:
+            draw_circle(s, cmd.x, cmd.y, cmd.r)
+        case .text:
+            draw_text(s, cmd.s, cmd.x, cmd.y, cmd.size)
+        case .function:
+            draw_function(s, cmd.f, cmd.x1, cmd.x2)
+        case .function_t:
+            draw_function_t(s, cmd.f, cmd.x1,
+                            cmd.x2, cmd.t)
+        case .function_any:
+            draw_function_any(s, cmd.f, cmd.x1,
+                              cmd.x2, cmd.data)
+        case .transformed:
             s^.poly.n = 0
             tessellate(&a, &s^.poly)
             base := base_action(&a)
-            if base^.kind == ActionKind.Text {
+            label, is_text := base^.text
+            if is_text {
                 // text: tessellation gave us the (transformed) anchor; draw the text there
                 if s^.poly.n == 1 {
-                    draw_text(s, base^.data.text.s, s^.poly.pts[0].x, s^.poly.pts[0].y, base^.data.text.size)
+                    draw_text(s, label.s, s^.poly.pts[0].x, s^.poly.pts[0].y, label.size)
                 }
             } else {
                 draw_polyline(s, &s^.poly)
             }
         }
-        i += 1
     }
 }
 
@@ -566,23 +509,13 @@ fn state_flush(s: ^State) {
 // functions, use `transformed` with a point map below.
 // ============================================================
 fn translate(a: Action, dx, dy: f32): Action { // OPUS-5.5: f32 (was flt)
-    r := a
-    if r.kind == ActionKind.Point {
-        r.data.point.x += dx
-        r.data.point.y += dy
-    } else if r.kind == ActionKind.Line {
-        r.data.line.x1 += dx
-        r.data.line.y1 += dy
-        r.data.line.x2 += dx
-        r.data.line.y2 += dy
-    } else if r.kind == ActionKind.Circle {
-        r.data.circle.x += dx
-        r.data.circle.y += dy
-    } else if r.kind == ActionKind.Text {
-        r.data.text.x += dx
-        r.data.text.y += dy
+    switch cmd := a {
+    case .point: return point(cmd.x + dx, cmd.y + dy)
+    case .line: return line(cmd.x1 + dx, cmd.y1 + dy, cmd.x2 + dx, cmd.y2 + dy)
+    case .circle: return circle(cmd.x + dx, cmd.y + dy, cmd.r)
+    case .text: return Action{text = { cmd.x + dx, cmd.y + dy, cmd.size, cmd.s }}
     }
-    return r
+    return a
 }
 
 fn nudge_right(a: Action): Action {

@@ -6,7 +6,7 @@ import "core/mem.gala"
 import "core/json.gala"
 import "core/strings.gala"
 
-fn empty(): JsonValue { return JsonValue{0, "", 0.0, 0} }
+fn empty(): JsonValue { return JsonValue{invalid = false} }
 
 // ASTRA-6.2 Use arena_del for cleanup.
 fn test_parse() {
@@ -15,18 +15,24 @@ fn test_parse() {
     text := "{ \"name\": \"gala\", \"version\": 0.01, \"nested\": {\"x\": -2.5e1, \"esc\": \"a\\\"b\\n\\u00e9\"} }"
     v := empty()
     check(json_parse(text, &v, a), "parse an object")
-    check_int(cast(i64)v.kind, cast(i64)JSON_OBJECT, "top level is an object")
-    name := empty()
-    check(json_get(v, "name", &name) && str_eq(name.str, "gala"), "string member")
-    version := empty()
-    check(json_get(v, "version", &version) && version.num == 0.01, "number member")
-    nested := empty()
-    check(json_get(v, "nested", &nested) && nested.kind == JSON_OBJECT, "nested object")
-    x := empty()
-    check(json_get(nested, "x", &x) && x.num == -25.0, "exponent")
-    esc := empty()
-    check(json_get(nested, "esc", &esc), "escaped string")
-    check_int(len(esc.str), 6, "escapes decode, \\u00e9 becomes two UTF-8 bytes")
+    check(v == .obj, "top level is an object")
+    name, found_name := json_lookup(v, "name")
+    title, is_str := name.str
+    check(found_name && is_str && str_eq(title, "gala"), "string member")
+    version, found_version := json_lookup(v, "version")
+    number, is_num := version.num
+    check(found_version && is_num && number == 0.01, "number member")
+    nested, found_nested := json_lookup(v, "nested")
+    check(found_nested && nested == .obj, "nested object")
+    x, found_x := json_lookup(nested, "x")
+    exponent, is_number := x.num
+    check(found_x && is_number && exponent == -25.0, "exponent")
+    esc, found_esc := json_lookup(nested, "esc")
+    decoded, is_string := esc.str
+    check(found_esc && is_string, "escaped string")
+    check_int(len(decoded), 6, "escapes decode, \\u00e9 becomes two UTF-8 bytes")
+    _, wrong_variant := name.num
+    check(!wrong_variant, "string has no number payload")
     check(!json_get(v, "missing", &x), "missing member")
     arena_del(&arena)
 }
@@ -45,8 +51,8 @@ fn test_errors() {
 fn test_build_and_dump() {
     a := heap_allocator()
     obj := json_object(a)
-    check(json_set(obj, "count", JsonValue{JSON_NUMBER, "", 3.0, 0}), "set a number")
-    check(json_set(obj, "label", JsonValue{JSON_STRING, "say \"hi\"", 0.0, 0}), "set a string")
+    check(json_set(obj, clone_string("count", a), JsonValue{num = 3.0}), "set a number")
+    check(json_set(obj, clone_string("label", a), JsonValue{str = clone_string("say \"hi\"", a)}), "set a string")
     out := json_dump(obj, a)
     check(str_contains(out, "\"count\":3"), "dump has the number")
     check(str_contains(out, "\"label\":\"say \\\"hi\\\"\""), "dump escapes quotes")
@@ -55,10 +61,13 @@ fn test_build_and_dump() {
     again := empty()
     check(json_parse(out, &again, a), "dump output parses")
     label := empty()
-    check(json_get(again, "label", &label) && str_eq(label.str, "say \"hi\""), "round trip")
+    got_label := json_get(again, "label", &label)
+    value, is_text := label.str
+    check(got_label && is_text && str_eq(value, "say \"hi\""), "round trip")
     json_del(again, a)
     string_del(out, a)
-    check(!json_set(JsonValue{JSON_NUMBER, "", 1.0, 0}, "k", obj), "set on a non-object fails")
+    check(!json_set(JsonValue{num = 1.0}, "k", obj), "set on a non-object fails")
+    json_del(obj, a)
 }
 
 fn main(): i32 {

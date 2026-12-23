@@ -4,7 +4,7 @@
 //
 // Every fallible call returns a NetError (or a result struct holding one).
 // The error is captured right at the failing call, so nothing can overwrite it.
-// kind is portable (NET_ERR_*), os_code is the raw errno / WSA code.
+// kind is portable (NetErrorKind), os_code is the raw errno / WSA code.
 //
 //   r := tcp_connect("127.0.0.1", 8080);
 //   if !net_ok(r.err) {
@@ -19,20 +19,23 @@
 // Error kinds
 // ============================================================
 
-NET_OK: i32 = 0
-NET_ERR_INIT: i32 = 1            // WSAStartup failed (Windows)
-NET_ERR_BAD_ARG: i32 = 2
-NET_ERR_BAD_ADDRESS: i32 = 3     // not an IPv4 address / not assignable
-NET_ERR_ADDR_IN_USE: i32 = 4
-NET_ERR_ACCESS: i32 = 5
-NET_ERR_REFUSED: i32 = 6
-NET_ERR_UNREACHABLE: i32 = 7
-NET_ERR_TIMEOUT: i32 = 8
-NET_ERR_CLOSED: i32 = 9          // reset, aborted, broken pipe, not connected
-NET_ERR_INVALID_SOCKET: i32 = 10
-NET_ERR_RESOURCES: i32 = 11      // out of fds / buffers / memory
-NET_ERR_INTERRUPTED: i32 = 12
-NET_ERR_OTHER: i32 = 13
+// ASTRA-6.2 Keep the original numeric representation.
+enum NetErrorKind: i32 {
+    ok = 0,
+    init = 1,            // WSAStartup failed (Windows)
+    bad_arg = 2,
+    bad_address = 3,     // not an IPv4 address / not assignable
+    addr_in_use = 4,
+    access = 5,
+    refused = 6,
+    unreachable = 7,
+    timeout = 8,
+    closed = 9,          // reset, aborted, broken pipe, not connected
+    invalid_socket = 10,
+    resources = 11,      // out of fds / buffers / memory
+    interrupted = 12,
+    other = 13,
+}
 
 
 // ============================================================
@@ -40,7 +43,7 @@ NET_ERR_OTHER: i32 = 13
 // ============================================================
 
 struct NetError {
-    kind: i32,
+    kind: NetErrorKind,
     os_code: i32,
 }
 
@@ -72,19 +75,19 @@ struct IoResult {
 // ============================================================
 
 fn net_no_error(): NetError {
-    return NetError{kind=NET_OK, os_code=0}
+    return NetError{kind=NetErrorKind.ok, os_code=0}
 }
 
-fn net_error(kind: i32, os_code: i32): NetError {
+fn net_error(kind: NetErrorKind, os_code: i32): NetError {
     return NetError{kind=kind, os_code=os_code}
 }
 
 fn net_ok(e: NetError): bool {
-    return e.kind == NET_OK
+    return e.kind == NetErrorKind.ok
 }
 
 fn net_is_timeout(e: NetError): bool {
-    return e.kind == NET_ERR_TIMEOUT
+    return e.kind == NetErrorKind.timeout
 }
 
 fn net_invalid_socket(): TcpSocket {
@@ -116,20 +119,22 @@ fn net_io_err(e: NetError): IoResult {
 // Messages
 // ============================================================
 
-fn net_error_message(kind: i32): string {
-    if kind == NET_OK { return "ok" }
-    if kind == NET_ERR_INIT { return "network stack init failed" }
-    if kind == NET_ERR_BAD_ARG { return "invalid argument" }
-    if kind == NET_ERR_BAD_ADDRESS { return "bad address" }
-    if kind == NET_ERR_ADDR_IN_USE { return "address already in use" }
-    if kind == NET_ERR_ACCESS { return "permission denied" }
-    if kind == NET_ERR_REFUSED { return "connection refused" }
-    if kind == NET_ERR_UNREACHABLE { return "network or host unreachable" }
-    if kind == NET_ERR_TIMEOUT { return "timed out" }
-    if kind == NET_ERR_CLOSED { return "connection closed" }
-    if kind == NET_ERR_INVALID_SOCKET { return "invalid socket" }
-    if kind == NET_ERR_RESOURCES { return "out of resources" }
-    if kind == NET_ERR_INTERRUPTED { return "interrupted" }
+fn net_error_message(kind: NetErrorKind): string {
+    switch kind {
+    case .ok: return "ok"
+    case .init: return "network stack init failed"
+    case .bad_arg: return "invalid argument"
+    case .bad_address: return "bad address"
+    case .addr_in_use: return "address already in use"
+    case .access: return "permission denied"
+    case .refused: return "connection refused"
+    case .unreachable: return "network or host unreachable"
+    case .timeout: return "timed out"
+    case .closed: return "connection closed"
+    case .invalid_socket: return "invalid socket"
+    case .resources: return "out of resources"
+    case .interrupted: return "interrupted"
+    }
     return "unknown network error"
 }
 
@@ -138,20 +143,7 @@ fn net_error_message(kind: i32): string {
 // IPv4 parsing (no NUL-terminated strings, no inet_addr)
 // ============================================================
 
-fn net_str_is(a: string, b: string): bool {
-    n := len(a)
-    if n != len(b) {
-        return false
-    }
-    i: i64 = 0
-    while i < n {
-        if a[i] != b[i] {
-            return false
-        }
-        i += 1
-    }
-    return true
-}
+fn net_str_is(a, b: string): bool => a == b;
 
 // "a.b.c.d" -> host-order u32 value, or -1 if invalid.
 fn net_parse_ipv4(host: string): i64 {
@@ -163,9 +155,8 @@ fn net_parse_ipv4(host: string): i64 {
     part: i64 = 0
     digits: i64 = 0
     parts: i64 = 0
-    i: i64 = 0
-    while i < n {
-        c := cast(i64)host[i]
+    for ch in host {
+        c := cast(i64)ch
         if c >= 48 && c <= 57 {
             part = part * 10 + (c - 48)
             digits += 1
@@ -183,7 +174,6 @@ fn net_parse_ipv4(host: string): i64 {
         } else {
             return -1
         }
-        i += 1
     }
     if digits == 0 || parts != 3 {
         return -1
@@ -214,11 +204,7 @@ fn net_host_cstring(host: string, dst: []byte): bool {
     if n == 0 || n >= cast(i64)len(dst) {
         return false
     }
-    i: i64 = 0
-    while i < n {
-        dst[i] = host[i]
-        i += 1
-    }
+    for ch, i in host { dst[i] = ch }
     dst[n] = 0
     return true
 }

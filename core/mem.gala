@@ -7,10 +7,10 @@
 // An Allocator is a callback plus a data pointer. Every operation goes
 // through the callback with a mode:
 //
-//   MODE_ALLOC     size, align       -> zeroed memory, or 0
-//   MODE_FREE      old (old_size)    -> frees `old`
-//   MODE_FREE_ALL                    -> frees everything (arena, pool)
-//   MODE_RESIZE    old, old_size,
+//   AllocatorMode.alloc     size, align       -> zeroed memory, or 0
+//   AllocatorMode.free      old (old_size)    -> frees `old`
+//   AllocatorMode.free_all                    -> frees everything (arena, pool)
+//   AllocatorMode.resize    old, old_size,
 //                  size, align       -> grows/shrinks `old`, or 0
 //
 // Rules for every allocator here:
@@ -180,13 +180,16 @@ fn bytes_from(p: rawptr, n: i64): []byte {
 // Allocator interface
 // ============================================================
 
-MODE_ALLOC: i32 = 0
-MODE_FREE: i32 = 1
-MODE_FREE_ALL: i32 = 2
-MODE_RESIZE: i32 = 3
+// ASTRA-6.2 Keep the original numeric representation.
+enum AllocatorMode: i32 {
+    alloc = 0,
+    free = 1,
+    free_all = 2,
+    resize = 3,
+}
 
 struct Allocator {
-    callback: fn(data: rawptr, mode: i32, size: u64, align: u64, old: rawptr, old_size: u64): rawptr,
+    callback: fn(data: rawptr, mode: AllocatorMode, size: u64, align: u64, old: rawptr, old_size: u64): rawptr,
     data: rawptr,
 }
 
@@ -196,7 +199,7 @@ fn alloc(size: u64, align: u64, a: Allocator): rawptr {
     // ASTRA 6.2 FIX: reject invalid alignment and zero-size requests.
     if size == 0 || !is_power_of_two(align) { return 0 }
     cb := a.callback
-    return cb(a.data, MODE_ALLOC, size, align, 0, 0)
+    return cb(a.data, AllocatorMode.alloc, size, align, 0, 0)
 }
 
 // Pass the original allocation size, including for OS-backed allocators.
@@ -205,12 +208,12 @@ fn dealloc(p: rawptr, size: u64, a: Allocator) {
         return
     }
     cb := a.callback
-    cb(a.data, MODE_FREE, 0, 0, p, size)
+    cb(a.data, AllocatorMode.free, 0, 0, p, size)
 }
 
 fn dealloc_all(a: Allocator) {
     cb := a.callback
-    cb(a.data, MODE_FREE_ALL, 0, 0, 0, 0)
+    cb(a.data, AllocatorMode.free_all, 0, 0, 0, 0)
 }
 
 // Grows or shrinks `p`. A zero new_size frees it and returns 0.
@@ -221,7 +224,7 @@ fn resize(p: rawptr, old_size: u64, new_size: u64, align: u64, a: Allocator): ra
     if p == 0 { return alloc(new_size, align, a) }
     if !is_power_of_two(align) { return 0 }
     cb := a.callback
-    return cb(a.data, MODE_RESIZE, new_size, align, p, old_size)
+    return cb(a.data, AllocatorMode.resize, new_size, align, p, old_size)
 }
 
 
@@ -337,22 +340,22 @@ fn copy_any(v: any, out: ^any, al: Allocator): bool {
 
 // Alignment above 16 isn't supported (what the OS heaps guarantee): returns 0.
 // ASTRA-6.2 Use os_del for cleanup.
-fn heap_proc(data: rawptr, mode: i32, size: u64, align: u64, old: rawptr, old_size: u64): rawptr {
-    if (mode == MODE_ALLOC || mode == MODE_RESIZE) && align > 16 {
+fn heap_proc(data: rawptr, mode: AllocatorMode, size: u64, align: u64, old: rawptr, old_size: u64): rawptr {
+    if (mode == .alloc || mode == .resize) && align > 16 {
         return 0
     }
 
-    if mode == MODE_ALLOC {
+    if mode == .alloc {
         return os_alloc(size)
     }
-    if mode == MODE_FREE {
+    if mode == .free {
         os_del(old)
         return 0
     }
-    if mode == MODE_RESIZE {
+    if mode == .resize {
         return os_realloc(old, old_size, size)
     }
-    // MODE_FREE_ALL: the heap can't free everything
+    // AllocatorMode.free_all: the heap can't free everything
     return 0
 }
 
@@ -366,7 +369,7 @@ fn heap_allocator(): Allocator {
 // ============================================================
 
 // Freeing the newest allocation gives its bytes back; freeing anything
-// else is a no-op. MODE_FREE_ALL resets the whole arena.
+// else is a no-op. AllocatorMode.free_all resets the whole arena.
 // ASTRA-6.2 Use arena_del for cleanup.
 struct Arena {
     buf: rawptr,
@@ -454,17 +457,17 @@ fn arena_push(a: ^Arena, size: u64, align: u64): rawptr {
     return p
 }
 
-fn arena_proc(data: rawptr, mode: i32, size: u64, align: u64, old: rawptr, old_size: u64): rawptr {
+fn arena_proc(data: rawptr, mode: AllocatorMode, size: u64, align: u64, old: rawptr, old_size: u64): rawptr {
     a := transmute(^Arena)data
 
-    if mode == MODE_ALLOC {
+    if mode == .alloc {
         return arena_push(a, size, align)
     }
-    if mode == MODE_FREE_ALL {
+    if mode == .free_all {
         arena_reset(a)
         return 0
     }
-    if mode == MODE_FREE {
+    if mode == .free {
         // ASTRA 6.2 FIX: reclaim padding too; prevent repeated last-free.
         if a^.last_valid && old != 0 && addr(old) == addr(a^.buf) + a^.last {
             a^.offset = a^.last_prev
@@ -472,7 +475,7 @@ fn arena_proc(data: rawptr, mode: i32, size: u64, align: u64, old: rawptr, old_s
         }
         return 0
     }
-    if mode == MODE_RESIZE {
+    if mode == .resize {
         if old == 0 { return arena_push(a, size, align) }
         // ASTRA 6.2 FIX: validate old range and requested alignment.
         if !is_power_of_two(align) || addr(old) < addr(a^.buf) { return 0 }
@@ -607,10 +610,10 @@ fn pool_owns(p: ^Pool, ptr: rawptr): bool {
     return (off % p^.chunk_size) == 0
 }
 
-fn pool_proc(data: rawptr, mode: i32, size: u64, align: u64, old: rawptr, old_size: u64): rawptr {
+fn pool_proc(data: rawptr, mode: AllocatorMode, size: u64, align: u64, old: rawptr, old_size: u64): rawptr {
     p := transmute(^Pool)data
 
-    if mode == MODE_ALLOC {
+    if mode == .alloc {
         if size > p^.chunk_size || align > 16 || p^.free_head == 0 {
             return 0
         }
@@ -620,7 +623,7 @@ fn pool_proc(data: rawptr, mode: i32, size: u64, align: u64, old: rawptr, old_si
         mem_zero(chunk, p^.chunk_size)
         return chunk
     }
-    if mode == MODE_FREE {
+    if mode == .free {
         if old == 0 || !pool_owns(p, old) {
             return 0
         }
@@ -631,11 +634,11 @@ fn pool_proc(data: rawptr, mode: i32, size: u64, align: u64, old: rawptr, old_si
         }
         return 0
     }
-    if mode == MODE_FREE_ALL {
+    if mode == .free_all {
         pool_reset(p)
         return 0
     }
-    if mode == MODE_RESIZE {
+    if mode == .resize {
         // chunks never change size: keep the same chunk if it still fits
         // ASTRA 6.2 FIX: reject foreign pointers and invalid resize sizes.
         if old != 0 && pool_owns(p, old) && old_size <= p^.chunk_size && size <= p^.chunk_size && is_power_of_two(align) && align <= 16 {
@@ -680,13 +683,13 @@ fn tracking_reset(t: ^Tracking) {
     tracking_init(t, t^.backing)
 }
 
-fn tracking_proc(data: rawptr, mode: i32, size: u64, align: u64, old: rawptr, old_size: u64): rawptr {
+fn tracking_proc(data: rawptr, mode: AllocatorMode, size: u64, align: u64, old: rawptr, old_size: u64): rawptr {
     t := transmute(^Tracking)data
     b := t^.backing
     cb := b.callback
     p := cb(b.data, mode, size, align, old, old_size)
 
-    if mode == MODE_ALLOC {
+    if mode == .alloc {
         if p != 0 {
             t^.allocs += 1
             t^.live += cast(i64)size
@@ -694,14 +697,14 @@ fn tracking_proc(data: rawptr, mode: i32, size: u64, align: u64, old: rawptr, ol
         } else {
             t^.fails += 1
         }
-    } else if mode == MODE_FREE {
+    } else if mode == .free {
         if old != 0 {
             t^.frees += 1
             t^.live -= cast(i64)old_size
         }
-    } else if mode == MODE_FREE_ALL {
+    } else if mode == .free_all {
         t^.live = 0 // Only valid for backing allocators supporting FREE_ALL.
-    } else if mode == MODE_RESIZE {
+    } else if mode == .resize {
         if p != 0 {
             t^.live += cast(i64)size - cast(i64)old_size
             t^.total += cast(i64)size
@@ -729,7 +732,7 @@ fn tracking_report(t: ^Tracking) {
 // Panic allocator (for buffers that must not be allocated from)
 // ============================================================
 
-fn panic_proc(data: rawptr, mode: i32, size: u64, align: u64, old: rawptr, old_size: u64): rawptr {
+fn panic_proc(data: rawptr, mode: AllocatorMode, size: u64, align: u64, old: rawptr, old_size: u64): rawptr {
     eprintln("PANIC: attempted allocation operation on a wrapped buffer")
     exit(1)
     return 0

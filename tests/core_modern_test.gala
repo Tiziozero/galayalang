@@ -1,0 +1,63 @@
+// From the repository root run galac run tests/core_modern_test.gala
+import "core/json.gala"
+import "core/mem.gala"
+import "core/map.gala"
+import "core/strings.gala"
+import "core/net.gala"
+
+fn main(): i32 {
+    max, valid := try_parse_u64("18446744073709551615")
+    if !valid || max != 0xFFFFFFFFFFFFFFFF { return 1 }
+    _, overflow := try_parse_u64("18446744073709551616")
+    _, underflow := try_parse_i64("-9223372036854775809")
+    if overflow || underflow { return 2 }
+    n, signed_ok := try_parse_i64("-42")
+    f, float_ok := try_parse_f64("1.25e2")
+    if !signed_ok || n != -42 || !float_ok || f != 125.0 { return 3 }
+    if parse_i64("+", &n) || n != -42 { return 4 }
+
+    tracker := Tracking{heap_allocator(), 0, 0, 0, 0, 0, 0}
+    a := tracking_allocator(&tracker)
+    m := map_make::<i64, i64>(0, a)
+    m.hash = fn(key: i64): u64 => 0
+    for i in 24 {
+        if !map_put(&m, i, i * 2) { return 5 }
+    }
+    if !map_remove(&m, 1) || !map_has(&m, 23) { return 6 }
+    if !map_put(&m, 23, 42) || m.count != 23 { return 7 }
+    if !map_put(&m, 30, 1) || !map_get(&m, 23, &n) || n != 42 { return 8 }
+    keys := map_keys(m, a)
+    vals := map_values(m, a)
+    if len(keys) != 24 || len(vals) != 24 { return 9 }
+    slice_del(keys, a)
+    slice_del(vals, a)
+    map_clear(&m)
+    if map_has(&m, 23) || m.used != 0 { return 10 }
+    map_del(&m)
+    if tracker.live != 0 { return 11 }
+
+    root, err := json_read("{\"k\":\"old\",\"k\":{\"n\":42}}", a)
+    if len(err.message) != 0 || root != .obj { return 12 }
+    child, found := json_lookup(root, "k")
+    leaf, present := json_lookup(child, "n")
+    amount, numeric := leaf.num
+    _, wrong := leaf.str
+    _, missing := json_lookup(root, "missing")
+    if !found || !present || !numeric || amount != 42.0 || wrong || missing { return 13 }
+    output := json_dump(root, a)
+    expected := "{\"k\":{\"n\":42}}"
+    if output != expected { return 14 }
+    string_del(output, a)
+    json_del(root, a)
+    bad, issue := json_read("{\"x\":1}!", a)
+    if bad != .invalid || issue.pos != 7 || len(issue.message) == 0 { return 15 }
+    if json_parse("{\"x\":\"ok\",}", &bad, a) || tracker.live != 0 { return 16 }
+    timeout_err := net_error(.timeout, 1)
+    if !net_is_timeout(timeout_err) || net_ok(timeout_err) { return 17 }
+    if net_host_to_ipv4("localhost") != 2130706433 { return 18 }
+    left, right, split := str_cut_once("a=b=c", "=")
+    if !split || len(left) != 1 || len(right) != 3 { return 19 }
+    _, _, empty_sep := str_cut_once("abc", "")
+    if empty_sep { return 20 }
+    return 0
+}

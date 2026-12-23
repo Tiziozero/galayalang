@@ -1,0 +1,26 @@
+// flags-linux: -l:libraylib.so.620
+// flags-windows: -l:lib/raylib.lib
+import "core/draw.gala"
+import "core/mem.gala"
+
+fn main(): i32 {
+    original := point(3, 4)
+    moved := translate(original, 5, -1)
+    pos, ok := moved.point
+    if !ok || pos.x != 8 || pos.y != 3 { return 1 }
+    start, valid := original.point
+    if !valid || start.x != 3 { return 2 }
+    translated_line := translate(line(1, 2, 3, 4), -1, 2)
+    segment, is_line := translated_line.line
+    if !is_line || segment.x1 != 0 || segment.y2 != 6 { return 3 }
+    pool_storage := arena_make(65536, heap_allocator())
+    a := arena_allocator(&pool_storage)
+    shift := fn(p: v2, args: []any): v2 { return v2{p.x + 1, p.y + 2} }
+    wrapped := transformed(a, transformed(a, original, shift), shift)
+    poly := new::<Poly>(a)
+    if poly == 0 || wrapped != .transformed { return 4 }
+    tessellate(&wrapped, poly)
+    if poly^.n != 1 || poly^.pts[0].x != 5 || poly^.pts[0].y != 8 { return 5 }
+    arena_del(&pool_storage)
+    return 0
+}

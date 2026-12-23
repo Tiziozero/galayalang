@@ -114,23 +114,23 @@ struct AddrInfoOut {
 // Error capture
 // ============================================================
 
-fn net_kind_from_errno(e: i32): i32 {
-    if e == EINTR { return NET_ERR_INTERRUPTED }
-    if e == EAGAIN || e == ETIMEDOUT { return NET_ERR_TIMEOUT }
-    if e == ECONNREFUSED { return NET_ERR_REFUSED }
-    if e == EADDRINUSE { return NET_ERR_ADDR_IN_USE }
-    if e == EADDRNOTAVAIL || e == EAFNOSUPPORT { return NET_ERR_BAD_ADDRESS }
-    if e == EACCES || e == EPERM { return NET_ERR_ACCESS }
-    if e == ENETUNREACH || e == EHOSTUNREACH { return NET_ERR_UNREACHABLE }
+fn net_kind_from_errno(e: i32): NetErrorKind {
+    if e == EINTR { return NetErrorKind.interrupted }
+    if e == EAGAIN || e == ETIMEDOUT { return NetErrorKind.timeout }
+    if e == ECONNREFUSED { return NetErrorKind.refused }
+    if e == EADDRINUSE { return NetErrorKind.addr_in_use }
+    if e == EADDRNOTAVAIL || e == EAFNOSUPPORT { return NetErrorKind.bad_address }
+    if e == EACCES || e == EPERM { return NetErrorKind.access }
+    if e == ENETUNREACH || e == EHOSTUNREACH { return NetErrorKind.unreachable }
     if e == ECONNRESET || e == ECONNABORTED || e == EPIPE || e == ENOTCONN {
-        return NET_ERR_CLOSED
+        return NetErrorKind.closed
     }
-    if e == EBADF || e == ENOTSOCK { return NET_ERR_INVALID_SOCKET }
+    if e == EBADF || e == ENOTSOCK { return NetErrorKind.invalid_socket }
     if e == EMFILE || e == ENFILE || e == ENOBUFS || e == ENOMEM {
-        return NET_ERR_RESOURCES
+        return NetErrorKind.resources
     }
-    if e == EINVAL { return NET_ERR_BAD_ARG }
-    return NET_ERR_OTHER
+    if e == EINVAL { return NetErrorKind.bad_arg }
+    return NetErrorKind.other
 }
 
 // Call this immediately after the failing syscall, before anything else.
@@ -140,7 +140,7 @@ fn net_fail(): NetError {
 }
 
 fn net_bad_socket(): NetError {
-    return net_error(NET_ERR_INVALID_SOCKET, 0)
+    return net_error(NetErrorKind.invalid_socket, 0)
 }
 
 
@@ -185,11 +185,11 @@ fn net_send_raw(s: TcpSocket, p: ^byte, count: i64): IoResult {
             return net_io_ok(r)
         }
         err := net_fail()
-        if err.kind != NET_ERR_INTERRUPTED {
+        if err.kind != NetErrorKind.interrupted {
             return net_io_err(err)
         }
     }
-    return net_io_err(net_error(NET_ERR_OTHER, 0))
+    return net_io_err(net_error(NetErrorKind.other, 0))
 }
 
 
@@ -207,7 +207,7 @@ fn tcp_connect(host: string, port: u16): SockResult {
     host_buf := [256]byte{}
     port_buf := [8]byte{}
     if !net_host_cstring(host, host_buf[0:256]) {
-        return net_sock_err(net_error(NET_ERR_BAD_ADDRESS, 0))
+        return net_sock_err(net_error(NetErrorKind.bad_address, 0))
     }
     // Port as a decimal C string.
     net_port_cstring(port, port_buf[0:8])
@@ -220,10 +220,10 @@ fn tcp_connect(host: string, port: u16): SockResult {
 
     rc := getaddrinfo(&host_buf[0], &port_buf[0], &hints, &found)
     if rc != 0 || found.p == 0 {
-        return net_sock_err(net_error(NET_ERR_BAD_ADDRESS, rc))
+        return net_sock_err(net_error(NetErrorKind.bad_address, rc))
     }
 
-    last := net_error(NET_ERR_BAD_ADDRESS, 0)
+    last := net_error(NetErrorKind.bad_address, 0)
     cur := found.p
     while cur != 0 {
         fd := socket(cur^.family, cur^.socktype, cur^.protocol)
@@ -297,11 +297,11 @@ fn tcp_accept(server: TcpSocket): SockResult {
             return net_sock_ok(TcpSocket{fd=cast(i64)fd})
         }
         err := net_fail()
-        if err.kind != NET_ERR_INTERRUPTED {
+        if err.kind != NetErrorKind.interrupted {
             return net_sock_err(err)
         }
     }
-    return net_sock_err(net_error(NET_ERR_OTHER, 0))
+    return net_sock_err(net_error(NetErrorKind.other, 0))
 }
 
 
@@ -330,7 +330,7 @@ fn tcp_send_all(s: TcpSocket, data: []byte): NetError {
             return r.err
         }
         if r.n == 0 {
-            return net_error(NET_ERR_CLOSED, 0)
+            return net_error(NetErrorKind.closed, 0)
         }
         sent += r.n
     }
@@ -343,7 +343,7 @@ fn tcp_recv(s: TcpSocket, buffer: []byte): IoResult {
     }
     n := len(buffer)
     if n == 0 {
-        return net_io_err(net_error(NET_ERR_BAD_ARG, 0))
+        return net_io_err(net_error(NetErrorKind.bad_arg, 0))
     }
     while true {
         r := recv(cast(i32)s.fd, &buffer[0], cast(u64)n, 0)
@@ -351,11 +351,11 @@ fn tcp_recv(s: TcpSocket, buffer: []byte): IoResult {
             return net_io_ok(r)
         }
         err := net_fail()
-        if err.kind != NET_ERR_INTERRUPTED {
+        if err.kind != NetErrorKind.interrupted {
             return net_io_err(err)
         }
     }
-    return net_io_err(net_error(NET_ERR_OTHER, 0))
+    return net_io_err(net_error(NetErrorKind.other, 0))
 }
 
 

@@ -1,51 +1,50 @@
-.DEFAULT_GOAL := run
-
-ODIN := odin
-FILE ?= main.gala
+# // ASTRA-6.2 Build the compiler separately from programs and tests.
+.DEFAULT_GOAL := all
+ODIN ?= odin
+FILE ?= src/examples/main.gala
 ARGS ?=
-
-# Recursive wildcard, independent of the operating system.
-rwildcard = $(foreach d,$(wildcard $(1)*),\
-    $(call rwildcard,$d/,$2) $(filter $(subst *,%,$2),$d))
-
-GALA_FILES := $(call rwildcard,./,*.gala)
-ODIN_FILES := $(call rwildcard,./,*.odin)
-
 ifeq ($(OS),Windows_NT)
+    PYTHON ?= python
     EXE := .exe
     TARGET := windows
-    LD_PATH :=
-    RAYLIB ?= -l:lib/raylib.lib -l:winmm -l:user32 -l:gdi32 -l:opengl32 -l:shell32
-    CLEAN := cmd /C del /Q
+    RAYLIB ?= -l:src/lib/raylib.lib -l:winmm -l:user32 -l:gdi32 -l:opengl32 -l:shell32
 else
-    EXE :=
+    PYTHON ?= python3
     TARGET := linux
-    LD_PATH := LD_LIBRARY_PATH=.:$${LD_LIBRARY_PATH}
-    RAYLIB ?= -l:libraylib.so.620 # -l:lib/stb_image.o
-    CLEAN := rm -f
+    RAYLIB ?= -l:src/lib/libraylib.so.620
+    LD_PATH := LD_LIBRARY_PATH="./src/lib$${LD_LIBRARY_PATH:+:$$LD_LIBRARY_PATH}"
 endif
 
-GALAC := ./galac$(EXE)
-PROG  := prog$(EXE)
+GALAC := dist/galac$(EXE)
+PROG := dist/prog$(EXE)
 
-.PHONY: all build run debug clean
+.PHONY: all compiler galac galac.exe build run debug test list-tests clean
+all: compiler
+galac galac.exe: compiler
 
-all: run
+compiler: $(GALAC)
+	$(PYTHON) build.py stage
 
-build: $(PROG)
+$(GALAC): $(wildcard src/*.odin) makefile
+	$(PYTHON) -c "import os; os.makedirs('dist', exist_ok=True)"
+	$(ODIN) build src -out:$@ -debug
 
-run: $(PROG)
-	$(LD_PATH) ./$(PROG) $(ARGS)
+# FILE and flags can change even when the source is older than prog.
+build: compiler
+	$(GALAC) build "$(FILE)" -o:$(PROG) -target:$(TARGET) $(RAYLIB)
 
-$(PROG): $(GALA_FILES) $(FILE) galac$(EXE)
-	$(GALAC) build $(FILE) -o:$@ -target:$(TARGET) $(RAYLIB)
+run: build
+	$(LD_PATH) $(PROG) $(ARGS)
 
-debug: $(GALA_FILES) $(FILE) galac$(EXE)
-	$(GALAC) build $(FILE) -o:$(PROG) -target:$(TARGET) -debug $(RAYLIB)
-	$(LD_PATH) ./$(PROG) $(ARGS)
+debug: compiler
+	$(GALAC) build "$(FILE)" -o:$(PROG) -target:$(TARGET) -debug $(RAYLIB)
+	$(LD_PATH) $(PROG) $(ARGS)
 
-galac$(EXE): $(ODIN_FILES)
-	$(ODIN) build . -out:$@ -debug
+test: compiler
+	$(PYTHON) tests/run.py --galac $(GALAC)
+
+list-tests:
+	$(PYTHON) tests/run.py --list
 
 clean:
-	$(CLEAN) galac$(EXE) prog$(EXE)
+	$(PYTHON) build.py clean

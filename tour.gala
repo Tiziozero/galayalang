@@ -10,9 +10,8 @@ fn tour_editor_recovery() {
 /*
     Gala language tour
 
-    Put tour.gala beside core/ and build it with galac build tour.gala.
-    (OPUS-5.6: + build, here and in the commands below.)
-    Run ./tour on Linux or tour.exe on Windows.
+    // ASTRA-6.2 Run the tour from the repository root with make run FILE=tour.gala.
+    The program is dist/prog on Linux and dist/prog.exe on Windows.
 
     Start at main for the itinerary. Each chapter prints a result and checks
     it. If an example disagrees with its comment, main returns its chapter
@@ -25,24 +24,24 @@ fn tour_editor_recovery() {
 
     Build galac itself from the repository root (needs the Odin compiler):
 
-        odin build . -o:speed -out:galac (galac.exe on Windows)
+        make  (creates dist/galac or dist/galac.exe and stages core/)
 
-    OPUS-5.6: -o:speed makes galac itself about twice as fast. Every galac
+    Add dist to PATH for the standalone commands below. Every galac
     command starts with what to do: build, run, check, clean or lsp.
 
     galac turns one .gala file, plus everything it imports, into C and then
-    calls clang or gcc to make the program. Imports are found relative to the
-    importing file, so keep core/ beside your program.
+    calls clang or gcc to make the program. Imports starting with ./ or ../ resolve relative to the
+    importing file. Plain paths use the working directory, then the compiler directory.
 
         galac run tour.gala              build it and run it
         galac build tour.gala            compile and link ./tour (tour.exe)
         galac build tour.gala -o:bin/tour      choose the output path
         galac build tour.gala -release   optimised build (-O2, no debug info)
         galac build tour.gala -O0        pick the optimisation level yourself
-        galac build main.gala -l:raylib  link a library: a bare name becomes
+        galac build src/examples/main.gala -l:raylib  link a library: a bare name becomes
                                          -lraylib, a path or file name such as
-                                         -l:libraylib.so.620 is passed as is
-        galac build main.gala -L:lib     add a library search folder
+                                         -l:src/lib/libraylib.so.620 is passed as is
+        galac build src/examples/main.gala -L:src/lib     add a library search folder
         galac build tour.gala -target:windows  build for another platform
                                          (linux, windows, or a 64-bit clang
                                          target triple such as x86_64-pc-windows-gnu)
@@ -81,8 +80,11 @@ fn tour_editor_recovery() {
 
     Shortcuts in the repository:
 
-        make                     rebuild galac if needed, build main.gala, run it
-        make FILE=tour.gala      the same for another file
+        // ASTRA-6.2 Repository build commands.
+        make                     build the compiler in dist/
+        make run                 build and run src/examples/main.gala
+        make run FILE=tour.gala  run this tour
+        make test                run all Gala cases and Python checks
         make debug               build with -debug (compiler debug output)
         python tests/run.py      run the test suite (see tests/README.md)
         python tests/run.py union   only tests whose path contains "union"

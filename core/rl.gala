@@ -1,9 +1,10 @@
+// ASTRA-6.2 Use the bundled Raylib under src/lib.
 // CLAUDE OPUS 5.5: removed the semicolons that end statements, to match tour.gala.
 // CLAUDE OPUS 5.5: this was rl_posix.gala, now shared by Linux and Windows;
 // rl_posix.gala and rl_windows.gala forward it. The Windows system
 // libraries come from the @link below (core_old/rl_windows.gala used
 // /DEFAULTLIB lines). Link raylib itself as before, e.g.
-// -l:libraylib.so.620 on Linux or -l:lib/raylib.lib on Windows.
+// -l:src/lib/libraylib.so.620 on Linux or -l:src/lib/raylib.lib on Windows.
 // rl.gala
 import "./core.gala"
 import "./fmt.gala"

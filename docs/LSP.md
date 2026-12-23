@@ -108,17 +108,16 @@ same result as before (258/259, 1 to-do).
 
 ## Setting up an editor
 
-Build galac first: `odin build . -out:galac`, or `make galac` (`make galac.exe` on Windows).
+Run `make` at the repository root. The compiler is built in `dist/` from the Odin files in `src/`.
 
 ### VS Code
 
-Install the extension from `gala-vscode/gala-language-0.0.2.vsix`:
+Install the extension from `src/editors/gala-vscode/gala-language-0.0.2.vsix`:
 Extensions view, `...` menu, *Install from VSIX...*. It replaces the 0.0.1
 highlighting-only version.
 
-It looks for galac in this order: the `gala.compilerPath` setting, `galac` in
-the open folder, then `galac` on your PATH. Open the repository folder and it
-finds the one you build.
+For the bundled 0.0.2 VSIX, set `gala.compilerPath` to `dist/galac` or `dist/galac.exe` in the repository workspace.
+The updated extension source checks that setting, then `dist/`, the workspace root and PATH in order.
 
 It runs a copy of galac as the server, so `make` can still replace galac
 while VS Code is open (Windows won't overwrite a running program). The copy
@@ -130,7 +129,7 @@ command palette does it by hand. Messages go to the *Gala* output panel.
 To rebuild the .vsix after changing the extension (needs Node.js):
 
 ```
-cd gala-vscode
+cd src/editors/gala-vscode
 npm install
 npx @vscode/vsce package --allow-missing-repository --skip-license
 ```

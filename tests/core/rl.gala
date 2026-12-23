@@ -1,8 +1,9 @@
+// ASTRA-6.2 Use the bundled Raylib under src/lib.
 // CLAUDE OPUS 5.5: new test.
 // core/rl.gala: raylib bindings. No window is opened; this checks that the
 // struct layouts match raylib's and that calls reach the library.
-// flags-linux: -l:libraylib.so.620
-// flags-windows: -l:lib/raylib.lib
+// flags-linux: -l:src/lib/libraylib.so.620
+// flags-windows: -l:src/lib/raylib.lib
 import "tests/support/check.gala"
 import "core/rl.gala"
 

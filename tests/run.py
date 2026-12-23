@@ -5,14 +5,14 @@
     python tests/run.py                 run every test
     python tests/run.py strings map     only tests whose path contains a word
     python tests/run.py --list          show the tests without running them
-    python tests/run.py --galac PATH    use another compiler (default: ./galac)
+    python tests/run.py --galac PATH    use another compiler (default: dist/galac)
 
 Run it from anywhere; the compiler always runs from the repository root, so
 imports such as "core/fmt.gala" and "tests/support/check.gala" resolve the
 same way they do for your own programs.
 
-A test is a .gala file in a folder under tests/. Files directly in tests/ without the _test.gala suffix,
-files in tests/support/ and files whose name starts with "_" are not tests. Comment lines starting with one
+All .gala files under tests/ are cases except support/ and _ helpers.
+The runner also executes check_*.py scripts with the compiler path. Comment lines starting with one
 of these words tell the runner what to expect:
 
     // error: text       the program must NOT compile, and the compiler's
@@ -101,11 +101,8 @@ class Result:
 # ---------------------------------------------------------------- discovery
 
 def is_helper(path):
-    # Standalone tests at the suite root opt in with the _test.gala suffix.
-    rel = path.relative_to(TESTS_DIR)
-    if rel.parts[0] == "support" or path.name.startswith("_"):
-        return True
-    return len(rel.parts) == 1 and not path.name.endswith("_test.gala")
+    # // ASTRA-6.2 Apply the same discovery rules at every depth.
+    return path.relative_to(TESTS_DIR).parts[0] == "support" or path.name.startswith("_")
 
 
 def parse_case(name, text):
@@ -235,10 +232,10 @@ def check_positive(case, galac, work):
     if not exe.exists():
         return f"[{HOST_TARGET}] compiler reported success but made no program"
 
-    # Shared libraries kept in the repository root (raylib) must be found.
+    # // ASTRA-6.2 Resolve the bundled Raylib when running from a temporary folder.
     env = os.environ.copy()
     search = "PATH" if ON_WINDOWS else "LD_LIBRARY_PATH"
-    env[search] = str(ROOT) + os.pathsep + env.get(search, "")
+    env[search] = os.pathsep.join(filter(None, [str(ROOT / "src/lib"), env.get(search)]))
     try:
         p = subprocess.run([str(exe)], cwd=work, capture_output=True, timeout=RUN_TIMEOUT, env=env)
     except subprocess.TimeoutExpired:
@@ -291,11 +288,15 @@ def indent(text):
 def main():
     ap = argparse.ArgumentParser(description="Run the Gala tests.")
     ap.add_argument("words", nargs="*", help="only run tests whose name contains one of these")
-    ap.add_argument("--galac", default=str(ROOT / ("galac" + EXE)), help="compiler to test")
+    ap.add_argument("--galac", default=str(ROOT / "dist" / ("galac" + EXE)), help="compiler to test")
     ap.add_argument("--list", action="store_true", help="list the tests and exit")
     ap.add_argument("-j", "--jobs", type=int, default=os.cpu_count() or 2)
     args = ap.parse_args()
 
+    # // ASTRA-6.2 Include recovery and future Python checks in the same run.
+    checks = [p for p in sorted(TESTS_DIR.rglob("check_*.py"))
+              if not is_helper(p) and (not args.words or
+                  any(w in p.relative_to(TESTS_DIR).as_posix() for w in args.words))]
     cases = discover(args.words)
     for number, case in enumerate(cases):
         case.stem = f"gala_test_{number}"
@@ -303,8 +304,10 @@ def main():
         for c in cases:
             kind = "reject" if c.negative else "run"
             print(f"{kind:6} {c.name}" + (f"   (todo: {c.todo})" if c.todo else ""))
+        for path in checks:
+            print("check ", path.relative_to(TESTS_DIR).as_posix())
         return 0
-    if not cases:
+    if not cases and not checks:
         print("no tests matched")
         return 1
 
@@ -335,14 +338,26 @@ def main():
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
 
-    passed = len(cases) - len(failed) - len(todo)
-    summary = f"\n{passed}/{len(cases)} passed"
+    # // ASTRA-6.2 Run all checks even after a Gala failure and propagate either failure.
+    failures = [r.case.name for r in failed]
+    for path in checks:
+        name = path.relative_to(TESTS_DIR).as_posix()
+        code, log, _ = run([sys.executable, "-E", str(path), str(galac)], ROOT, 300)
+        if code != 0:
+            failures.append(name)
+            print(f"FAIL {name} (exit {code})\n{indent(log)}")
+        else:
+            print(f"ok   {name}")
+
+    total = len(cases) + len(checks)
+    passed = total - len(failures) - len(todo)
+    summary = f"\n{passed}/{total} passed"
     if todo:
         summary += f", {len(todo)} todo"
-    if failed:
-        summary += f", {len(failed)} FAILED: " + ", ".join(r.case.name for r in failed)
+    if failures:
+        summary += f", {len(failures)} FAILED: " + ", ".join(failures)
     print(summary)
-    return 1 if failed else 0
+    return 1 if failures else 0
 
 
 if __name__ == "__main__":

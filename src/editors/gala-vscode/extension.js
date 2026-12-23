@@ -40,6 +40,9 @@ function findCompiler() {
         return path.join(folder.uri.fsPath, setting);
     }
     if (folder) {
+        // ASTRA-6.2 Prefer the current build over any older root binary.
+        const built = path.join(folder.uri.fsPath, 'dist', exeName());
+        if (fs.existsSync(built)) return built;
         const local = path.join(folder.uri.fsPath, exeName());
         if (fs.existsSync(local)) return local;
     }

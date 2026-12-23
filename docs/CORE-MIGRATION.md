@@ -44,6 +44,6 @@ JSON still supports strings, numbers and objects. The invalid tag indicates a fa
 
 ## Regression tests
 
-Run `galac run core_modern_test.gala` and `galac run tour.gala` beside core/. For drawing, link your usual Raylib library, for example `galac run draw_modern_test.gala -l:lib/raylib.lib` on Windows. The test exercises drawing data without opening a window. Both new tests return zero on success. Other exit codes identify the failed check.
+Run `make test` for the full suite or `python tests/run.py modern_test` after building the compiler. The drawing test uses the bundled Raylib without opening a window. Run the tour with `make run FILE=tour.gala`.
 
 The older Linux compiler available here needed a temporary 64-bit word alias and a slice descriptor helper in place of @target_unsigned_word and @slice. Both new tests passed on that copy. Windows-target C passed syntax checks only. The distributed files keep the native built-ins and need the newer compiler used by the attached tour.

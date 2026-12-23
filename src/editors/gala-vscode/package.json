@@ -37,7 +37,7 @@
         "gala.compilerPath": {
           "type": "string",
           "default": "",
-          "description": "Path to galac. Empty: galac in the open folder, then galac on the PATH. A relative path is relative to the open folder."
+          "description": "Path to galac. Empty: dist/galac, galac in the open folder, then galac on the PATH. A relative path is relative to the open folder."
         }
       }
     }

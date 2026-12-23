@@ -1,5 +1,6 @@
-// flags-linux: -l:libraylib.so.620
-// flags-windows: -l:lib/raylib.lib
+// ASTRA-6.2 Use the bundled Raylib under src/lib.
+// flags-linux: -l:src/lib/libraylib.so.620
+// flags-windows: -l:src/lib/raylib.lib
 import "core/draw.gala"
 import "core/mem.gala"
 

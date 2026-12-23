@@ -2,6 +2,7 @@
 // core/core.gala and the C runtime underneath it (core/libc.gala).
 import "tests/support/check.gala"
 import "core/core.gala"
+import "core/libc.gala" // OPUS-5.6: core.gala no longer forwards it
 import "core/mem.gala"
 import "core/args.gala"
 

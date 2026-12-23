@@ -103,6 +103,8 @@ fn tour_editor_recovery() {
 // ASTRA-6.2 The ownership chapter uses the typed allocation API.
 import { allocate, allocation_resize, allocation_del, heap_allocator } from "./core/mem.gala"
 import { println } from "./core/fmt.gala"
+// OPUS-5.6: importing a module again is allowed. It is loaded once.
+import { println, eprintln } from "./core/fmt.gala"
 
 fn main(): i32 {
     if !bindings()       { return 1 }
@@ -162,6 +164,10 @@ fn collections(): bool {
     grid: [2][2]i64 = { { 1, 2 }, { 3 } }
     if small[2] != 3 || len(data) != 3 || data[1] != 3.4 || grid[1][1] != 0 { return false }
 
+    // OPUS-5.6: a slice only points at its elements. A function can't return a slice
+    // literal or a slice of its own array, because those are gone when it returns.
+    // Return the array itself, or allocate (chapter 9).
+
     window := samples[1:3]       // Lower bound included, upper bound excluded.
     window[0] = 25               // The slice borrows the array's storage.
 
@@ -179,6 +185,7 @@ fn collections(): bool {
     // only known at run time, aren't checked.
 
     // String iteration and indexing work in bytes. A string carries its length.
+    // OPUS-5.6: its bytes can be read, not changed: word[0] = 'g' is an error.
     word := "Gala"
     initial_byte: byte = word[0]
     // OPUS-5.6: == and != compare the text of two strings, literals included.
@@ -226,6 +233,8 @@ fn iteration(): bool {
 
 // 4. Calls, function values and multiple results
 
+// OPUS-5.6: parameters and loop variables are read-only, and so are the elements
+// and fields inside them. What a pointer or slice parameter points at isn't.
 fn scale(value: i64, factor := 2): i64 { return value * factor }
 
 fn apply(value: i64, transform: fn(n: i64): i64): i64 {
@@ -387,8 +396,16 @@ fn inspection(): bool {
 
 // 8. Modules, target selection and C interop
 
+// OPUS-5.6: the program starts at the main of the file given to galac. An imported
+// file can have a main too, which is only used when that file is built by itself.
+//
 // A selective import is shown at the top. 'import "./file.gala"' brings in
 // the file's exported names; 'forward import' makes them available onward.
+// OPUS-5.6: a module may be imported any number of times, directly or through
+// modules that forward it. The names are the same ones each time, so they don't
+// clash. Two different modules that declare the same name still do: math.gala
+// and libc.gala both have a pow. Import the one you need by name, as
+// 'import { malloc } from "./core/libc.gala"' does.
 // An extern declaration describes a symbol supplied by the linker.
 extern fn toupper(character: i32): i32
 
@@ -419,8 +436,11 @@ fn owned_memory(): bool {
     view[0] = 42
     count: u64 = len(block.items)
     shared := block.items[1] == 42
-    // ASTRA-6.2 len() and @size_of() can both be used in a byte context. // OPUS-5.5: @size_of (plain form removed)
-    borrowed: byte = len(view)
+    // OPUS-5.6: a length only known at run time fits i64 and u64 (and floats). Anything
+    // smaller could cut it off, so that takes a cast, also in a comparison. The
+    // length of a fixed array is known, so there only the value has to fit.
+    // ASTRA-6.2 @size_of() can be used in a byte context. // OPUS-5.5: @size_of (plain form removed)
+    borrowed := cast(byte)len(view) // OPUS-5.6: + cast
     width: byte = @size_of(i32) // OPUS-5.5: @size_of (plain form removed)
     allocation_del(&block)
     println("9. Owned {} elements, borrowed {}, released {}.", count, borrowed, count)

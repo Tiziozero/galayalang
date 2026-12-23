@@ -1,0 +1,27 @@
+// OPUS-5.6: new test.
+// Importing a module again is allowed, in any form. It is loaded once, so every
+// route gives the same names.
+// cross: off
+import "tests/support/check.gala"
+import "core/fmt.gala"; import "core/fmt.gala"     // the same line twice
+import { println } from "core/fmt.gala"            // and by name
+import "core/../core/fmt.gala"                     // another way to write the path
+import "core/libc.gala"
+import "core/cfunctions_posix.gala"                // forwards libc.gala
+forward import "core/core_posix.gala"              // forwards libc.gala, and is forwarded
+import "core/core.gala"
+
+// Windows ignores case in file names, so these are the files above. This used to
+// load them a second time and report every name in them as a duplicate.
+@if(WINDOWS) {
+    import "Core/FMT.gala"
+    import "core\\Libc.gala"
+}
+
+// output: once
+fn main(): i32 {
+    word := "four\0"
+    check_int(cast(i64)strlen(&word[0]), 4, "a name that came through several imports")
+    println("once")
+    return finish()
+}

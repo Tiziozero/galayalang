@@ -1,0 +1,12 @@
+// OPUS-5.6: new file. Only the file being built has the program's main.
+// (Building one without a main is an error too, but not with -emit-c, which these
+// tests use: it might be a library.)
+
+//--- importing_main_by_name
+// error: has no exported symbol "main"
+import { main } from "tests/support/module_with_main.gala"
+
+//--- exported_from_an_imported_file
+// error: Can't export "main" from an imported file
+import "tests/support/exports_main.gala"
+fn main() { }

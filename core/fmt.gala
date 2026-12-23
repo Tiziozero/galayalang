@@ -8,6 +8,7 @@
 // Platform independent: output goes through core's write_fd.
 
 import "./core.gala"
+import "./libc.gala"
 
 
 // ============================================================

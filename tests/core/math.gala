@@ -1,0 +1,14 @@
+// OPUS-5.6: new test.
+// math.gala next to core.gala and mem.gala. These two forwarded libc.gala, whose
+// pow, sqrt, ... clash with math.gala's, so the three couldn't be used together.
+import "tests/support/check.gala"
+import "core/core.gala"
+import "core/mem.gala"
+import "core/math.gala"
+
+fn main(): i32 {
+    check_float(sqrt(16.0), 4.0, "sqrt")
+    check_float(pow(2.0, 10.0), 1024.0, "pow")
+    check_float(floor(-1.5), -2.0, "floor")
+    return finish()
+}

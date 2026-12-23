@@ -2,6 +2,7 @@
 // the semicolons that end statements, to match tour.gala).
 // OPUS-5.5: `flt` (removed from core.gala) replaced with f32 throughout.
 import "core/core.gala"
+import "core/libc.gala" // OPUS-5.6: core.gala and mem.gala no longer forward it
 import "core/mem.gala"
 import "core/rl_posix.gala"
 import "core/fmt.gala"

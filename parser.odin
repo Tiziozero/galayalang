@@ -2343,7 +2343,7 @@ parse_parallel :: proc(p: ^Parser, prefix: ^[dynamic]StmtId, first: ExprId) -> S
         } else {
             name := fmt.aprintf("$dest%d_%d", span.start, i)
             address := add_expr(Reference{dst}, at)
-            append(prefix, add_stmt(VarDec{name=name, value=address}, at))
+            append(prefix, add_stmt(VarDec{name=name, value=address, assign_target=true}, at))
             targets[i] = add_expr(Deref{add_expr(Symbol{name}, at)}, at)
             names[i] = name
         }

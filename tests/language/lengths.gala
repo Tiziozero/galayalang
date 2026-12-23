@@ -1,0 +1,19 @@
+// OPUS-5.6: new test. len() fits i64 and u64. Smaller integers need a cast, unless
+// the length is known while compiling.
+import "tests/support/check.gala"
+
+fn main(): i32 {
+    items := [300]i64{}
+    view := items[:]
+    a: i64 = len(view)
+    b: u64 = len(view) + 1
+    check(a == 300 && b == 301, "64 bits")
+    check_int(cast(i64)cast(u8)len(view), 44, "a cast may cut it to size")
+    check_int(cast(i64)cast(i32)(len(view) * 2), 600, "a cast around a sum")
+
+    small := [4]i64{}
+    c: u8 = len(small)
+    d: i32 = len("abc") + 1
+    check(c == 4 && d == 4, "known lengths")
+    return finish()
+}

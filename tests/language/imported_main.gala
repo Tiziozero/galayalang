@@ -1,0 +1,9 @@
+// OPUS-5.6: new test. The program starts at the main of the file being built. An
+// imported file's main stays an ordinary function of that file.
+import "tests/support/check.gala"
+import "tests/support/module_with_main.gala"
+
+fn main(): i32 {
+    check_int(from_module_with_main(), 42, "the module still calls its own main")
+    return finish()
+}

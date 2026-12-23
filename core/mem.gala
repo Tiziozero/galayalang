@@ -26,7 +26,7 @@
 // The owner remembers that allocator for resize and deletion.
 // The raw alloc/resize/dealloc functions below implement the callback protocol.
 
-forward import "./libc.gala"
+import "./libc.gala"
 import "./core.gala"
 import "./fmt.gala"
 

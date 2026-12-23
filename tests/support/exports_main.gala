@@ -1,0 +1,2 @@
+// OPUS-5.6: new helper for reject/entry_point.gala.
+export fn main() { }

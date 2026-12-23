@@ -1,4 +1,5 @@
 import "core/core.gala";
+import "core/libc.gala"; // OPUS-5.6: core.gala no longer forwards it
 import "core/mem.gala";
 import "core/rl_posix.gala";
 import "core/draw.gala";

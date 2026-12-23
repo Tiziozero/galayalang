@@ -852,7 +852,7 @@ declare_item :: proc(l: ^Lowerer, mod: ModId, id: ItemId) {
             // ASTRA-6.2 FIX: Private instances cannot collide across independently compiled Gala units,
             // OPUS-5.6: .Internal is the default above now, so it isn't set here
             _ = info
-        } else if it.name == "main" {
+        } else if is_entry_point(it.name, mod) { // OPUS-5.6: was any function called main
             sym = unique_symbol(l, "main")
             linkage = .External // OPUS-5.6
         } else if it.export_name {

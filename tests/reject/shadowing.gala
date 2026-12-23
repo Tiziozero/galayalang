@@ -184,7 +184,7 @@ fn main(): i32 {
 
 //--- parameter_named_like_imported_function
 // error: "strlen" is already declared (shadowing isn't allowed)
-import "core/core.gala"
+import "core/libc.gala" // OPUS-5.6: was core.gala, which no longer forwards it
 fn measure(strlen: i64): i64 { return strlen }
 fn main(): i32 { return 0 }
 

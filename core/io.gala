@@ -12,6 +12,7 @@
 }
 
 import "./core.gala"
+import "./libc.gala" // OPUS-5.6: core.gala and mem.gala no longer forward it
 import "./mem.gala"
 import "./strings.gala"
 

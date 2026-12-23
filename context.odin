@@ -74,6 +74,9 @@ Context :: struct {
     base_mod:           ModuleScope,
     parsing:                                map[string]string,
     modules:                                map[string]ModId,
+    // OPUS-5.6: one path per file, see module_path in main.odin
+    module_paths:                           map[string]string, // path as resolved -> the path its module goes by
+    module_files:                           map[string]string, // name on disk -> the path its module goes by
     entry_file:                             string,
 
     // codegen

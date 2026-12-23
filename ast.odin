@@ -311,6 +311,7 @@ VarDec :: struct {
     destination: Maybe(ExprId),
     // OPUS-5.5: the subject temporary of `switch v := u`; it must be a tagged union (named or anonymous).
     variant_switch: bool,
+    assign_target: bool, // OPUS-5.6: the address of one target of `a, b = ..`, which must be writable
 }
 Assignment :: struct {
     kind:         BinopKind,

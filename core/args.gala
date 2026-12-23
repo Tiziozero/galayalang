@@ -1,5 +1,6 @@
 // CLAUDE OPUS 5.5: removed the semicolons that end statements, to match tour.gala.
 import "./core.gala"
+import "./libc.gala" // OPUS-5.6: core.gala and mem.gala no longer forward it
 import "./mem.gala"
 extern fn gala_argc(): i32
 extern fn gala_argv(i: i32): ^byte

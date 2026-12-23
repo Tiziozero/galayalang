@@ -68,8 +68,33 @@ resolve_import_path :: proc(importer_path: string, import_path: string) -> strin
     return rel
 }
 
+// OPUS-5.6: the path a file's module goes by: the first one it was reached
+// through. Importing a file again is allowed, straight or through a forward, and
+// must find the module that is already loaded. The path alone can't tell: on
+// Windows "core/fmt.gala" and "Core/fmt.gala" are one file (so are two routes
+// through a folder link), and loading it twice makes every name in it a duplicate.
+// So files are matched by the name the system reports for the opened file.
+module_path :: proc(resolved: string) -> string {
+    ctx := get_ctx()
+    if known, ok := ctx.module_paths[resolved]; ok do return known
+
+    path := resolved
+    if file, open_err := os.open(resolved); open_err == nil {
+        defer os.close(file)
+        if info, err := os.fstat(file, context.allocator); err == nil && info.fullpath != "" {
+            if first, loaded := ctx.module_files[info.fullpath]; loaded {
+                path = first
+            } else {
+                ctx.module_files[info.fullpath] = resolved
+            }
+        }
+    } // a file that can't be opened is reported by handle_file
+    ctx.module_paths[resolved] = path
+    return path
+}
+
 handle_file :: proc(from, file_name: string) -> string {
-    resolved := resolve_import_path(from, file_name)
+    resolved := module_path(resolve_import_path(from, file_name)) // OPUS-5.6: + module_path
     // debugln("handling:", resolved)
 
     if _, ok := get_ctx().parsing[resolved]; ok {
@@ -768,6 +793,7 @@ main :: proc() {
     // big moment
     resolve_and_typecheck_generics();
     check_exports() // OPUS-5.5: export rules need every module, so they run here
+    if kind == .Executable do check_has_main() // OPUS-5.6
 
 
     // lower_program :: proc(c: ^Context, units: []ModuleUnit) -> IRProgram

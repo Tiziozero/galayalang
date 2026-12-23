@@ -337,7 +337,8 @@ forward_items :: proc(s: ^ModuleScope, items: []ItemId) {
             ctx.object_modules[oid] = current_module_id;
             ctx.item_objects[id] = oid;
              // export symbol
-            s.obj_exports[i.name] = oid;
+            // OPUS-5.6: except main, which is only the start of its own file's program
+            if i.name != "main" do s.obj_exports[i.name] = oid;
         }
         case ExternFnDec: {
             oid := new_object_fd(s, {kind=.FunctionSymbol, name=i.name, type=nil, read_only=.Function}, i.span);
@@ -1544,7 +1545,7 @@ resolve_items :: proc(s: ^ModuleScope, items: []ItemId) {
             // resolve args, first, resolve return type, resolve body
             oid, ok := ctx.item_objects[id]; assert(ok);
             tyid, fn_scope, is_generic := resolve_function_item_signature(s, i.signature, id)
-            if i.name == "main" && is_result_record(get_type(get_type(tyid).fn.ret_ty)) {
+            if is_entry_point(i.name, current_module_id) && is_result_record(get_type(get_type(tyid).fn.ret_ty)) {
                 compile_error(get_span(id), "The entry point cannot return multiple values.") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
             }
             get_obj(oid).type = tyid

@@ -272,6 +272,10 @@ untyped_int_value :: proc(id: ExprId) -> UntypedIntValue {
         if r.err != "" || !r.known do return r
         return {value = -r.value, known = true}
 
+    case Len: // OPUS-5.6: known for a fixed array and a string literal
+        if n, known := constant_len(id); known do return {value = n, known = true}
+        return {}
+
     case SizeOf:
         if t, has := get_ctx().expr_types[id]; has && !is_generic(t) {
             return {value = i128(type_size(t)), known = true}
@@ -306,7 +310,33 @@ untyped_int_value :: proc(id: ExprId) -> UntypedIntValue {
         if abs(res) > LIMIT do return fail(id, "Integer constant is too large.")
         return {value = res, known = true}
     }
-    return {} // Len, Ternary (each branch is checked on its own), ...
+    return {} // Ternary (each branch is checked on its own), ...
+}
+
+// OPUS-5.6: a length that is known while compiling
+constant_len :: proc(id: ExprId) -> (n: i128, known: bool) {
+    t := get_type(expr_ty(get_expr(id).(Len).target))
+    if t.kind == .FixedSizeArray do return i128(t.fixed_size_array.size), true
+    return const_int(id)
+}
+
+// OPUS-5.6: does this untyped integer include a length only known at run time?
+has_runtime_len :: proc(id: ExprId) -> bool {
+    #partial switch e in get_expr(id) {
+    case Len:
+        _, known := constant_len(id)
+        return !known
+    case UnNegative: return has_runtime_len(e.expr)
+    case Binop:      return has_runtime_len(e.left) || has_runtime_len(e.right)
+    case Ternary:    return has_runtime_len(e.then_expr) || has_runtime_len(e.else_expr)
+    }
+    return false
+}
+
+// OPUS-5.6: i64 and u64 hold every length, smaller integers don't.
+holds_any_len :: proc(t: TypeId) -> bool {
+    _, hi, is_int := integer_type_range(t)
+    return !is_int || hi >= i128(max(i64))
 }
 
 // The values an integer type can hold. ok is false for non-integer types.
@@ -397,7 +427,13 @@ settle_type :: proc(t: TypeId, id: ExprId) {
         settle_type(t, i.left)  // OPUS-5.5: part of the same constant
         settle_type(t, i.right)
     }
-    case Len, SizeOf, Number:
+    // OPUS-5.6: `n: u8 = len(s)` and `small == len(s)` dropped the top bits
+    case Len:
+        if !holds_any_len(t) && has_runtime_len(id) {
+            compile_error(get_span(id), "This length is only known at run time and may not fit in %s. Cast the other side to i64, or write cast(%s)len(..) to cut it to size.", tts(t), tts(t))
+        }
+        get_ctx().tc_types[id] = t
+    case SizeOf, Number: // OPUS-5.6: Len moved out, see above
         get_ctx().tc_types[id] = t
    case ImplicitSelector:
         if !is_enum(t) do panic("propagate_type: selector settled on a non-enum")
@@ -1696,7 +1732,9 @@ tc_expr :: proc(id: ExprId) {
         // checked against that type (like Odin): `cast(u8)300` is an error.
         // It used to become i64 first, which wrapped large u64 values.
         _, _, to_is_int := integer_type_range(to)
-        if get_type(expr_ty(i.target)).kind == .UntypedInteger && to_is_int {
+        // OPUS-5.6: except a run time length, which is an i64 that is then cut to size
+        cut_len := !holds_any_len(to) && has_runtime_len(i.target)
+        if get_type(expr_ty(i.target)).kind == .UntypedInteger && to_is_int && !cut_len {
             propagate_type(to, i.target)
         } else {
             t, aok, msg := get_assignable_default_type(expr_ty(i.target))
@@ -2054,6 +2092,67 @@ reject_variant_projection :: proc(target: ExprId, action: string) {
     }
 }
 
+// OPUS-5.6: a slice only points at its elements. Those of a slice literal, and
+// of a slice of a local array, are on the function's stack, so returning one gave
+// the caller memory that is already gone. Looks through whatever holds the slice in
+// the returned expression. A slice stored in a variable first isn't followed.
+check_returned_slice :: proc(id: ExprId) {
+    gone :: proc(id: ExprId, what: string) -> ! {
+        compile_error(get_span(id), "Can't return %s: its elements are gone when the function returns. Return a fixed size array, or allocate the slice (make_slice in core/mem.gala).", what)
+    }
+    #partial switch e in get_expr(id) {
+    case SliceLit:
+        if len(e.initialiser) > 0 do gone(id, "a slice literal") // `[]T{}` points at nothing
+    case AggregateLit:
+        if get_type(expr_ty(id)).kind == .Slice {
+            if len(e.positional) > 0 do gone(id, "a slice literal")
+            return
+        }
+        for _, f in e.fields     do check_returned_slice(f.expr)
+        for f in e.positional    do check_returned_slice(f.expr)
+    case FixedSizeArray:
+        for el in e.initialiser  do check_returned_slice(el)
+    case Ternary:
+        check_returned_slice(e.then_expr)
+        check_returned_slice(e.else_expr)
+    case Cast:      check_returned_slice(e.target)
+    case Transmute: check_returned_slice(e.target)
+    case TakeSlice:
+        if get_type(expr_ty(e.target)).kind != .FixedSizeArray {
+            check_returned_slice(e.target) // `s[1:]` points where s does
+        } else if is_on_stack(e.target) {
+            gone(id, "a slice of a local array")
+        }
+    }
+}
+
+// OPUS-5.6: is this value stored in the running function (a local, a parameter, a
+// temporary), rather than in a global or behind a pointer or slice?
+is_on_stack :: proc(id: ExprId) -> bool {
+    #partial switch e in get_expr(id) {
+    case Symbol:
+        oid := expr_obj(id)
+        global, found := get_ctx().mods[obj_mod(oid)].declarations.obj_exports[e.name]
+        return !found || global != oid
+    case FieldAccess: return is_on_stack(e.target)
+    case Index:       return get_type(expr_ty(e.target)).kind == .FixedSizeArray && is_on_stack(e.target)
+    case Deref:       return false
+    }
+    return true
+}
+
+// OPUS-5.6: can this be written to? On top of having an address: a string's bytes
+// can be pointed at (C functions want that), but not changed. A literal's bytes are
+// in read-only memory, so writing to them crashed the program.
+check_can_assign :: proc(target: ExprId) {
+    if ok, why := expr_has_address(target); !ok {
+        compile_error(get_span(target), "Can't assign to target: {}", why)
+    }
+    if e, is_index := get_expr(target).(Index); is_index && get_type(expr_ty(e.target)).kind == .String {
+        compile_error(get_span(target), "Can't assign to target: a string's bytes can't be changed. Use a []byte.")
+    }
+}
+
 expr_has_address :: proc(id: ExprId) -> (bool, string) {
     #partial switch e in get_expr(id) {
     case Symbol: {
@@ -2062,14 +2161,18 @@ expr_has_address :: proc(id: ExprId) -> (bool, string) {
         return false, "object is read only"
     }
     // tecnically yeah, fixes a whole bunch of stuff
-    case Index: return true, "" // return expr_has_address(e.target)
+    // OPUS-5.6: an array holds its elements, so they are as read-only as it is. A
+    // slice or string points at them, so there it's still always yes.
+    case Index:
+        if get_type(expr_ty(e.target)).kind == .FixedSizeArray do return expr_has_address(e.target)
+        return true, ""
     case FieldAccess:
         if is_tagged_union(get_type(expr_ty(e.target))) {
             return false, "tagged union projections are read-only; assign the whole union"
         }
         return expr_has_address(e.target)
     case Deref: return true, "" // yeah, it comes from an address
-    case: return false, fmt.aprintf("can't reference a {}", e)
+    case: return false, "it's a temporary value, not a variable" // OPUS-5.6: printed the compiler's own struct
     }
 }
 get_assignable_default_type :: proc(t: TypeId) -> (TypeId, bool, string) {
@@ -2164,6 +2267,8 @@ tc_stmt :: proc(id: StmtId) {
         o := get(stmt_obj(id))
         tc_expr(i.value)
         t := expr_ty(i.value)
+        // OPUS-5.6: `a[0], b = 1, 2` writes through a pointer it takes here
+        if i.assign_target do check_can_assign(get_expr(i.value).(Reference).expr)
         // OPUS-5.5: say plainly when `switch v := x` is used on something that isn't a tagged union (named or anonymous).
         if i.variant_switch && !is_tagged_union(get_type(t)) {
             compile_error(get_span(i.value), "`switch v := ...` binds a variant's payload, so it needs a tagged union (`union Name tagged {{ ... }}`), got {}.", tts(t)) // OPUS-5.5: was "`.(type)` needs a tagged union"
@@ -2186,9 +2291,7 @@ tc_stmt :: proc(id: StmtId) {
         reject_variant_projection(i.target, "assign to a variant") // OPUS-5.5
         tc_expr(i.target)
         tc_expr(i.value)
-        if ok, r := expr_has_address(i.target); !ok {
-            compile_error(get_span(i.target), "Can't assign to target: {}", r) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
-        }
+        check_can_assign(i.target) // OPUS-5.6: was expr_has_address here
         if is_untyped(expr_ty(i.target)) {
             compile_error(get_span(i.target), "Can't assign to target: target is untyped") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
@@ -2278,6 +2381,7 @@ tc_stmt :: proc(id: StmtId) {
                 fields := record.structure.fields
                 for part, index in parts {
                     tc_lit_value(part.expr, fields[index].type, part.span, "Return")
+                    check_returned_slice(part.expr) // OPUS-5.6
                 }
                 set_expr_ty(e, rt)
                 return
@@ -2288,11 +2392,19 @@ tc_stmt :: proc(id: StmtId) {
                 compile_error(get_span(e), "Can't assign type {} to function return type {}.", tts(expr_ty(e)), tts(rt)) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
             }
             propagate_type(t, e)
+            check_returned_slice(e) // OPUS-5.6
         } else if rt, required := tctx.fn_ret_ty.(TypeId); required && !is_void(rt) {
             compile_error(span, "Expected a return value.") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
     }
-    case ExprId: tc_expr(i)
+    case ExprId:
+        tc_expr(i)
+        // OPUS-5.6: `{ }` (or `.name`) alone reached lowering, which stopped with an
+        // internal error because it has no type
+        #partial switch get_type(expr_ty(i)).kind {
+        case .UntypedStruct:   compile_error(span, "A `{ ... }` on its own does nothing: a block needs an if, for, while or switch before it, and a literal must be used.")
+        case .UntypedSelector: compile_error(span, "`.%s` on its own does nothing.", get_type(expr_ty(i)).name)
+        }
     // OPUS-5.5: only the branch the resolver picked is checked
     case ComptimeIf: {
         if !i.decided do panic("compiler bug: @if/@switch reached the checker undecided")
@@ -2784,12 +2896,16 @@ check_exports :: proc() {
         }
     }
 
-    for m in ctx.mods {
+    for m, mid in ctx.mods { // OPUS-5.6: + mid
         if m.ast == nil do continue
         for id in m.ast.items {
             f, is_fn := get_item(id).(FnDec)
             if !is_fn || !f.export_name do continue
-            if f.name == "main" do continue // the entry point is always `main`
+            // OPUS-5.6: an imported file can't take the C symbol of the program's own main
+            if f.name == "main" {
+                if is_entry_point(f.name, ModId(mid)) do continue // the entry point is always `main`
+                compile_error(f.span, "Can't export \"main\" from an imported file: only the file being built has the program's `main`.")
+            }
 
             if len(f.generics) > 0 do compile_error(f.span, "Can't export generic function \"%s\": each instance gets its own symbol, so none is called \"%s\".", f.name, f.name)
             if oid, ok := try_item_obj(id); ok {
@@ -2817,6 +2933,25 @@ check_exports :: proc() {
             exported[f.name] = f.span
         }
     }
+}
+
+// OPUS-5.6: the program starts at the `main` of the file given to galac. An
+// imported file may have a main of its own (to run it by itself); in there it is
+// an ordinary function, and nothing else can see it. It used to win over the
+// program's own main, because imported modules are lowered first.
+is_entry_point :: proc(name: string, mid: ModId) -> bool {
+    return name == "main" && get_ctx().mods[mid].path == get_ctx().entry_file
+}
+
+// OPUS-5.6: an executable without a main was left to the linker to complain about
+check_has_main :: proc() {
+    for m, mid in get_ctx().mods {
+        if m.ast == nil do continue
+        for id in m.ast.items {
+            if f, is_fn := get_item(id).(FnDec); is_fn && is_entry_point(f.name, ModId(mid)) do return
+        }
+    }
+    gala_panicf("%s has no `fn main()`, so there is no program to start. A `main` in an imported file doesn't count.", get_ctx().entry_file)
 }
 
 @(private="file")

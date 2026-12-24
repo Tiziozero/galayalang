@@ -15,8 +15,13 @@ else
     LD_PATH := LD_LIBRARY_PATH="./src/lib$${LD_LIBRARY_PATH:+:$$LD_LIBRARY_PATH}"
 endif
 
-GALAC := dist/galac$(EXE)
-PROG := dist/prog$(EXE)
+ifeq ($(OS),Windows_NT)
+    GALAC := dist\galac.exe
+    PROG := dist\prog.exe
+else
+    GALAC := ./dist/galac
+    PROG := ./dist/prog
+endif
 
 .PHONY: all compiler galac galac.exe build run debug test list-tests clean
 all: compiler

@@ -2410,6 +2410,31 @@ tc_stmt :: proc(id: StmtId) {
         if !i.decided do panic("compiler bug: @if/@switch reached the checker undecided")
         if i.chosen >= 0 do for st in i.branches[i.chosen].block.stmts do tc_stmt(st)
     }
+    case ComptimeForLoop: {
+        tc_expr(i.expr);
+        t := expr_ty(i.expr)
+        // ASTRA-6.2 FIX: Count from zero in the bound's type, or bind element and optional index,
+        if get_type(t).kind == .UntypedInteger {
+            t = ty_from_name("i64")
+            propagate_type(t, i.expr)
+        }
+        if is_integer(t) {
+            if len(i.names) != 1 {
+                compile_error(span, "An integer loop takes one counter.") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
+            }
+            get_obj(i.names[0].oid).type = t
+        } else if can_be_indexed(t) {
+            if len(i.names) > 2 {
+                compile_error(span, "A collection loop takes an element and an optional index.") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
+            }
+            get_obj(i.names[0].oid).type = get_indexable_type(t)
+            if len(i.names) == 2 do get_obj(i.names[1].oid).type = ty_from_name("i64")
+        } else {
+            compile_error(get_span(i.expr), "Can't iterate over type {}.", tts(t)) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
+        }
+        tc_loop_body(id, i.block.stmts) // NEW (was: save tctx, set in_loop, tc_stmts, restore)
+        panic("impl")
+    }
     case ComptimeAssert: {} // OPUS-5.5: already checked by the resolver
     case: debugln(i); panic("impl")
     }

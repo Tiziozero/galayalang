@@ -1987,6 +1987,7 @@ parse_comptime_stmt :: proc(p: ^Parser) -> StmtId {
     switch {
     case is_kw(t, .If):     return parse_comptime_if_stmt(p)
     case is_kw(t, .Switch): return parse_comptime_switch_stmt(p)
+    case is_kw(t, .For):    return parse_comptime_for_stmt(p)
     case t.kind == .Ident && t.text == "assert":
         a := parse_assert_args(p)
         return add_stmt(a, span_between(at.span, end_stmt(p)))
@@ -2014,6 +2015,31 @@ parse_comptime_if_stmt :: proc(p: ^Parser) -> StmtId {
         }
     }
     return add_stmt(ComptimeIf{branches = branches[:], chosen = -1}, kw.span)
+}
+
+
+// MEEEE!!! I DID THISSSS!!! IT'S STUILL MY LANGUAGE!!!! AAAAAAAAAAAHAHAHHAHAHHH
+parse_comptime_for_stmt :: proc(p: ^Parser) -> StmtId {
+    tok := consume_token(p) // "for"
+
+    // copy-paste from normal for. it's essentialy the same.
+    names: [dynamic]struct{ name: string, span: Span, oid: ObjId}
+    d := expect_ident(p) // base one
+    append(&names, {d.text, d.span, 0})
+    for is_symbol(current_token(p), ",") {
+        consume_token(p) // ","
+        i := expect_ident(p)
+        append(&names, {i.text, i.span, 0})
+    }
+
+    if !is_current_kw(p, .In) {
+        fail_at(p, current_token(p).span, "Expected \"in\".")
+    }
+    consume_token(p) // "in"
+
+    expr := parse_condition(p)
+    block := parse_block(p)
+    return add_stmt(ComptimeForLoop{names = names[:], expr = expr, block = block}, tok.span)
 }
 
 // OPUS-5.5: `@switch value { case a, b: ...; case: ... }` inside a function.

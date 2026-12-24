@@ -1090,6 +1090,8 @@ lower_stmt :: proc(fb: ^FnBuilder, id: StmtId) {
     // OPUS-5.5: the taken branch is emitted in place; the others never exist
     case ComptimeIf:
         if s.chosen >= 0 do for sid in s.branches[s.chosen].block.stmts do lower_stmt(fb, sid)
+    case ComptimeForLoop:
+        panic("impl")
 
     case ComptimeAssert: // OPUS-5.5: nothing at run time
     }

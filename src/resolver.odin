@@ -4,8 +4,6 @@ import "core:fmt"
 import "core:slice"
 import "core:strings" // OPUS-5.5: fold_const_int trims messages
 
-v := 0
-
 // Inferred generics (`$T` outside a `::<...>` list) are switched off for now.
 // All the inference code is still in place; flip this to bring it back.
 INFERRED_GENERICS_ENABLED :: true
@@ -132,6 +130,7 @@ new_type_fd :: proc(s: ^ModuleScope, t: Type, span: Span) -> TypeId {
     return id
 }
 
+// ai
 scope_get_object :: proc(s: ^Scope, n: string) -> (ObjId, bool) {
     scope := s
     for scope != nil {
@@ -147,6 +146,7 @@ scope_get_object :: proc(s: ^Scope, n: string) -> (ObjId, bool) {
 
 
 
+// ai
 // silent lookup: a miss is a normal answer here (see TypeIdOf)
 scope_find_type :: proc(s: ^Scope, n: string) -> (TypeId, bool) {
     scope := s
@@ -790,7 +790,7 @@ signature_is_generic :: proc(sig: FnDecSignature) -> bool {
     }
     return false
 }
-// 10% claude
+// 100% claude
 // ASTRA-6.2 FIX: Retain lexical type bindings without importing enclosing stack variables,
 literal_decl_scope :: proc(s: ^Scope) -> Scope {
     visible := new_scope()
@@ -1354,7 +1354,7 @@ resolve_stmt :: proc(s: ^Scope, id: StmtId) {
     if lsp_checking do lsp_semantic_span = get_span(id)
     defer lsp_semantic_span = previous_entry
     ctx := get_ctx();
-    #partial switch i in get_stmt(id) {
+    switch i in get_stmt(id) {
     case VarDec: {
         o := Object { kind=.Variable, name=i.name, read_only=.No };
         if dest, ok := i.destination.(ExprId); ok do resolve_expr(s, dest)
@@ -1426,6 +1426,17 @@ resolve_stmt :: proc(s: ^Scope, id: StmtId) {
         }
     }
     case ComptimeAssert: ct_check_assert(CtEnv{scope = s}, i, get_span(id)) // OPUS-5.5
+    case ComptimeForLoop: {
+        resolve_expr(s, i.expr);
+        loop_scope := new_scope(s)
+        for n, index in i.names {
+            i.names[index].oid = new_object(&loop_scope, {
+                        kind=.LoopVariable,
+                        read_only=.LoopVar,
+                        name=n.name }, n.span)
+        }
+        for s in i.block.stmts do resolve_stmt(&loop_scope, s);
+    }
     case: debugln(i); panic("Impl")
     }
 }
@@ -1716,4 +1727,3 @@ resolve_module_ast :: proc(ast: ^AST, path: string) -> ModId {
     alias_active = prev_aliases
     return mid
 }
-

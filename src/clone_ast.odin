@@ -408,6 +408,8 @@ clone_stmt :: proc(c: ^Context, id: StmtId) -> StmtId {
         n := s
         n.cond = clone_expr(c, s.cond)
         return put_stmt(c, n, id)
+    case ComptimeForLoop: // OPUS-5.5
+        panic("impl")
     }
     panic("clone_stmt: unhandled variant")
 }

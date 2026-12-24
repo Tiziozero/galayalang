@@ -280,6 +280,7 @@ Stmt :: union {
     BreakStmt,
     ContinueStmt,
     ComptimeIf,     // OPUS-5.5: @if / @switch inside a function
+    ComptimeForLoop,    // MEEEEEEEEEE
     ComptimeAssert, // OPUS-5.5: @assert inside a function
 }
 
@@ -298,6 +299,12 @@ ComptimeIf :: struct {
     branches: []ComptimeBranch,
     chosen:   int,           // resolver: index of the taken branch, -1 for none
     decided:  bool,          // resolver: chosen is set
+}
+// MEEEEE
+ComptimeForLoop :: struct {
+    names: []struct{name: string, span: Span, oid: ObjId},
+    expr: ExprId,
+    block: Block
 }
 // OPUS-5.5: `@assert(cond)` / `@assert(cond, "message")`, in a body or at the top level.
 ComptimeAssert :: struct { cond: ExprId, message: string }

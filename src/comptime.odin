@@ -1,14 +1,7 @@
 package main
 
-// OPUS-5.5: new file. The compile-time evaluator behind @if, @switch, @assert,
-// `@link(cond, ...)`, array sizes and enum member values.
-//
-// Values: integers, floats, booleans, strings, types (@type_id) and enum members.
-// Expressions: literals, `::` constants, WINDOWS / LINUX / POSIX, unary - and !,
-// every binary operator (&& and || short-circuit, so the right side may name
-// things that only exist on another platform), len("..."), cast(T) between
-// numbers, Enum.member, `.member` against an enum value, @type_id(T),
-// @size_of(T) and @type_info(T).name / .kind / .size / .count. (OPUS-5.5: plain size_of removed)
+// The resolver calls ct_eval for checked directives. Only top-level parser
+// directives use ct_early_eval. ct_interpret never resolves names or types.
 
 import "core:fmt"
 import "core:strconv"
@@ -20,7 +13,7 @@ CtSelector :: struct { name: string }      // `.name` before its enum is known
 
 // OPUS-5.6: numbers, bools and strings are a ConstLit (end of this file), which
 // knows its type. Was i64, f64, bool and string, so a u8 could hold 300.
-CtValue :: union { ConstLit, CtType, CtEnum, CtSelector }
+CtValue :: union { ConstLit, CtType, CtEnum, CtSelector, CtAggregate }
 
 // msg == "" means no error. `at` is the expression to highlight.
 CtError :: struct { msg: string, at: ExprId }
@@ -52,6 +45,7 @@ ct_kind_name :: proc(v: CtValue) -> string {
     case ConstLit:   return const_kind_name(x) // OPUS-5.6
     case CtType:     return "a type"
     case CtEnum:     return fmt.aprintf("a member of %s", tts(x.ty))
+    case CtAggregate: return tts(x.ty)
     case CtSelector: return fmt.aprintf("`.%s`", x.name)
     }
     return "nothing"
@@ -81,7 +75,355 @@ ct_op_text :: proc(op: BinopKind) -> string {
     return "?"
 }
 
+// Resolver entry point. Parser directives still run before module resolution.
+// Empty environments are for callers with an already checked expression.
 ct_eval :: proc(env: CtEnv, id: ExprId) -> (CtValue, CtError) {
+    if env.parse_time do return ct_early_eval(env, id)
+    if env.scope != nil do ct_prepare(env.scope, id)
+    return ct_interpret(id)
+}
+
+ct_resolving: bool
+
+ct_prepare :: proc(s: ^Scope, id: ExprId) {
+    saved := ct_resolving
+    ct_resolving = true
+    defer ct_resolving = saved
+    resolve_expr(s, id)
+    tc_expr(id)
+}
+
+// Called only after normal lookup misses in a comptime expression.
+ct_platform_literal :: proc(id: ExprId, name: string) -> bool {
+    yes: bool
+    switch name {
+    case "WINDOWS": yes = compilation_target_os == .Windows
+    case "LINUX":   yes = compilation_target_os == .Linux
+    case "POSIX":   yes = compilation_target_os != .Windows
+    case: return false
+    }
+    get_expr(id)^ = BoolLitTrue{} if yes else Expr(BoolLitFalse{})
+    return true
+}
+
+// Struct slots follow declaration order. Arrays store only their explicit
+// prefix so a large zero-filled array doesn't require a large allocation.
+CtAggregate :: struct {
+    ty: TypeId,
+    items: []CtValue,
+    count: int,
+}
+
+ct_number :: proc(id: ExprId, lit: ConstLit) -> (CtValue, CtError) {
+    t := expr_ty(id)
+    if is_untyped(t) do return lit, {}
+    v, why := const_coerce(lit, t)
+    if why != "" do return ct_fail(id, "%s", why)
+    return v, {}
+}
+
+ct_zero :: proc(id: ExprId, t: TypeId) -> (CtValue, CtError) {
+    ty := get_type(t)
+    #partial switch ty.kind {
+    case .Bool: return ct_bool(false), {}
+    case .String: return ConstLit{value = ""}, {}
+    case .Enum: return CtEnum{t, 0}, {}
+    case .FixedSizeArray: return CtAggregate{t, nil, ty.fixed_size_array.size}, {}
+    case .Slice: return CtAggregate{t, nil, 0}, {}
+    case .Struct:
+        if !is_tagged_union(ty) do return CtAggregate{t, nil, len(ty.structure.fields)}, {}
+    }
+    if is_numeric_typed(t) {
+        v, why := const_coerce(const_untyped_int(0), t)
+        if why == "" do return v, {}
+    }
+    return ct_fail(id, "Can't interpret a zero value of %s.", tts(t))
+}
+
+ct_bound :: proc(id: ExprId, limit: int) -> (int, CtError) {
+    v, err := ct_interpret(id)
+    if err.msg != "" do return 0, err
+    if lit, ok := v.(ConstLit); ok {
+        if n, integer := lit.value.(i128); integer {
+            if n >= 0 && n <= i128(limit) do return int(n), {}
+            return 0, CtError{fmt.aprintf("Index or bound %v is out of range (maximum %d).", n, limit), id}
+        }
+    }
+    return 0, CtError{"Expected an integer index.", id}
+}
+
+ct_length :: proc(v: CtValue) -> int {
+    if a, ok := v.(CtAggregate); ok && can_be_indexed(a.ty) do return a.count
+    if l, ok := v.(ConstLit); ok {
+        if s, str := l.value.(string); str do return len(s)
+    }
+    return -1
+}
+
+ct_item :: proc(id: ExprId, v: CtValue, index: int) -> (CtValue, CtError) {
+    if index < 0 || index >= ct_length(v) do return ct_fail(id, "Index out of range.")
+    if a, ok := v.(CtAggregate); ok {
+        if index < len(a.items) do return a.items[index], {}
+        return ct_zero(id, get_indexable_type(a.ty))
+    }
+    s := v.(ConstLit).value.(string)
+    return ConstLit{value = i128(s[index]), type = ty_from_name("byte"), typed = true}, {}
+}
+
+ct_sequence :: proc(id: ExprId, ids: []ExprId) -> (CtValue, CtError) {
+    t := expr_ty(id)
+    count := len(ids)
+    if get_type(t).kind == .FixedSizeArray do count = get_type(t).fixed_size_array.size
+    if len(ids) > count do return ct_fail(id, "Too many elements in array literal.")
+    items := make([]CtValue, len(ids))
+    for child, i in ids {
+        v, err := ct_interpret(child)
+        if err.msg != "" do return nil, err
+        items[i] = v
+    }
+    return CtAggregate{t, items, count}, {}
+}
+
+ct_record :: proc(id: ExprId, e: AggregateLit) -> (CtValue, CtError) {
+    t := expr_ty(id)
+    ty := get_type(t)
+    if ty.kind == .Slice || ty.kind == .FixedSizeArray {
+        ids := make([]ExprId, len(e.positional))
+        defer delete(ids)
+        for f, i in e.positional do ids[i] = f.expr
+        return ct_sequence(id, ids)
+    }
+    if ty.kind != .Struct || is_tagged_union(ty) do return ct_fail(id, "Expected a concrete struct literal.")
+    items := make([]CtValue, len(ty.structure.fields))
+    for f, i in ty.structure.fields {
+        child: ExprId
+        if len(e.fields) > 0 {
+            init, found := e.fields[f.name]
+            if !found do return ct_fail(id, "Missing field %s.", f.name)
+            child = init.expr
+        } else {
+            if i >= len(e.positional) do return ct_fail(id, "Missing field %s.", f.name)
+            child = e.positional[i].expr
+        }
+        v, err := ct_interpret(child)
+        if err.msg != "" do return nil, err
+        items[i] = v
+    }
+    return CtAggregate{t, items, len(items)}, {}
+}
+
+ct_read_field :: proc(id: ExprId, e: FieldAccess) -> (CtValue, CtError) {
+    if _, sym := get_expr(e.target).(Symbol); sym {
+        if t, named := get_ctx().expr_types[e.target]; named && is_enum(t) do return ct_select(id, t, e.field)
+    }
+    // The compiler owns this metadata. Never read a target memory address.
+    target := e.target
+    if d, ok := get_expr(target).(Deref); ok do target = d.expr
+    if info, ok := get_expr(target).(TypeInfoOf); ok {
+        v, err := ct_interpret(info.expr)
+        if err.msg != "" do return nil, err
+        key, known := v.(CtType)
+        if !known do return ct_fail(id, "Expected a symbolic type id.")
+        t := TypeId(key)
+        if e.field == "fields" do return ct_reflect_fields(id, t)
+        return ct_type_info_field(id, t, e.field)
+    }
+    v, err := ct_interpret(e.target)
+    if err.msg != "" do return nil, err
+    a, ok := v.(CtAggregate)
+    if !ok || get_type(a.ty).kind != .Struct do return ct_fail(id, "Expected a struct value.")
+    fields := get_type(a.ty).structure.fields
+    i, found := find_field(fields, e.field)
+    if !found do return ct_fail(id, "Unknown field %s.", e.field)
+    if i >= len(a.items) do return ct_zero(id, fields[i].type)
+    return a.items[i], {}
+}
+
+// The public TypeField layout is name, typeid, offset.
+// For enums offset is the signed variant value and typeid names the base.
+ReflectionField :: struct { name: string, ty: TypeId, offset: i64 }
+
+reflection_fields :: proc(tid: TypeId) -> []ReflectionField {
+    t := get_type(tid)
+    fields: []Field
+    tagged := is_tagged_union(t)
+    #partial switch t.kind {
+    case .Enum:
+        rows := make([]ReflectionField, len(t.enumeration.variants))
+        for v, i in t.enumeration.variants {
+            rows[i] = ReflectionField{v.name, t.enumeration.base, v.value}
+        }
+        return rows
+    case .Struct:
+        fields = t.structure.fields
+        if tagged do fields = get_type(fields[1].type).union_fields
+    case .Union:
+        fields = t.union_fields
+    case:
+        return nil
+    }
+    rows := make([]ReflectionField, len(fields))
+    offset := 0
+    if tagged do offset = struct_field_offset(tid, 1)
+    for f, i in fields {
+        if t.kind == .Struct && !tagged do offset = align_up(offset, type_align(f.type))
+        rows[i] = ReflectionField{f.name, f.type, i64(offset)}
+        if t.kind == .Struct && !tagged do offset += type_size(f.type)
+    }
+    return rows
+}
+
+ct_reflect_fields :: proc(id: ExprId, t: TypeId) -> (CtValue, CtError) {
+    if !is_complete_type(t) || !is_concrete_type(t) || is_generic(t) {
+        return ct_fail(id, "Expected a complete concrete type.")
+    }
+    fields := reflection_fields(t)
+    if fields == nil do return ct_fail(id, "Expected a struct, union or enum.")
+    defer delete(fields)
+    seq := expr_ty(id)
+    elem := get_indexable_type(seq)
+    rows := make([]CtValue, len(fields))
+    for f, i in fields {
+        slots := make([]CtValue, 3)
+        slots[0] = ConstLit{value = f.name}
+        slots[1] = CtType(type_identity(f.ty))
+        slots[2] = ConstLit{value = i128(f.offset), type = ty_from_name("i64"), typed = true}
+        rows[i] = CtAggregate{elem, slots, len(slots)}
+    }
+    return CtAggregate{seq, rows, len(rows)}, {}
+}
+
+ct_truth :: proc(id: ExprId) -> (bool, CtError) {
+    v, err := ct_interpret(id)
+    if err.msg != "" do return false, err
+    if lit, ok := v.(ConstLit); ok {
+        if b, valid := lit.value.(bool); valid do return b, {}
+    }
+    return false, CtError{"Expected a boolean.", id}
+}
+
+// This path consumes checked AST only. Symbols for constants have already
+// been replaced at their use sites by inline_constant.
+ct_interpret :: proc(id: ExprId) -> (CtValue, CtError) {
+    ctx := get_ctx()
+    if id not_in ctx.tc_types do return ct_fail(id, "Expression has not been typechecked.")
+    t := expr_ty(id)
+    #partial switch e in get_expr(id) {
+    case Number:
+        l, ok := const_literal(id)
+        if !ok do return ct_fail(id, "Invalid number %s.", e.text)
+        return ct_number(id, l)
+    case String: return ConstLit{value = e.s}, {}
+    case BoolLitTrue: return ct_bool(true), {}
+    case BoolLitFalse: return ct_bool(false), {}
+    case Symbol: return ct_fail(id, "%s has no compile-time value.", e.name)
+    case ImplicitSelector:
+        if !is_enum(t) do return ct_fail(id, "Expected an enum type for .%s.", e.field)
+        return ct_select(id, t, e.field)
+    case Binop:
+        l, err := ct_interpret(e.left)
+        if err.msg != "" do return nil, err
+        if e.kind == .LogicalAnd || e.kind == .LogicalOr {
+            if lit, ok := l.(ConstLit); ok {
+                if b, valid := lit.value.(bool); valid && b == (e.kind == .LogicalOr) do return l, {}
+            }
+        }
+        r, other := ct_interpret(e.right)
+        if other.msg != "" do return nil, other
+        return ct_apply(id, e.kind, l, r)
+    case Ternary:
+        b, err := ct_truth(e.cond)
+        if err.msg != "" do return nil, err
+        return ct_interpret(e.then_expr if b else e.else_expr)
+    case UnNot:
+        b, err := ct_truth(e.expr)
+        if err.msg != "" do return nil, err
+        return ct_bool(!b), {}
+    case UnNegative:
+        // The magnitude of a signed minimum is one above its positive limit.
+        if _, number := get_expr(e.expr).(Number); number {
+            if l, valid := const_literal(id); valid do return ct_number(id, l)
+        }
+        v, err := ct_interpret(e.expr)
+        if err.msg != "" do return nil, err
+        lit, ok := v.(ConstLit)
+        if !ok do return ct_fail(id, "Can't negate %s.", ct_kind_name(v))
+        n, why := const_negate(lit)
+        if why != "" do return ct_fail(id, "%s", why)
+        return n, {}
+    case Cast:
+        v, err := ct_interpret(e.target)
+        if err.msg != "" do return nil, err
+        if e.coerce {
+            if a, ok := v.(CtAggregate); ok && a.ty == t do return a, {}
+            if _, ok := v.(CtType); ok && t == ty_from_name("i64") do return v, {}
+            return ct_coerce(id, v, t)
+        }
+        lit, ok := v.(ConstLit)
+        if !ok do return ct_fail(id, "Unsupported compile-time cast to %s.", tts(t))
+        n, why := const_cast(lit, t)
+        if why != "" do return ct_fail(id, "%s", why)
+        return n, {}
+    case SizeOf:
+        ty, ok := ctx.expr_types[id]
+        if !ok || !is_concrete_type(ty) || !is_complete_type(ty) do return ct_fail(id, "Size requires a complete concrete type.")
+        return ct_number(id, const_untyped_int(i128(type_size(ty))))
+    case TypeIdOf:
+        ty, ok := ctx.expr_types[id]
+        if !ok || !is_concrete_type(ty) do return ct_fail(id, "Expected a concrete type.")
+        return CtType(type_identity(ty)), {}
+    case FixedSizeArray: return ct_sequence(id, e.initialiser)
+    case SliceLit: return ct_sequence(id, e.initialiser)
+    case AggregateLit: return ct_record(id, e)
+    case FieldAccess: return ct_read_field(id, e)
+    case Len:
+        ty := get_type(expr_ty(e.target))
+        if ty.kind == .FixedSizeArray do return ct_number(id, const_untyped_int(i128(ty.fixed_size_array.size)))
+        v, err := ct_interpret(e.target)
+        if err.msg != "" do return nil, err
+        n := ct_length(v)
+        if n < 0 do return ct_fail(id, "Expected a collection.")
+        return ct_number(id, const_untyped_int(i128(n)))
+    case Index:
+        v, err := ct_interpret(e.target)
+        if err.msg != "" do return nil, err
+        n := ct_length(v)
+        if n <= 0 do return ct_fail(e.index, "Cannot index an empty or unavailable collection.")
+        i, bad := ct_bound(e.index, n-1)
+        if bad.msg != "" do return nil, bad
+        return ct_item(id, v, i)
+    case TakeSlice:
+        v, err := ct_interpret(e.target)
+        if err.msg != "" do return nil, err
+        n := ct_length(v)
+        if n < 0 do return ct_fail(id, "Expected a collection.")
+        lo, hi := 0, n
+        if !e.empty_start {
+            lo, err = ct_bound(e.start, n)
+            if err.msg != "" do return nil, err
+        }
+        if !e.empty_end {
+            hi, err = ct_bound(e.end, n)
+            if err.msg != "" do return nil, err
+        }
+        if lo > hi do return ct_fail(id, "Slice start exceeds its end.")
+        if a, ok := v.(CtAggregate); ok {
+            m := len(a.items)
+            return CtAggregate{t, a.items[min(lo,m):min(hi,m)], hi-lo}, {}
+        }
+        s := v.(ConstLit).value.(string)
+        return ConstLit{value = s[lo:hi]}, {}
+    case FnCall, FnLit, GenericInst: return ct_fail(id, "Functions cannot be executed at compile time.")
+    case Reference: return ct_fail(id, "Cannot take an address at compile time.")
+    case Deref: return ct_fail(id, "Cannot dereference a pointer at compile time.")
+    case SliceFrom: return ct_fail(id, "Cannot read a slice from a pointer at compile time.")
+    case Transmute: return ct_fail(id, "Cannot reinterpret memory at compile time.")
+    }
+    return ct_fail(id, "Cannot interpret this expression at compile time.")
+}
+
+// Legacy parser directives only.
+ct_early_eval :: proc(env: CtEnv, id: ExprId) -> (CtValue, CtError) {
     #partial switch e in get_expr(id) {
     case Number:
         if strings.contains_rune(e.text, '.') {
@@ -198,7 +540,9 @@ ct_symbol :: proc(env: CtEnv, id: ExprId, name: string) -> (CtValue, CtError) {
 // OPUS-5.6: each constant is evaluated once, not once per use
 ct_constant :: proc(env: CtEnv, value: ExprId) -> (CtValue, CtError) {
     if v, done := ct_const_cache[value]; done do return v, {}
-    v, err := ct_eval(env, clone_expr(get_ctx(), value))
+    early := env
+    early.parse_time = true
+    v, err := ct_early_eval(early, clone_expr(get_ctx(), value))
     if err.msg == "" do ct_const_cache[value] = v
     return v, err
 }
@@ -350,6 +694,7 @@ ct_coerce :: proc(at: ExprId, v: CtValue, to: TypeId) -> (CtValue, CtError) {
         return r, {}
     case CtEnum:     if x.ty == to do return x, {}
     case CtSelector: if is_enum(to) do return ct_select(at, to, x.name)
+    case CtAggregate: if x.ty == to do return x, {}
     case CtType:
     }
     return ct_fail(at, "Can't use %s as a constant of type %s.", ct_kind_name(v), tts(to))
@@ -448,6 +793,32 @@ ct_case_matches :: proc(env: CtEnv, subject: CtValue, values: []ExprId) -> (bool
 // Which branch of a statement-level @if / @switch is taken; -1 for none.
 ct_choose :: proc(env: CtEnv, node: ComptimeIf) -> (int, CtError) {
     if subject, is_switch := node.subject.?; is_switch {
+        if !env.parse_time && env.scope != nil {
+            ct_prepare(env.scope, subject)
+            _, problem := ct_interpret(subject)
+            if problem.msg != "" do return -1, problem
+            fallback := -1
+            for b, index in node.branches {
+                if len(b.values) == 0 {
+                    fallback = index
+                    continue
+                }
+                for v in b.values {
+                    ct_prepare(env.scope, v)
+                    _, valid, why := binop(.Equal, subject, v)
+                    if !valid do return -1, CtError{why, v}
+                    // Equality can settle an untyped subject or selector.
+                    left, le := ct_interpret(subject)
+                    if le.msg != "" do return -1, le
+                    right, re := ct_interpret(v)
+                    if re.msg != "" do return -1, re
+                    eq, err := ct_apply(v, .Equal, left, right)
+                    if err.msg != "" do return -1, err
+                    if eq.(ConstLit).value.(bool) do return index, {}
+                }
+            }
+            return fallback, {}
+        }
         sv, err := ct_eval(env, subject)
         if err.msg != "" do return -1, err
         fallback := -1
@@ -800,4 +1171,67 @@ const_literal_expr :: proc(l: ConstLit, span: Span) -> (id: ExprId, made: bool) 
         id = add_expr(Cast{to = spec, target = id, coerce = true}, span)
     }
     return id, true
+}
+
+// Called from tc_stmt after the resolver has assigned the loop objects.
+// Store one value per iteration. The optional i64 index is its position.
+tc_comptime_for :: proc(id: StmtId, loop: ComptimeForLoop) {
+    node := loop
+    span := get_span(id)
+    tc_expr(node.expr)
+    t := expr_ty(node.expr)
+    if get_type(t).kind == .UntypedInteger {
+        t = ty_from_name("i64")
+        propagate_type(t, node.expr)
+    }
+
+    counted := is_integer(t)
+    if counted {
+        if len(node.names) != 1 do compile_error(span, "An integer loop takes one counter.")
+        get_obj(node.names[0].oid).type = t
+    } else if can_be_indexed(t) {
+        if len(node.names) < 1 || len(node.names) > 2 {
+            compile_error(span, "A collection loop takes an element and an optional index.")
+        }
+        get_obj(node.names[0].oid).type = get_indexable_type(t)
+        if len(node.names) == 2 do get_obj(node.names[1].oid).type = ty_from_name("i64")
+    } else {
+        compile_error(get_span(node.expr), "Can't iterate over type %s.", tts(t))
+    }
+
+    iterable, err := ct_interpret(node.expr)
+    if err.msg != "" do ct_report(err)
+
+    count := ct_length(iterable)
+    if counted {
+        lit, ok := iterable.(ConstLit)
+        if !ok do compile_error(get_span(node.expr), "Expected an integer loop bound.")
+        n, integer := lit.value.(i128)
+        if !integer do compile_error(get_span(node.expr), "Expected an integer loop bound.")
+        if n > i128(max(int) / size_of(CtValue)) {
+            compile_error(get_span(node.expr), "Too many compile-time iterations to store.")
+        }
+        count = int(max(i128(0), n))
+    }
+    if count < 0 do compile_error(get_span(node.expr), "Expected a compile-time collection.")
+    if count > max(int) / size_of(CtValue) {
+        compile_error(get_span(node.expr), "Too many compile-time iterations to store.")
+    }
+
+    node.values = make([]CtValue, count)
+    for k in 0..<count {
+        if counted {
+            node.values[k] = ConstLit{value = i128(k), real = f64(k), type = t, typed = true}
+        } else {
+            item, problem := ct_item(node.expr, iterable, k)
+            if problem.msg != "" do ct_report(problem)
+            node.values[k] = item
+        }
+    }
+    get_stmt(id)^ = node
+
+    tc_loop_body(id, node.block.stmts)
+    if loop_has_break_or_continue(id) {
+        compile_error(span, "A compile-time loop cannot be a break or continue target.")
+    }
 }

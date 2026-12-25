@@ -60,6 +60,8 @@ Context :: struct {
     // ASTRA-6.2 Key labels by the statement they name, including switch lowering to IfElse.
     control_labels: map[StmtId]string,
     jump_targets: map[StmtId]StmtId,
+    
+    stmt_scopes:        map[StmtId][]Scope,
 
     //                      template
     // ASTRA-6.2 FIX: Track specialization dependencies independently of module traversal,

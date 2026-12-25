@@ -304,7 +304,10 @@ ComptimeIf :: struct {
 ComptimeForLoop :: struct {
     names: []struct{name: string, span: Span, oid: ObjId},
     expr: ExprId,
-    block: Block
+    block: Block,
+
+    values: []CtValue,
+    expanded: []Block,
 }
 // OPUS-5.5: `@assert(cond)` / `@assert(cond, "message")`, in a body or at the top level.
 ComptimeAssert :: struct { cond: ExprId, message: string }

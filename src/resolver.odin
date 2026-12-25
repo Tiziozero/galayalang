@@ -1418,22 +1418,30 @@ resolve_stmt :: proc(s: ^Scope, id: StmtId) {
         node := i
         chosen, err := ct_choose(CtEnv{scope = s}, node)
         if err.msg != "" do ct_report(err)
+
         node.chosen = chosen
         node.decided = true
         get_stmt(id)^ = node
+
         if chosen >= 0 {
-            for st in node.branches[chosen].block.stmts do resolve_stmt(s, st)
+            for st in node.branches[chosen].block.stmts {
+                resolve_stmt(s, st)
+            }
         }
     }
-    case ComptimeAssert: ct_check_assert(CtEnv{scope = s}, i, get_span(id)) // OPUS-5.5
+
+    case ComptimeAssert: {
+        ct_check_assert(CtEnv{scope = s}, i, get_span(id))
+    }
+
     case ComptimeForLoop: {
-        resolve_expr(s, i.expr);
+        ct_prepare(s, i.expr)
+        if get_type(expr_ty(i.expr)).kind == .UntypedInteger {
+            propagate_type(ty_from_name("i64"), i.expr)
+        } // jus this
         loop_scope := new_scope(s)
         for n, index in i.names {
-            i.names[index].oid = new_object(&loop_scope, {
-                        kind=.LoopVariable,
-                        read_only=.LoopVar,
-                        name=n.name }, n.span)
+            i.names[index].oid = new_object(&loop_scope, {kind=.LoopVariable, read_only=.LoopVar, name=n.name}, n.span)
         }
         for s in i.block.stmts do resolve_stmt(&loop_scope, s);
     }

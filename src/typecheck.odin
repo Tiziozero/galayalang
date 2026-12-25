@@ -2410,34 +2410,77 @@ tc_stmt :: proc(id: StmtId) {
         if !i.decided do panic("compiler bug: @if/@switch reached the checker undecided")
         if i.chosen >= 0 do for st in i.branches[i.chosen].block.stmts do tc_stmt(st)
     }
-    case ComptimeForLoop: {
-        tc_expr(i.expr);
-        t := expr_ty(i.expr)
-        // ASTRA-6.2 FIX: Count from zero in the bound's type, or bind element and optional index,
-        if get_type(t).kind == .UntypedInteger {
-            t = ty_from_name("i64")
-            propagate_type(t, i.expr)
-        }
-        if is_integer(t) {
-            if len(i.names) != 1 {
-                compile_error(span, "An integer loop takes one counter.") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
-            }
-            get_obj(i.names[0].oid).type = t
-        } else if can_be_indexed(t) {
-            if len(i.names) > 2 {
-                compile_error(span, "A collection loop takes an element and an optional index.") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
-            }
-            get_obj(i.names[0].oid).type = get_indexable_type(t)
-            if len(i.names) == 2 do get_obj(i.names[1].oid).type = ty_from_name("i64")
-        } else {
-            compile_error(get_span(i.expr), "Can't iterate over type {}.", tts(t)) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
-        }
-        tc_loop_body(id, i.block.stmts) // NEW (was: save tctx, set in_loop, tc_stmts, restore)
-        panic("impl")
-    }
+    case ComptimeForLoop: tc_comptime_for(id, i)
     case ComptimeAssert: {} // OPUS-5.5: already checked by the resolver
     case: debugln(i); panic("impl")
     }
+}
+// Does a `break` or `continue` in this loop's body target the loop itself?
+// A jump inside a nested loop targets that inner loop, so it doesn't count.
+// Needs the body typechecked first (tc_loop_body), since jump_targets is
+// filled in while checking it.
+loop_has_break_or_continue :: proc(loop: StmtId) -> bool {
+    for sid, target in get_ctx().jump_targets {
+        if target != loop do continue
+        #partial switch _ in get_stmt(sid) {
+        case BreakStmt, ContinueStmt: return true
+        }
+    }
+    return false
+}
+// Any return/break/continue anywhere in this block, nested ifs and loops
+// included. Function literals live in expressions, so they're never walked.
+body_has_jump :: proc(stmts: []StmtId) -> bool {
+    for id in stmts {
+        #partial switch s in get_stmt(id) {
+        case Return, BreakStmt, ContinueStmt:
+            return true
+        case IfElse:
+            if body_has_jump(s.base_block.stmts) do return true
+            for a in s.alt do if body_has_jump(a.block.stmts) do return true
+            if s.has_else_block && body_has_jump(s.else_block.stmts) do return true
+        case ForLoop:
+            if body_has_jump(s.block.stmts) do return true
+        case WhileLoop:
+            if body_has_jump(s.block.stmts) do return true
+        case ComptimeForLoop:
+            if body_has_jump(s.block.stmts) do return true
+        case ComptimeIf:
+            // unchosen branches never typecheck past the resolver, so they
+            // aren't part of the unrolled code
+            if s.chosen >= 0 && body_has_jump(s.branches[s.chosen].block.stmts) do return true
+        }
+    }
+    return false
+}
+// Does any statement in this block — including inside nested ifs and loops —
+// return, break or continue? Function literals are expressions, so we never
+// descend into them.
+block_has_jump :: proc(stmts: []StmtId) -> bool {
+    for id in stmts {
+        #partial switch s in get_stmt(id) {
+        case Return, BreakStmt, ContinueStmt:
+            return true
+        case IfElse:
+            if block_has_jump(s.base_block.stmts) do return true
+            for a in s.alt {
+                if block_has_jump(a.block.stmts) do return true
+            }
+            if s.has_else_block && block_has_jump(s.else_block.stmts) do return true
+        case ForLoop:
+            if block_has_jump(s.block.stmts) do return true
+        case WhileLoop:
+            if block_has_jump(s.block.stmts) do return true
+        case ComptimeForLoop:
+            if block_has_jump(s.block.stmts) do return true
+        case ComptimeIf:
+            // only the taken branch survives to codegen, so only it counts.
+            // If you want the purely syntactic "any branch" answer instead,
+            // loop over s.branches and drop the s.chosen check.
+            if s.chosen >= 0 && block_has_jump(s.branches[s.chosen].block.stmts) do return true
+        }
+    }
+    return false
 }
 tc_stmts :: proc(stmts: []StmtId) {
     ctx := get_ctx()

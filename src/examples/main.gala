@@ -1,9 +1,15 @@
 import "core/core.gala"
 import "core/fmt.gala"
 
+enum Enum {
+    A, B, C, D,
+}
+
 fn main(): cint {
-    @for i in 10 {
+    // @for i in 10 {
+    @for f, i in @type_info(Enum).fields {
         println(i);
     }
+    println("Out!!")
     return 0;
 }

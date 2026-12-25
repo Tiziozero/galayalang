@@ -710,52 +710,27 @@ build_type_table :: proc(l: ^Lowerer) {
             info.elem  = type_index(l, t.fixed_size_array.type)
             info.count = u64(t.fixed_size_array.size)
 
-        case .Struct:
+        case .Struct, .Union, .Enum:
             info.size = u64(type_size(tid))
-            // OPUS-5.5: a tagged union lists its variants, not $discriminant / $payload.
-            //   elem    the tag's type (an enum); the tag sits at offset 0
-            //   fields  one per variant, in declaration order; offset = where the
-            //           payload starts. The tag holds the live variant's index.
-            if is_tagged_union(t) {
-                tag, payload := t.structure.fields[0], t.structure.fields[1]
-                payload_at := u64(struct_field_offset(tid, 1))
-                variants := get_type(payload.type).union_fields
-                fields := make([]IRTypeField, len(variants))
-                for v, j in variants {
-                    fields[j] = IRTypeField{name = v.name, type = type_index(l, v.type), offset = payload_at}
+
+            if t.kind == .Enum {
+                info.elem = type_index(l, t.enumeration.base)
+            } else if is_tagged_union(t) {
+                info.elem = type_index(l, t.structure.fields[0].type)
+            }
+
+            rows := reflection_fields(tid)
+            info.fields = make([]IRTypeField, len(rows))
+
+            for row, j in rows {
+                info.fields[j] = IRTypeField{
+                    name = row.name,
+                    type = type_index(l, row.ty),
+                    offset = u64(row.offset),
                 }
-                info.elem = type_index(l, tag.type)
-                info.fields = fields
-                break
             }
-            fields := make([]IRTypeField, len(t.structure.fields))
-            offset := 0
-            for f, j in t.structure.fields {
-                offset = align_up(offset, type_align(f.type))
-                fields[j] = IRTypeField{
-                    name   = f.name,
-                    type   = type_index(l, f.type),
-                    offset = u64(offset),
-                }
-                offset += type_size(f.type)
-            }
-            info.fields = fields
-        case .Union:
-            info.size = u64(type_size(tid))
-            fields := make([]IRTypeField, len(t.union_fields))
-            for f, j in t.union_fields {
-                fields[j] = IRTypeField{name = f.name, type = type_index(l, f.type), offset = 0}
-            }
-            info.fields = fields
-        case .Enum:
-            info.size = u64(type_size(tid))
-            info.elem = type_index(l, t.enumeration.base)
-            fields := make([]IRTypeField, len(t.enumeration.variants))
-            for v, j in t.enumeration.variants {
-                // `offset` holds the variant's value (bits reinterpreted as u64)
-                fields[j] = IRTypeField{name = v.name, type = info.elem, offset = u64(v.value)}
-            }
-            info.fields = fields
+
+            delete(rows)
 
         case .Generic, .Invalid, .UntypedInteger, .UntypedFloat, .UntypedStruct:
             gala_panicf("type \"%s\" reached the type table (not concrete)", tts(tid))
@@ -1091,10 +1066,91 @@ lower_stmt :: proc(fb: ^FnBuilder, id: StmtId) {
     case ComptimeIf:
         if s.chosen >= 0 do for sid in s.branches[s.chosen].block.stmts do lower_stmt(fb, sid)
     case ComptimeForLoop:
-        panic("impl")
+        lower_ct_for(fb, s)
 
     case ComptimeAssert: // OPUS-5.5: nothing at run time
     }
+}
+
+// The checker stored one value for each iteration. Give every copy fresh
+// locals so references already emitted keep pointing at their own bindings.
+lower_ct_for :: proc(fb: ^FnBuilder, s: ComptimeForLoop) {
+    if len(s.values) == 0 do return
+    first := s.names[0]
+    gt := get_obj(first.oid).type.(TypeId)
+    for value, i in s.values {
+        init := lower_ct_value(fb, gt, value)
+        loc := new_local(fb, first.name, init.type)
+        fb.local_of[first.oid] = loc
+        emit(fb, IRLet{local = loc, init = init})
+
+        if len(s.names) == 2 {
+            index := s.names[1]
+            idx := new_local(fb, index.name, fb.l.t_i64)
+            fb.local_of[index.oid] = idx
+            emit(fb, IRLet{local = idx, init = int_lit(fb.l.t_i64, u64(i))})
+        }
+        lower_block(fb, s.block)
+    }
+    for n in s.names do delete_key(&fb.local_of, n.oid)
+}
+
+// Keep the magnitude in i128 until after negation, including min(i64).
+lower_ct_integer :: proc(ty: IRTypeId, n: i128) -> IRExpr {
+    if n >= 0 do return int_lit(ty, u64(n))
+    return IRExpr{ty, IRUnary{.Neg, new_expr_from(int_lit(ty, u64(-n)))}}
+}
+
+lower_ct_value :: proc(fb: ^FnBuilder, gt: TypeId, value: CtValue) -> IRExpr {
+    l := fb.l
+    ty := lower_type(l, gt)
+    #partial switch v in value {
+    case ConstLit:
+        switch x in v.value {
+        case i128:   return lower_ct_integer(ty, x)
+        case f64:    return IRExpr{ty, IRFloatLit{x}}
+        case bool:   return IRExpr{ty, IRBoolLit{x}}
+        case string: return IRExpr{ty, IRStrLit{x}}
+        }
+    case CtEnum:
+        return lower_ct_integer(ty, i128(v.value))
+    case CtType:
+        // Symbolic IDs in TypeField.typeid become runtime table indices here.
+        return int_lit(ty, type_index(l, TypeId(v)))
+    case CtAggregate:
+        t := get_type(gt)^
+        if v.count == 0 || (len(v.items) == 0 && t.kind != .Slice) {
+            return IRExpr{ty, IRZero{}}
+        }
+        items := make([]IRExpr, v.count)
+        for i in 0..<v.count {
+            child: TypeId
+            if t.kind == .Struct {
+                child = t.structure.fields[i].type
+            } else {
+                child = get_indexable_type(gt)
+            }
+            if i < len(v.items) {
+                items[i] = lower_ct_value(fb, child, v.items[i])
+            } else {
+                items[i] = IRExpr{lower_type(l, child), IRZero{}}
+            }
+        }
+        if t.kind != .Slice do return IRExpr{ty, IRAggregate{items}}
+
+        // A nonempty slice needs backing storage for the whole iteration.
+        arr := intern_type(Type{kind = .FixedSizeArray,
+            fixed_size_array = {type = t.slice.type, size = v.count}})
+        arr_ty := lower_type(l, arr)
+        tmp := new_local(fb, "$ct_array", arr_ty)
+        emit(fb, IRLet{local = tmp, init = IRExpr{arr_ty, IRAggregate{items}}})
+        place := IRExpr{arr_ty, IRLocalRef{tmp}}
+        pair := make([]IRExpr, 2)
+        pair[0] = IRExpr{l.t_ptr, IRAddrOf{new_expr_from(place)}}
+        pair[1] = int_lit(l.t_i64, u64(v.count))
+        return IRExpr{ty, IRAggregate{pair}}
+    }
+    gala_panic("Invalid compile-time loop value after typechecking")
 }
 
 lower_if :: proc(fb: ^FnBuilder, s: IfElse) {
@@ -2059,3 +2115,4 @@ span_line_col :: proc(span: Span) -> (line, col: int) {
     }
     return
 }
+

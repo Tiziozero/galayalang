@@ -25,6 +25,11 @@ def stage():
     shutil.copytree(ROOT / "core", target)
     if WINDOWS:
         shutil.copy2(ROOT / "src/lib/raylib.dll", DIST)
+    # The LSP runs from its own copy, so galac itself can always be rebuilt.
+    try:
+        shutil.copy2(DIST / ("galac" + EXE), DIST / ("galac_ls" + EXE))
+    except OSError:
+        pass  # galac_ls is probably running
 
 
 def main():

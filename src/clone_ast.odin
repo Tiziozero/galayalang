@@ -140,6 +140,10 @@ clone_type_spec :: proc(c: ^Context, ts: TypeSpecifier) -> TypeSpecifier {
             n.signature = sig
         }
         return n
+    case ResultsSpecifier:
+        parts := make([]TypeSpecifier, len(t.types))
+        for part, i in t.types do parts[i] = clone_type_spec(c, part)
+        return ResultsSpecifier{parts, t.span}
     case StructSpecifier:
         n := t
         n.fields = clone_struct_fields(c, t.fields)

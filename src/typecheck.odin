@@ -645,7 +645,7 @@ ty_has_generic :: proc(id: TypeId) -> (TypeId, bool) {
         return 0, false
     case .Slice: return ty_has_generic(t.slice.type)
     case .String: return 0, false
-    case .Struct: return id, is_generic(id)
+    case .Struct, .Results: return id, is_generic(id)
     case .Union:
         if t.name != "" do return 0, false // OPUS-5.5: named unions can't be generic, and may point at themselves
         for f in t.union_fields {
@@ -726,6 +726,14 @@ ty_fill_from_generics :: proc(g: TypeId, bindings: map[TypeId]TypeId) -> TypeId 
             return g
         }
     case .String: return g
+    case .Results:
+        old := t.results
+        parts := make([]TypeId, len(old))
+        for part, i in old {
+            parts[i] = part
+            if is_generic(part) do parts[i] = ty_fill_from_generics(part, bindings)
+        }
+        return intern_type({kind=.Results, results=parts})
     case .Struct:
         if !is_generic(g) do return g
         if get_type(g).structure.is_anonymous {
@@ -846,6 +854,16 @@ unify :: proc(template_type_id, arg_type_id: TypeId, bindings: ^map[TypeId]TypeI
         return unify(p.ptr, aty.ptr, bindings)
     }
     // 100% claude
+    case .Results:
+        want, got := p.results, aty.results
+        if aty.kind != .Results || len(want) != len(got) {
+            return 0, false, "Function result count mismatch"
+        }
+        for part, i in want {
+            _, ok, msg := unify(part, got[i], bindings)
+            if !ok do return 0, false, msg
+        }
+        return arg_type_id, true, ""
     case .Union: {
         if !is_generic(template_type_id) {
             _, ok, msg := assignable(template_type_id, arg_type_id)
@@ -1486,7 +1504,9 @@ can_use_object :: proc(id: ObjId) -> (bool, string) {
     return true, ""
 }
 // ASTRA-6.2 Check pointer slice construction with a u64 count and contextually type len().
-tc_expr :: proc(id: ExprId) {
+// Only the outer call can produce multiple results. Nested expressions
+// (including arguments, casts and reflection) always request a single value.
+tc_expr :: proc(id: ExprId, allow_multiple := false, loc := #caller_location) {
     ctx := get_ctx()
     span := get_span(id)
     #partial switch i in get_expr(id) {
@@ -1645,13 +1665,11 @@ tc_expr :: proc(id: ExprId) {
         tc_expr(i.target)
         tid := expr_ty(i.target)
         if i.unpack_count != 0 {
-            record := get_type(tid)
-            if !is_result_record(record) {
-                compile_error(span, "Expected a multiple-result value to unpack.") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
-            }
-            if len(record.structure.fields) != i.unpack_count {
-                compile_error(span, "Unpack target count does not match the {} returned values.", len(record.structure.fields)) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
-            }
+            // The saved RHS was checked before any destination was bound.
+            parts := get_type(tid).results
+            assert(len(parts) == i.unpack_count)
+            ctx.tc_types[id] = parts[i.result_index]
+            return
         }
         if is_tagged_union(get_type(tid)) {
             representation := get_type(tid).structure.fields
@@ -1662,7 +1680,7 @@ tc_expr :: proc(id: ExprId) {
             }
             // OPUS-5.5: was always an {ok, value} struct. Now:
             //   a := u.name       -> the variant's type (runtime check in lowering)
-            //   a, ok := u.name   -> a two-result record (value, ok), unpacked like a call
+            //   a, ok := u.name   -> two results (value, ok), unpacked like a call
             if i.variant_read != .With_Ok {
                 // OPUS-5.5: the gate, here so no language rule is left for
                 // lowering (it used to collect these and report them there)
@@ -1672,10 +1690,9 @@ tc_expr :: proc(id: ExprId) {
                 ctx.tc_types[id] = variants[index].type
                 return
             }
-            result := make([]Field, 2)
-            result[0] = Field{result_slot(2, 0), variants[index].type} // OPUS-5.5
-            result[1] = Field{result_slot(2, 1), bool_ty()} // OPUS-5.5
-            ctx.tc_types[id] = intern_type({kind=.Struct, structure={is_anonymous=true, fields=result}})
+            parts := make([]TypeId, 2)
+            parts[0], parts[1] = variants[index].type, bool_ty()
+            ctx.tc_types[id] = intern_type({kind=.Results, results=parts})
             return
         }
         // OPUS-5.5: `a, ok := s.field` on anything but a tagged union
@@ -1755,7 +1772,7 @@ tc_expr :: proc(id: ExprId) {
         oid := expr_obj(id)
         o := get_obj(oid);
         if o.type == nil { // ??? shouldn't happen at all
-            debugln(i)
+            debugln(i, loc)
             compile_error(span, "compiler bug: \"%s\" has no type.", i.name) // OPUS-5.5: was panic("yeah.")
         }
         if ok, msg := can_use_object(oid); !ok && false {
@@ -1763,7 +1780,12 @@ tc_expr :: proc(id: ExprId) {
         }
         ctx.tc_types[id] = o.type.(TypeId)
     }
-    case FnCall: tc_fn_call(id)
+    case FnCall:
+        tc_fn_call(id)
+        result := get_type(expr_ty(id))
+        if !allow_multiple && result.kind == .Results {
+            compile_error(span, "Call returns %d values, expected 1. Use one target per result, including _ for unused results.", len(result.results))
+        }
     case Reference: {
         reject_variant_projection(i.expr, "take the address of a variant") // OPUS-5.5
         tc_expr(i.expr);
@@ -1947,7 +1969,9 @@ tc_expr :: proc(id: ExprId) {
         ptcxt := tctx
         tctx = TcContext{in_function = true}
         if !is_void(ret_ty) do tctx.fn_ret_ty = ret_ty
-        tc_stmts(i.block.stmts)
+        fs, has_scope := ctx.literal_scopes[id]
+        assert(has_scope)
+        tc_stmts(&fs, i.block.stmts)
         tctx = ptcxt
 
         // ASTRA-6.2 A failed statement can be the missing return.
@@ -2214,10 +2238,10 @@ tc_enter_target :: proc(id: StmtId) {
     tctx.in_target = id
 }
 
-tc_loop_body :: proc(id: StmtId, stmts: []StmtId) {
+tc_loop_body :: proc(scope: ^Scope, id: StmtId, stmts: []StmtId) {
     prev := tctx.in_target
     tc_enter_target(id)
-    tc_stmts(stmts)
+    tc_stmts(scope, stmts)
     tctx.in_target = prev
 }
 
@@ -2249,7 +2273,7 @@ loop_has_break :: proc(loop: StmtId) -> bool {
 }
 // ----------------------------------------------------------------------------
 
-tc_stmt :: proc(id: StmtId) {
+tc_stmt :: proc(scope: ^Scope, id: StmtId) {
     // ASTRA-6.2 Locate statement failures even when the diagnostic itself has no span.
     previous_entry := lsp_semantic_span
     if lsp_checking do lsp_semantic_span = get_span(id)
@@ -2264,8 +2288,21 @@ tc_stmt :: proc(id: StmtId) {
             assert(valid)
             get_obj(stmt_obj(id)).type = target
         }
-        o := get(stmt_obj(id))
+        if i.unpack_count != 0 {
+            tc_expr(i.value, allow_multiple=true)
+            tid := expr_ty(i.value)
+            result := get_type(tid)
+            count := 0 if is_void(tid) else 1
+            if result.kind == .Results do count = len(result.results)
+            if count != i.unpack_count {
+                compile_error(get_span(i.value), "Assignment has %d targets but the expression provides %d values.", i.unpack_count, count)
+            }
+            // Only compiler-generated result accesses can name this temporary.
+            get_obj(stmt_obj(id)).type = tid
+            return
+        }
         tc_expr(i.value)
+        o := get(stmt_obj(id))
         t := expr_ty(i.value)
         // OPUS-5.6: `a[0], b = 1, 2` writes through a pointer it takes here
         if i.assign_target do check_can_assign(get_expr(i.value).(Reference).expr)
@@ -2310,21 +2347,28 @@ tc_stmt :: proc(id: StmtId) {
         if !is_bool(expr_ty(i.base_cond)) {
             compile_error(expr_span(i.base_cond), "Condition must have boolean types."); // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
-        for s in i.base_block.stmts do tc_stmt(s)
+        base_scope := new_scope(scope)
+        tc_stmts(&base_scope, i.base_block.stmts)
 
         for a in i.alt {
             tc_expr(a.cond);
             if !is_bool(expr_ty(a.cond)) {
                 compile_error(expr_span(a.cond), "Condition must have boolean types."); // OPUS-5.6: pointed at i.base_cond, the `if` above // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
             }
-            for s in a.block.stmts do tc_stmt(s);
+            alt_scope := new_scope(scope)
+            tc_stmts(&alt_scope, a.block.stmts)
         }
 
         if i.has_else_block {
-            for s in i.else_block.stmts do tc_stmt(s);
+            other_scope := new_scope(scope)
+            tc_stmts(&other_scope, i.else_block.stmts)
         }
     }
     case ForLoop: {
+        loop_scope := new_scope(scope)
+        for &n in i.names {
+            n.oid = new_object(&loop_scope, {kind=.LoopVariable, read_only=.LoopVar, name=n.name}, n.span)
+        }
         tc_expr(i.expr);
         t := expr_ty(i.expr)
         // ASTRA-6.2 FIX: Count from zero in the bound's type, or bind element and optional index,
@@ -2346,14 +2390,15 @@ tc_stmt :: proc(id: StmtId) {
         } else {
             compile_error(get_span(i.expr), "Can't iterate over type {}.", tts(t)) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
-        tc_loop_body(id, i.block.stmts) // NEW (was: save tctx, set in_loop, tc_stmts, restore)
+        tc_loop_body(&loop_scope, id, i.block.stmts)
     }
     case WhileLoop: {
         tc_expr(i.cond)
         if !is_bool(expr_ty(i.cond)) {
             compile_error(expr_span(i.cond), "Condition must have boolean types."); // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
-        tc_loop_body(id, i.block.stmts) // NEW (was: for s in ... do tc_stmt(s))
+        loop_scope := new_scope(scope)
+        tc_loop_body(&loop_scope, id, i.block.stmts)
     }
     // NEW
     case BreakStmt: {
@@ -2374,16 +2419,24 @@ tc_stmt :: proc(id: StmtId) {
             }
             if i.multiple {
                 parts := get_expr(e).(AggregateLit).positional
-                record := get_type(rt)
-                if !is_result_record(record) || len(record.structure.fields) != len(parts) {
-                    compile_error(span, "Got {} return values, expected {}.", len(parts), tts(rt)) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
+                signature := get_type(rt)
+                if signature.kind != .Results || len(signature.results) != len(parts) {
+                    compile_error(span, "Got %d return values, expected %s.", len(parts), tts(rt)) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
                 }
-                fields := record.structure.fields
+                results := signature.results
                 for part, index in parts {
-                    tc_lit_value(part.expr, fields[index].type, part.span, "Return")
+                    tc_lit_value(part.expr, results[index], part.span, "Return")
                     check_returned_slice(part.expr) // OPUS-5.6
                 }
                 set_expr_ty(e, rt)
+                return
+            }
+            if get_type(rt).kind == .Results {
+                // Direct forwarding preserves all results without creating a value.
+                tc_expr(e, allow_multiple=true)
+                if !types_equal(rt, expr_ty(e)) {
+                    compile_error(get_span(e), "Expected return values %s, got %s.", tts(rt), tts(expr_ty(e)))
+                }
                 return
             }
             tc_expr(e)
@@ -2398,20 +2451,26 @@ tc_stmt :: proc(id: StmtId) {
         }
     }
     case ExprId:
-        tc_expr(i)
+        tc_expr(i, allow_multiple=true) // standalone calls discard all results
         // OPUS-5.6: `{ }` (or `.name`) alone reached lowering, which stopped with an
         // internal error because it has no type
         #partial switch get_type(expr_ty(i)).kind {
         case .UntypedStruct:   compile_error(span, "A `{ ... }` on its own does nothing: a block needs an if, for, while or switch before it, and a literal must be used.")
         case .UntypedSelector: compile_error(span, "`.%s` on its own does nothing.", get_type(expr_ty(i)).name)
         }
-    // OPUS-5.5: only the branch the resolver picked is checked
     case ComptimeIf: {
-        if !i.decided do panic("compiler bug: @if/@switch reached the checker undecided")
-        if i.chosen >= 0 do for st in i.branches[i.chosen].block.stmts do tc_stmt(st)
+        node := i
+        chosen, err := ct_choose(CtEnv{scope = scope}, node)
+        if err.msg != "" do ct_report(err)
+        node.chosen = chosen
+        node.decided = true
+        get_stmt(id)^ = node
+
+        // Inline the selected statements so their declarations remain visible.
+        if chosen >= 0 do tc_stmts(scope, node.branches[chosen].block.stmts)
     }
-    case ComptimeForLoop: tc_comptime_for(id, i)
-    case ComptimeAssert: {} // OPUS-5.5: already checked by the resolver
+    case ComptimeForLoop: tc_comptime_for(scope, id, i)
+    case ComptimeAssert: ct_check_assert(CtEnv{scope = scope}, i, span)
     case: debugln(i); panic("impl")
     }
 }
@@ -2446,7 +2505,7 @@ body_has_jump :: proc(stmts: []StmtId) -> bool {
         case ComptimeForLoop:
             if body_has_jump(s.block.stmts) do return true
         case ComptimeIf:
-            // unchosen branches never typecheck past the resolver, so they
+            // unchosen branches are never resolved or checked, so they
             // aren't part of the unrolled code
             if s.chosen >= 0 && body_has_jump(s.branches[s.chosen].block.stmts) do return true
         }
@@ -2482,10 +2541,12 @@ block_has_jump :: proc(stmts: []StmtId) -> bool {
     }
     return false
 }
-tc_stmts :: proc(stmts: []StmtId) {
-    ctx := get_ctx()
+// An inferred declaration must have its type before the next directive runs.
+// A directive can itself introduce names needed by the next statement.
+tc_stmts :: proc(scope: ^Scope, stmts: []StmtId) {
     for id in stmts {
-        tc_stmt(id)
+        resolve_stmt(scope, id)
+        tc_stmt(scope, id)
     }
 }
 // does this statement list return on every path?
@@ -2608,8 +2669,8 @@ match_call_args :: proc(id: ExprId, f: FnCall, fn: FunctionType) -> CallMatch {
 // here, so this runs before default values and function bodies read it.
 tc_global_var :: proc(id: ItemId, i: GlobalVarDec) {
     span := get_span(id)
-    o := get(item_obj(id))
     tc_expr(i.value)
+    o := get(item_obj(id))
     if !is_known_at_comptime(i.value) {
         compile_error(get_span(i.value), "Expression can not be known at compile time") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
     }
@@ -2702,7 +2763,9 @@ tc_items :: proc(items: []ItemId) {
                 }
                 t := tctx.fn_ret_ty
 
-                tc_stmts(i.block.stmts)
+                fs, has_scope := ctx.fn_scopes[id]
+                assert(has_scope)
+                tc_stmts(&fs, i.block.stmts)
                 // ASTRA 6.2 FIX: Reacquire the type after checking the body.
                 tc_check_fn_returns(id, i.name, get_type(tyid).fn.ret_ty, i.block.stmts)
 
@@ -2919,7 +2982,9 @@ is_known_at_comptime_inner :: proc(id: ExprId) -> bool {
 typecheck_module :: proc(ast: ^AST, mid: ModId, resolved_path: string) {
     tctx = TcContext{false, nil, nil}
 
-    // typecheck all first
+    previous_module := current_module_id
+    current_module_id = mid
+    defer current_module_id = previous_module
     tc_items(ast.items[:]);
 
     tctx = TcContext{false, nil, nil}

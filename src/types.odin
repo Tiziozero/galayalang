@@ -43,6 +43,7 @@ TypeKind :: enum {
     FixedSizeArray,
     Any,
     Void,
+    Results, // an ordered return signature, never a Gala value
 }
 
 Field :: struct {
@@ -61,6 +62,7 @@ Type :: struct {
     kind: TypeKind,
     ptr: TypeId,
     fn: FunctionType,
+    results: []TypeId,
     structure: struct {
         is_anonymous:       bool,
         is_generic:         bool,
@@ -403,6 +405,7 @@ type_equal :: proc(l, r: Type) -> bool {
         // Generic placeholders are not concrete types.
         return false
 
+    case .Results: return type_lists_equal(l.results, r.results)
     case .Struct:
         // Named structs are nominal: identity is the TypeId, which types_equal
         // already checked. Anonymous structs are structural: same fields,
@@ -945,6 +948,8 @@ is_generic_visit :: proc(id: TypeId, visited: ^map[TypeId]struct{}) -> bool {
         if t.fn.is_variadic do if is_generic_visit(t.fn.variadic_ty, visited) do return true
     case .Slice:          return is_generic_visit(t.slice.type, visited)
     case .FixedSizeArray: return is_generic_visit(t.fixed_size_array.type, visited)
+    case .Results:
+        for part in t.results do if is_generic_visit(part, visited) do return true
     case .Struct:
         // ASTRA-6.2 FIX: Track template and phantom arguments independently of the field layout,
         if t.structure.is_generic do return true
@@ -1072,7 +1077,7 @@ intern_type :: proc(t: Type) -> TypeId {
     assert(t.kind == .Pointer || t.kind == .Void ||
         t.kind == .UntypedInteger || t.kind == .UntypedFloat || t.kind == .UntypedStruct ||
         t.kind == .FixedSizeArray || t.kind == .Slice || t.kind == .String || t.kind == .Any ||
-        t.kind == .Union || (t.kind == .Struct && t.structure.is_anonymous) ||
+        t.kind == .Results || t.kind == .Union || (t.kind == .Struct && t.structure.is_anonymous) ||
         (t.kind == .Enum && t.enumeration.is_anonymous) || t.kind == .UntypedSelector)
     // OPUS-5.6: look only at types with the same hash (was a walk over every
     // type, copying each one, for every number literal)
@@ -1120,6 +1125,8 @@ intern_hash :: proc(t: Type) -> u64 {
     case .FixedSizeArray:
         mix_type(&h, t.fixed_size_array.type)
         mix(&h, u64(t.fixed_size_array.size))
+    case .Results:
+        for part in t.results do mix_type(&h, part)
     case .Struct:
         for f in t.structure.fields { mix_name(&h, f.name); mix_type(&h, f.type) }
     case .Union:
@@ -1142,11 +1149,4 @@ TAGGED_DISCRIMINANT :: "$discriminant" // OPUS-5.5: was spelled out in the parse
 is_tagged_union :: proc(t: ^Type) -> bool {
     return t.kind == .Struct && // OPUS-5.5
            len(t.structure.fields) == 2 && t.structure.fields[1].name == TAGGED_STORAGE
-}
-
-// Only compiler-generated anonymous records have private result slots.
-is_result_record :: proc(t: ^Type) -> bool {
-    fields := t.structure.fields
-    return t.kind == .Struct && t.structure.is_anonymous && len(fields) >= 2 &&
-           fields[0].name == result_slot(len(fields), 0)
 }

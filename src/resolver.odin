@@ -629,19 +629,19 @@ resolve_type_specifier :: proc(s: ^Scope, t: TypeSpecifier, allow_generic_dec :=
         return instantiate_struct(tid, args, k.span)
     }
     // 100% claude
+    case ResultsSpecifier:
+        parts := make([]TypeId, len(k.types))
+        for part, i in k.types {
+            parts[i] = resolve_type_specifier(s, part, false)
+            if is_void(parts[i]) do compile_error(type_specifier_span(part), "A result slot cannot have type void.")
+        }
+        return intern_type({kind=.Results, results=parts})
     case StructSpecifier: {
         // anonymous struct: structural, so it is interned (see intern_type)
         if ts_is_generic(t) {
             compile_error(k.span, "Anonymous structs can't be generic.") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
         fields := resolve_anon_fields(s, k.fields, "struct", k.span)
-        if len(fields) >= 2 && fields[0].name == result_slot(len(fields), 0) {
-            for field, index in fields {
-                if is_void(field.type) {
-                    compile_error(k.fields[index].span, "A result slot cannot have type void.") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
-                }
-            }
-        }
         return intern_type({kind = .Struct, structure = {
             fields       = fields,
             is_generic   = false,
@@ -760,6 +760,9 @@ ts_is_generic :: proc(t: TypeSpecifier) -> bool {
         }
         return false
 
+    case ResultsSpecifier:
+        for part in k.types do if ts_is_generic(part) do return true
+        return false
     case StructSpecifier:
         for f in k.fields {
             if ts_is_generic(f.t) do return true
@@ -951,17 +954,14 @@ resolve_and_typecheck_generics :: proc() {
         // ASTRA 6.2 FIX: Keep a value snapshot across operations that can grow the type array.
         ty := get_type(inst.ty_id)^
 
-        // resolve
+        type_scope := new_scope(s)
+        fn_scope := new_scope(&type_scope)
         {
-            // ASTRA-6.2 FIX: Make instance types visible to defaults without exposing parameters,
-            type_scope := new_scope(s)
-
-            // define generic type names with their resolved id
+            // Defaults see the instance types but not the parameters.
             for gid, concrete in inst.bindings {
                 type_scope.types[get_type(gid).name] = concrete
             }
 
-            fn_scope := new_scope(&type_scope)
             fn := ty.fn
 
             for a, i in fn.args {
@@ -995,10 +995,6 @@ resolve_and_typecheck_generics :: proc() {
             // Resolve default argument expressions in the instantiated scope.
             for d in ty.fn.default_args {
                 resolve_expr(&type_scope, d.expr)
-            }
-
-            for stmt in item.block.stmts {
-                resolve_stmt(&fn_scope, stmt)
             }
         }
 
@@ -1039,7 +1035,7 @@ resolve_and_typecheck_generics :: proc() {
                 get_obj(d.obj).type = t
             }
 
-            tc_stmts(item.block.stmts)
+            tc_stmts(&fn_scope, item.block.stmts)
             tc_check_fn_returns(clone, item.name, ty.fn.ret_ty, item.block.stmts)
 
             tctx = ptcxt
@@ -1098,6 +1094,7 @@ resolve_expr :: proc(s: ^Scope, id: ExprId) {
             // not a value, maybe a type name (`Color` in `Color.RED`)
             tid, is_type := scope_find_type(s, i.name)
             if !is_type {
+                if ct_resolving && ct_platform_literal(id, i.name) do return
                 // ASTRA-6.2 Carry the unresolved identifier directly to scoped recovery.
                 if lsp_checking do lsp_missing_name = i.name
                 compile_error(get_span(id), "Symbol \"{}\" doesn't exist.", i.name) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
@@ -1295,12 +1292,11 @@ resolve_expr :: proc(s: ^Scope, id: ExprId) {
         if signature_is_generic(i.signature) {
             compile_error(get_span(id), "Function literals cannot declare type parameters.") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
         }
-        visible := literal_decl_scope(s)
-        t, fs, is_generic := resolve_function_signature(&visible, i.signature, false)
+        visible := new(Scope)
+        visible^ = literal_decl_scope(s)
+        t, fs, is_generic := resolve_function_signature(visible, i.signature, false)
         assert(!is_generic)
-        for stmt in i.block.stmts {
-            resolve_stmt(&fs, stmt)
-        }
+        ctx.literal_scopes[id] = fs
         ctx.expr_types[id] = t
     }
     case ImplicitSelector: {
@@ -1375,76 +1371,19 @@ resolve_stmt :: proc(s: ^Scope, id: StmtId) {
         resolve_expr(s, i.target);
         resolve_expr(s, i.value);
     }
-    case IfElse: {
-        // smth smth smth
-        base_branch_scope := new_scope(s)
-        resolve_expr(&base_branch_scope, i.base_cond)
-        for s in i.base_block.stmts do resolve_stmt(&base_branch_scope, s)
-
-        for a in i.alt {
-            branch_scope := new_scope(s)
-            resolve_expr(&branch_scope, a.cond);
-            for s  in a.block.stmts do resolve_stmt(&branch_scope, s);
-        }
-
-        if i.has_else_block {
-            branch_scope := new_scope(s)
-            for s in i.else_block.stmts do resolve_stmt(&branch_scope, s);
-        }
-    }
-    case ForLoop: {
-        resolve_expr(s, i.expr)
-        loop_scope := new_scope(s)
-        for n, index in i.names {
-            i.names[index].oid = new_object(&loop_scope, {kind=.LoopVariable, read_only=.LoopVar, name=n.name}, n.span)
-        }
-        for s in i.block.stmts do resolve_stmt(&loop_scope, s);
-    }
-    case WhileLoop: {
-        resolve_expr(s, i.cond)
-        loop_scope := new_scope(s)
-        for s in i.block.stmts do resolve_stmt(&loop_scope, s);
-
-    }
+    // Only resolve the current statement. The checker enters child scopes
+    // after checking conditions and inferring loop variable types.
+    case IfElse:
+        resolve_expr(s, i.base_cond)
+        for a in i.alt do resolve_expr(s, a.cond)
+    case ForLoop: resolve_expr(s, i.expr)
+    case WhileLoop: resolve_expr(s, i.cond)
     case Return: {
         if e, ok := i.expr.(ExprId); ok do resolve_expr(s, e)
     }
     case ExprId: resolve_expr(s, i)
     case BreakStmt, ContinueStmt: {}
-    // OPUS-5.5: decide a body @if / @switch now and resolve only the taken
-    // branch. It shares the enclosing scope, so its names stay visible after it.
-    // In a generic function this runs once per instance, with T known.
-    case ComptimeIf: {
-        node := i
-        chosen, err := ct_choose(CtEnv{scope = s}, node)
-        if err.msg != "" do ct_report(err)
-
-        node.chosen = chosen
-        node.decided = true
-        get_stmt(id)^ = node
-
-        if chosen >= 0 {
-            for st in node.branches[chosen].block.stmts {
-                resolve_stmt(s, st)
-            }
-        }
-    }
-
-    case ComptimeAssert: {
-        ct_check_assert(CtEnv{scope = s}, i, get_span(id))
-    }
-
-    case ComptimeForLoop: {
-        ct_prepare(s, i.expr)
-        if get_type(expr_ty(i.expr)).kind == .UntypedInteger {
-            propagate_type(ty_from_name("i64"), i.expr)
-        } // jus this
-        loop_scope := new_scope(s)
-        for n, index in i.names {
-            i.names[index].oid = new_object(&loop_scope, {kind=.LoopVariable, read_only=.LoopVar, name=n.name}, n.span)
-        }
-        for s in i.block.stmts do resolve_stmt(&loop_scope, s);
-    }
+    case ComptimeIf, ComptimeAssert, ComptimeForLoop: {} // prepared by tc_stmt
     case: debugln(i); panic("Impl")
     }
 }
@@ -1552,11 +1491,6 @@ resolve_enum_body :: proc(
 }
 resolve_items :: proc(s: ^ModuleScope, items: []ItemId) {
     ctx := get_ctx();
-    // OPUS-5.5: function bodies are resolved after every other item in the
-    // module, so @size_of, @if and @assert in a body see every type, even
-    // one declared below the function.
-    PendingBody :: struct { id: ItemId, oid: ObjId, scope: Scope }
-    bodies := make([dynamic]PendingBody)
     for id in items {
         item := get_item(id)
         #partial switch i in item {
@@ -1564,7 +1498,7 @@ resolve_items :: proc(s: ^ModuleScope, items: []ItemId) {
             // resolve args, first, resolve return type, resolve body
             oid, ok := ctx.item_objects[id]; assert(ok);
             tyid, fn_scope, is_generic := resolve_function_item_signature(s, i.signature, id)
-            if is_entry_point(i.name, current_module_id) && is_result_record(get_type(get_type(tyid).fn.ret_ty)) {
+            if is_entry_point(i.name, current_module_id) && get_type(get_type(tyid).fn.ret_ty).kind == .Results {
                 compile_error(get_span(id), "The entry point cannot return multiple values.") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
             }
             get_obj(oid).type = tyid
@@ -1573,7 +1507,9 @@ resolve_items :: proc(s: ^ModuleScope, items: []ItemId) {
                 // resolve and typecheck again after everything
                 continue;
             }
-            append(&bodies, PendingBody{id, oid, fn_scope}) // OPUS-5.5: body resolved below
+            ctx.fn_scopes[id] = fn_scope
+            delete_key(&s.obj_forward, i.name)
+            s.objects[i.name] = oid
         }
         case ExternFnDec: {
             // resolve args, first, resolve return type, resolve body
@@ -1677,13 +1613,6 @@ resolve_items :: proc(s: ^ModuleScope, items: []ItemId) {
         }
         case: panic("impl")
         }
-    }
-    // OPUS-5.5: second pass, see the top of this procedure
-    for &b in bodies {
-        f := get_item(b.id).(FnDec)
-        for stmt in f.block.stmts do resolve_stmt(&b.scope, stmt)
-        delete_key(&s.obj_forward, f.name)
-        s.objects[f.name] = b.oid
     }
 }
 resolve_module_ast :: proc(ast: ^AST, path: string) -> ModId {

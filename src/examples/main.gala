@@ -1,15 +1,45 @@
 import "core/core.gala"
 import "core/fmt.gala"
+import "core/mem.gala"
+import "core/json.gala"
 
-enum Enum {
-    A, B, C, D,
+struct JsonTarget {
+    a: int,
+    b: float,
+    c: string,
+    d: struct {
+        a: byte,
+        b: string,
+        c: []int,
+    }
 }
 
 fn main(): cint {
     // @for i in 10 {
-    @for f, i in @type_info(Enum).fields {
+    @for f, i in @type_info(JsonTarget).fields {
         println(i);
     }
-    println("Out!!")
+    println(@type_info(JsonTarget))
+    println(type_info(@type_id(JsonTarget))) // runtype type info
+    arena := arena_make(1*MB, heap_allocator())
+    a := arena_allocator(&arena)
+    value :=  JsonTarget {
+        a = 1,
+        b = 123.456,
+        c = "Hello, World!!",
+        d = {
+            a = 221,
+            b = "3.1416",
+            c = {1, 2, 3},
+        },
+    }
+    data, err := json_marshal(&value, a)
+    assert(len(err.message) == 0)
+    println(data)
+    println(@type_info(data));
+    nv := new::<JsonTarget>(a);
+    assert(len(json_unmarshal(data, nv, a).message) == 0)
+    println(nv^);
     return 0;
 }
+fn _main(): i32 { x := 1; @if(@size_of(x) == 8) { return 1 }; return 0 }

@@ -722,7 +722,7 @@ type_entry :: proc(b: ^Builder, id: TypeId) -> int {
             for v in get_type(t.structure.fields[1].type).union_fields {
                 append(&members, CheckMember{v.name, "variant", fmt.aprintf("%s: %s", v.name, tts(v.type)), type_entry(b, v.type)})
             }
-        } else if !is_result_record(t) {
+        } else {
             for f in t.structure.fields {
                 if strings.has_prefix(f.name, "$") do continue // compiler-made fields
                 append(&members, CheckMember{f.name, "field", fmt.aprintf("%s: %s", f.name, tts(f.type)), type_entry(b, f.type)})

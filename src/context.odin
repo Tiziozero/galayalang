@@ -61,7 +61,8 @@ Context :: struct {
     control_labels: map[StmtId]string,
     jump_targets: map[StmtId]StmtId,
     
-    stmt_scopes:        map[StmtId][]Scope,
+    fn_scopes:          map[ItemId]Scope,
+    literal_scopes:     map[ExprId]Scope,
 
     //                      template
     // ASTRA-6.2 FIX: Track specialization dependencies independently of module traversal,

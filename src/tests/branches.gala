@@ -1,0 +1,18 @@
+fn main(): i32 {
+    x := 1
+    @if (@size_of(x) == 8) {
+        y := x
+        @switch (@size_of(y)) {
+        case 8: result: i32 = 0
+        case: missing_switch_default()
+        }
+    } else {
+        missing_platform_api()
+    }
+    @assert(@size_of(result) == 4)
+    @for k in @size_of(x) {
+        @if (@size_of(k) != 8) { missing_loop_api() }
+    }
+    @if (false) { missing_no_match() }
+    return result
+}

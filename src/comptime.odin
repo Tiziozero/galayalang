@@ -1,6 +1,6 @@
 package main
 
-// The resolver calls ct_eval for checked directives. Only top-level parser
+// Body directives use ct_eval during typechecking. Only top-level parser
 // directives use ct_early_eval. ct_interpret never resolves names or types.
 
 import "core:fmt"
@@ -75,7 +75,7 @@ ct_op_text :: proc(op: BinopKind) -> string {
     return "?"
 }
 
-// Resolver entry point. Parser directives still run before module resolution.
+// Parser directives still run before module resolution.
 // Empty environments are for callers with an already checked expression.
 ct_eval :: proc(env: CtEnv, id: ExprId) -> (CtValue, CtError) {
     if env.parse_time do return ct_early_eval(env, id)
@@ -1173,12 +1173,15 @@ const_literal_expr :: proc(l: ConstLit, span: Span) -> (id: ExprId, made: bool) 
     return id, true
 }
 
-// Called from tc_stmt after the resolver has assigned the loop objects.
 // Store one value per iteration. The optional i64 index is its position.
-tc_comptime_for :: proc(id: StmtId, loop: ComptimeForLoop) {
+tc_comptime_for :: proc(scope: ^Scope, id: StmtId, loop: ComptimeForLoop) {
     node := loop
     span := get_span(id)
-    tc_expr(node.expr)
+    ct_prepare(scope, node.expr)
+    loop_scope := new_scope(scope)
+    for &n in node.names {
+        n.oid = new_object(&loop_scope, {kind=.LoopVariable, read_only=.LoopVar, name=n.name}, n.span)
+    }
     t := expr_ty(node.expr)
     if get_type(t).kind == .UntypedInteger {
         t = ty_from_name("i64")
@@ -1230,7 +1233,7 @@ tc_comptime_for :: proc(id: StmtId, loop: ComptimeForLoop) {
     }
     get_stmt(id)^ = node
 
-    tc_loop_body(id, node.block.stmts)
+    tc_loop_body(&loop_scope, id, node.block.stmts)
     if loop_has_break_or_continue(id) {
         compile_error(span, "A compile-time loop cannot be a break or continue target.")
     }

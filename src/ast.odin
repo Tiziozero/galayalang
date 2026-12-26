@@ -119,6 +119,7 @@ TakeSlice :: struct {
 FieldAccess :: struct {
     target: ExprId,
     field:  string,
+    result_index: int,
     unpack_count: int, // nonzero only on compiler-generated result accesses
     variant_read: VariantRead, // OPUS-5.5: only matters when target is a tagged union
 }
@@ -216,6 +217,7 @@ TypeSpecifier :: union {
     AnySpecifier,
     FnSpecifier,
     StructSpecifier,
+    ResultsSpecifier,
     UnionSpecifier,
     EnumSpecifier,
     GenericSpecifier,
@@ -241,6 +243,10 @@ GenericInstSpecifier :: struct {
 FnSpecifier :: struct {
     span: Span,
     using signature: ^FnDecSignature,
+}
+ResultsSpecifier :: struct {
+    types: []TypeSpecifier,
+    span: Span,
 }
 StructSpecifier :: struct {
     fields: []StructField,
@@ -287,7 +293,7 @@ Stmt :: union {
 Block :: struct { stmts: []StmtId }
 
 // OPUS-5.5: @if / @switch inside a function body. Every branch is parsed;
-// the resolver picks one, and only that one is resolved, checked and lowered.
+// the typechecker picks one, and only that one is resolved, checked and lowered.
 // Names declared in it stay visible after it (no new scope).
 ComptimeBranch :: struct {
     cond:   Maybe(ExprId), // @if / else if; nil for `else` and in a @switch
@@ -297,8 +303,8 @@ ComptimeBranch :: struct {
 ComptimeIf :: struct {
     subject:  Maybe(ExprId), // set for @switch
     branches: []ComptimeBranch,
-    chosen:   int,           // resolver: index of the taken branch, -1 for none
-    decided:  bool,          // resolver: chosen is set
+    chosen:   int,           // typechecker: index of the taken branch, -1 for none
+    decided:  bool,          // typechecker: chosen is set
 }
 // MEEEEE
 ComptimeForLoop :: struct {
@@ -319,6 +325,7 @@ VarDec :: struct {
     // For parallel assignment temporaries, the captured destination pointer
     // provides the expected type before any stores take place.
     destination: Maybe(ExprId),
+    unpack_count: int, // only the single RHS temporary of a parallel assignment
     // OPUS-5.5: the subject temporary of `switch v := u`; it must be a tagged union (named or anonymous).
     variant_switch: bool,
     assign_target: bool, // OPUS-5.6: the address of one target of `a, b = ..`, which must be writable

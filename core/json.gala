@@ -5,6 +5,15 @@
 // text, is_text := name.str
 // A lookup borrows from root. Release the root once with json_del(root, a).
 // json_dump returns a separate owned string. Release it with string_del.
+//
+// Reflection (no JsonValue tree):
+//   text, err := json_marshal(&value, a)          // free with string_del(text, a)
+//   err2 := json_unmarshal(src, &value, a)
+// Supports bool, integers, f32/f64, string, structs (also nested and
+// anonymous), fixed arrays, slices and enums (as unsigned numbers).
+// Unmarshal skips unknown keys; missing keys and null leave the field as it
+// was. Strings and slices are allocated from `a`, old values are not freed.
+// On error the target may be partly filled.
 
 import "./core.gala"
 import "./strings.gala"
@@ -514,3 +523,401 @@ fn json_dump(v: JsonValue, a: Allocator): string {
     dyn_del(&w.out)
     return out
 }
+
+// ================================================================ reflection
+
+enum JsonProbeEnum { zero }
+struct JsonRawSlice { data: ^byte, l: i64 }
+
+fn json_at(p: ^byte, offset: i64): ^byte {
+    return cast(^byte)(cast(usize)p + cast(usize)offset)
+}
+
+// ---------------------------------------------------------------- type tests
+
+fn json_is_signed(t: ^TypeInfo): bool {
+    return t == type_info(@type_id(i64)) || t == type_info(@type_id(i32)) ||
+           t == type_info(@type_id(i16)) || t == type_info(@type_id(i8)) ||
+           t == type_info(@type_id(int))
+}
+
+fn json_is_unsigned(t: ^TypeInfo): bool {
+    return t == type_info(@type_id(u64)) || t == type_info(@type_id(u32)) ||
+           t == type_info(@type_id(u16)) || t == type_info(@type_id(u8)) ||
+           t == type_info(@type_id(byte)) ||
+           t^.kind == type_info(@type_id(JsonProbeEnum))^.kind
+}
+
+fn json_is_f64(t: ^TypeInfo): bool {
+    return t == type_info(@type_id(f64)) || t == type_info(@type_id(float))
+}
+
+fn json_is_slice(t: ^TypeInfo): bool {
+    return t^.kind == type_info(@type_id([]i64))^.kind
+}
+
+fn json_is_array(t: ^TypeInfo): bool {
+    return t^.kind == type_info(@type_id([1]i64))^.kind
+}
+
+// Largest unsigned value that fits in `size` bytes.
+fn json_umax(size: i64): u64 {
+    m: u64 = 255
+    for k in size - 1 { m = m * 256 + 255 }
+    return m
+}
+
+// ---------------------------------------------------------------- marshal
+
+fn json_write_uint(w: ^JsonWriter, v: u64) {
+    digits := [20]byte{}
+    n := 0
+    rest := v
+    while true {
+        digits[n] = cast(byte)(48 + rest % 10)
+        n += 1
+        rest /= 10
+        if rest == 0 break
+    }
+    while n > 0 {
+        n -= 1
+        json_put(w, digits[n])
+    }
+}
+
+fn json_write_int(w: ^JsonWriter, v: i64) {
+    if v < 0 {
+        json_put(w, 45)
+        // -(v + 1) can't overflow, even for the smallest i64
+        json_write_uint(w, cast(u64)(0 - (v + 1)) + 1)
+    } else {
+        json_write_uint(w, cast(u64)v)
+    }
+}
+
+fn json_load_int(p: ^byte, size: i64): i64 {
+    if size == 1 { return cast(i64)(cast(^i8)p)^ }
+    if size == 2 { return cast(i64)(cast(^i16)p)^ }
+    if size == 4 { return cast(i64)(cast(^i32)p)^ }
+    return (cast(^i64)p)^
+}
+
+fn json_load_uint(p: ^byte, size: i64): u64 {
+    if size == 1 { return cast(u64)(cast(^u8)p)^ }
+    if size == 2 { return cast(u64)(cast(^u16)p)^ }
+    if size == 4 { return cast(u64)(cast(^u32)p)^ }
+    return (cast(^u64)p)^
+}
+
+fn json_write_elems(w: ^JsonWriter, elem: ^TypeInfo, data: ^byte, count: i64, depth: i64): bool {
+    json_put(w, 91)
+    for i in count {
+        if i > 0 { json_put(w, 44) }
+        if !json_write_typed(w, elem, json_at(data, i * cast(i64)elem^.size), depth + 1) {
+            return false
+        }
+    }
+    json_put(w, 93)
+    return true
+}
+
+// False for a type with no JSON form (pointer, union, function, ...).
+fn json_write_typed(w: ^JsonWriter, t: ^TypeInfo, p: ^byte, depth: i64): bool {
+    if depth > 64 { return false }
+    size := cast(i64)t^.size
+
+    if t == type_info(@type_id(bool)) {
+        json_put_str(w, (cast(^bool)p)^ ? "true" : "false")
+    } else if t == type_info(@type_id(string)) {
+        json_write_string(w, (cast(^string)p)^)
+    } else if json_is_signed(t) {
+        json_write_int(w, json_load_int(p, size))
+    } else if json_is_unsigned(t) {
+        json_write_uint(w, json_load_uint(p, size))
+    } else if json_is_f64(t) {
+        json_write_number(w, (cast(^f64)p)^)
+    } else if t == type_info(@type_id(f32)) {
+        json_write_number(w, cast(f64)(cast(^f32)p)^)
+    } else if t^.kind == .Struct {
+        json_put(w, 123)
+        for f, i in t^.fields {
+            if i > 0 { json_put(w, 44) }
+            json_write_string(w, f.name)
+            json_put(w, 58)
+            field := json_at(p, cast(i64)f.offset)
+            if !json_write_typed(w, type_info(f.typeid), field, depth + 1) { return false }
+        }
+        json_put(w, 125)
+    } else if json_is_array(t) {
+        return json_write_elems(w, type_info(t^.elem), p, cast(i64)t^.count, depth)
+    } else if json_is_slice(t) {
+        raw := cast(^JsonRawSlice)p
+        return json_write_elems(w, type_info(t^.elem), raw^.data, raw^.l, depth)
+    } else {
+        return false
+    }
+    return true
+}
+
+fn json_marshal(value: ^$T, a: Allocator): string, JsonError {
+    w := JsonWriter{dyn_make::<byte>(0, a), true}
+    supported := json_write_typed(&w, type_info(@type_id(T)), cast(^byte)value, 0)
+    if !supported || !w.ok {
+        dyn_del(&w.out)
+        msg := supported ? "out of memory" : "unsupported type"
+        return "", JsonError{msg, 0}
+    }
+    out := clone_string(transmute(string)dyn_slice(&w.out), a)
+    dyn_del(&w.out)
+    return out, JsonError{"", 0}
+}
+
+// ---------------------------------------------------------------- unmarshal
+
+// Skips whitespace, then consumes byte `c` if it is next.
+fn json_eat(p: ^JsonParser, c: byte): bool {
+    json_skip_ws(p)
+    if p^.pos >= len(p^.src) || p^.src[p^.pos] != c { return false }
+    p^.pos += 1
+    return true
+}
+
+// Consumes `word` (true, false, null) if it is next.
+fn json_word(p: ^JsonParser, word: string): bool {
+    json_skip_ws(p)
+    if p^.pos + len(word) > len(p^.src) { return false }
+    for c, i in word {
+        if p^.src[p^.pos + i] != c { return false }
+    }
+    p^.pos += len(word)
+    return true
+}
+
+fn json_bad(p: ^JsonParser, msg: string): bool {
+    json_fail(p, msg, p^.pos)
+    return false
+}
+
+fn json_read_string(p: ^JsonParser, out: ^string): bool {
+    json_skip_ws(p)
+    if p^.pos >= len(p^.src) || p^.src[p^.pos] != 34 {
+        return json_bad(p, "expected a string")
+    }
+    return json_parse_string(p, out)
+}
+
+// Parsed by hand: going through f64 would lose precision above 2^53.
+fn json_read_integer(p: ^JsonParser, out: ^byte, size: i64, signed: bool): bool {
+    negative := json_eat(p, 45)
+    if negative && !signed { return json_bad(p, "negative number for an unsigned field") }
+
+    limit := json_umax(size)
+    if signed {
+        limit = limit / 2
+        if negative { limit += 1 }
+    }
+
+    mag: u64 = 0
+    start := p^.pos
+    while p^.pos < len(p^.src) {
+        c := p^.src[p^.pos]
+        if c < 48 || c > 57 break
+        d := cast(u64)(c - 48)
+        if mag > (limit - d) / 10 { return json_bad(p, "integer out of range") }
+        mag = mag * 10 + d
+        p^.pos += 1
+    }
+    if p^.pos == start { return json_bad(p, "expected an integer") }
+    if p^.pos < len(p^.src) {
+        c := p^.src[p^.pos]
+        if c == 46 || c == 101 || c == 69 { return json_bad(p, "expected an integer") }
+    }
+
+    bits := mag
+    if negative {
+        zero: u64 = 0
+        bits = zero - mag
+    }
+    if size == 1 {
+        (cast(^u8)out)^ = cast(u8)bits
+    } else if size == 2 {
+        (cast(^u16)out)^ = cast(u16)bits
+    } else if size == 4 {
+        (cast(^u32)out)^ = cast(u32)bits
+    } else {
+        (cast(^u64)out)^ = bits
+    }
+    return true
+}
+
+// Consumes any JSON value, for keys the struct doesn't have.
+fn json_skip(p: ^JsonParser, depth: i64): bool {
+    if depth > 64 { return json_bad(p, "nested too deeply") }
+    json_skip_ws(p)
+    if json_word(p, "true") || json_word(p, "false") || json_word(p, "null") { return true }
+
+    if json_eat(p, 123) {
+        if json_eat(p, 125) { return true }
+        while true {
+            key := ""
+            if !json_read_string(p, &key) { return false }
+            string_del(key, p^.a)
+            if !json_eat(p, 58) { return json_bad(p, "expected a colon") }
+            if !json_skip(p, depth + 1) { return false }
+            if json_eat(p, 125) { return true }
+            if !json_eat(p, 44) { return json_bad(p, "expected a comma or a closing brace") }
+        }
+    }
+
+    if json_eat(p, 91) {
+        if json_eat(p, 93) { return true }
+        while true {
+            if !json_skip(p, depth + 1) { return false }
+            if json_eat(p, 93) { return true }
+            if !json_eat(p, 44) { return json_bad(p, "expected a comma or a closing bracket") }
+        }
+    }
+
+    if p^.pos < len(p^.src) && p^.src[p^.pos] == 34 {
+        s := ""
+        if !json_parse_string(p, &s) { return false }
+        string_del(s, p^.a)
+        return true
+    }
+    x := 0.0
+    return json_parse_number(p, &x)
+}
+
+fn json_read_struct(p: ^JsonParser, t: ^TypeInfo, out: ^byte, depth: i64): bool {
+    if !json_eat(p, 123) { return json_bad(p, "expected an object") }
+    if json_eat(p, 125) { return true }
+    while true {
+        key := ""
+        if !json_read_string(p, &key) { return false }
+        if !json_eat(p, 58) {
+            string_del(key, p^.a)
+            return json_bad(p, "expected a colon")
+        }
+
+        found := false
+        ok := true
+        for f in t^.fields {
+            if f.name == key {
+                found = true
+                field := json_at(out, cast(i64)f.offset)
+                ok = json_read_typed(p, type_info(f.typeid), field, depth + 1)
+                break
+            }
+        }
+        string_del(key, p^.a)
+        if !found { ok = json_skip(p, depth + 1) }
+        if !ok { return false }
+
+        if json_eat(p, 125) { return true }
+        if !json_eat(p, 44) { return json_bad(p, "expected a comma or a closing brace") }
+    }
+    return false
+}
+
+// The JSON array must have exactly `count` elements.
+fn json_read_array(p: ^JsonParser, t: ^TypeInfo, out: ^byte, depth: i64): bool {
+    if !json_eat(p, 91) { return json_bad(p, "expected an array") }
+    elem := type_info(t^.elem)
+    count := cast(i64)t^.count
+    for i in count {
+        if i > 0 && !json_eat(p, 44) { return json_bad(p, "array is too short") }
+        slot := json_at(out, i * cast(i64)elem^.size)
+        if !json_read_typed(p, elem, slot, depth + 1) { return false }
+    }
+    if !json_eat(p, 93) { return json_bad(p, "array is too long") }
+    return true
+}
+
+// Grows `items` by one zeroed element per JSON element and fills it.
+fn json_read_items(p: ^JsonParser, elem: ^TypeInfo, items: ^DynArray::<byte>, count: ^i64, depth: i64): bool {
+    if json_eat(p, 93) { return true }
+    size := cast(i64)elem^.size
+    while true {
+        for k in size {
+            if !dyn_push(items, 0) { return json_bad(p, "out of memory") }
+        }
+        all := dyn_slice(items)
+        slot := json_at(raw_data(all), count^ * size)
+        if !json_read_typed(p, elem, slot, depth + 1) { return false }
+        count^ += 1
+        if json_eat(p, 93) { return true }
+        if !json_eat(p, 44) { return json_bad(p, "expected a comma or a closing bracket") }
+    }
+    return false
+}
+
+fn json_read_slice(p: ^JsonParser, t: ^TypeInfo, out: ^byte, depth: i64): bool {
+    if !json_eat(p, 91) { return json_bad(p, "expected an array") }
+    items := dyn_make::<byte>(0, p^.a)
+    count := 0
+    if !json_read_items(p, type_info(t^.elem), &items, &count, depth) {
+        dyn_del(&items)
+        return false
+    }
+
+    // exact-size copy, so the caller can free it
+    all := dyn_slice(&items)
+    buf := alloc_bytes(len(all), p^.a)
+    if len(all) > 0 && len(buf) == 0 {
+        dyn_del(&items)
+        return json_bad(p, "out of memory")
+    }
+    for c, i in all { buf[i] = c }
+    dyn_del(&items)
+
+    raw := cast(^JsonRawSlice)out
+    raw^.data = raw_data(buf)
+    raw^.l = count
+    return true
+}
+
+fn json_read_typed(p: ^JsonParser, t: ^TypeInfo, out: ^byte, depth: i64): bool {
+    if depth > 64 { return json_bad(p, "nested too deeply") }
+    if json_word(p, "null") { return true }
+    size := cast(i64)t^.size
+
+    if t == type_info(@type_id(bool)) {
+        if json_word(p, "true") {
+            (cast(^bool)out)^ = true
+        } else if json_word(p, "false") {
+            (cast(^bool)out)^ = false
+        } else {
+            return json_bad(p, "expected true or false")
+        }
+        return true
+    }
+    if t == type_info(@type_id(string)) {
+        return json_read_string(p, cast(^string)out)
+    }
+    if json_is_signed(t) { return json_read_integer(p, out, size, true) }
+    if json_is_unsigned(t) { return json_read_integer(p, out, size, false) }
+    if json_is_f64(t) || t == type_info(@type_id(f32)) {
+        x := 0.0
+        if !json_parse_number(p, &x) { return false }
+        if json_is_f64(t) {
+            (cast(^f64)out)^ = x
+        } else {
+            (cast(^f32)out)^ = cast(f32)x
+        }
+        return true
+    }
+    if t^.kind == .Struct { return json_read_struct(p, t, out, depth) }
+    if json_is_array(t) { return json_read_array(p, t, out, depth) }
+    if json_is_slice(t) { return json_read_slice(p, t, out, depth) }
+    return json_bad(p, "unsupported type")
+}
+
+// An empty message means success. Positions are byte offsets.
+fn json_unmarshal(src: string, out: ^$T, a: Allocator): JsonError {
+    p := JsonParser{src, 0, a, JsonError{"", 0}}
+    if !json_read_typed(&p, type_info(@type_id(T)), cast(^byte)out, 0) { return p.err }
+    json_skip_ws(&p)
+    if p.pos != len(src) { return JsonError{"unexpected data after the value", p.pos} }
+    return p.err
+}
+

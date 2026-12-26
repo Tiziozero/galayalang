@@ -1,0 +1,13 @@
+@if WINDOWS {
+    fn windows_only(): i32 { return 1 }
+} else {
+    fn posix_only(): i32 { return 0 }
+}
+fn main(): i32 {
+    @if WINDOWS {
+        answer := windows_only()
+    } else if POSIX {
+        answer := posix_only()
+    }
+    return answer
+}

@@ -853,6 +853,7 @@ parse_generic_params :: proc(p: ^Parser) -> []GenericParam {
 type_specifier_span :: proc(t: TypeSpecifier) -> Span {
     switch v in t {
     case UnionSpecifier:        return v.span
+    case ResultsSpecifier:      return v.span
     case StructSpecifier:       return v.span
     case EnumSpecifier:         return v.span
     case BaseType:              return v.span
@@ -881,6 +882,10 @@ share_type :: proc(ty: TypeSpecifier, index: int) -> TypeSpecifier {
         v^ = share_type(k.base^, index)
         return SliceSpecifier{ v, k.span }
     case BaseType: return ty
+    case ResultsSpecifier:
+        parts := make([]TypeSpecifier, len(k.types))
+        for part, i in k.types do parts[i] = share_type(part, index)
+        return ResultsSpecifier{parts, k.span}
     case StructSpecifier: {
         nt := k
         for f, i in nt.fields {
@@ -1980,7 +1985,7 @@ parse_assert_args :: proc(p: ^Parser) -> ComptimeAssert {
 }
 
 // OPUS-5.5: `@if`, `@switch` or `@assert` inside a function body. Every branch
-// is parsed here; the resolver decides which one counts (see ComptimeIf).
+// is parsed here; the typechecker decides which one counts (see ComptimeIf).
 parse_comptime_stmt :: proc(p: ^Parser) -> StmtId {
     at := consume_token(p) // "@"
     t := current_token(p)
@@ -2298,12 +2303,6 @@ parse_tagged_union_body :: proc(p: ^Parser, kw, name: Token) -> ItemId {
     return add_item(StructDec{name=name.text, fields=fields}, name.span)
 }
 
-// Arity is part of the private field name. A two-place unpack cannot
-// accidentally consume the first two elements of a three-result call.
-result_slot :: proc(count, index: int) -> string {
-    return fmt.aprintf("$result%d_%d", count, index)
-}
-
 // ASTRSA<GPT-6>: Parse fn f(): T, U while retaining grouped results for
 // compatibility and nested function types. parse_type consumes internal commas.
 parse_result_type :: proc(p: ^Parser, allow_bare_results: bool) -> TypeSpecifier {
@@ -2314,16 +2313,12 @@ parse_result_type :: proc(p: ^Parser, allow_bare_results: bool) -> TypeSpecifier
         return first
     }
 
-    fields := new_list(StructField)
-    append(&fields, StructField{t=first, span=type_specifier_span(first)})
-    for accept_symbol(p, ",") {
-        t := parse_type(p)
-        append(&fields, StructField{t=t, span=type_specifier_span(t)})
-    }
+    parts := new_list(TypeSpecifier)
+    append(&parts, first)
+    for accept_symbol(p, ",") do append(&parts, parse_type(p))
     if grouped do expect_symbol(p, ")")
-    if len(fields) < 2 do fail_at(p, start, "Expected at least two result types.")
-    for &field, i in fields do field.name = result_slot(len(fields), i)
-    return StructSpecifier{fields=fields[:], span=span_between(start, prev_token_span(p))}
+    if len(parts) < 2 do fail_at(p, start, "Expected at least two result types.")
+    return ResultsSpecifier{parts[:], span_between(start, prev_token_span(p))}
 }
 
 parse_value_tail :: proc(p: ^Parser, first: ExprId) -> []ExprId {
@@ -2379,6 +2374,7 @@ parse_parallel :: proc(p: ^Parser, prefix: ^[dynamic]StmtId, first: ExprId) -> S
     for value, i in rhs {
         name := fmt.aprintf("$saved%d_%d", span.start, i)
         temp := VarDec{name=name, value=value}
+        if len(rhs) == 1 do temp.unpack_count = len(lhs)
         if len(rhs) > 1 && !declare && names[i] != "" {
             temp.destination = add_expr(Symbol{names[i]}, span_of(lhs[i]))
         }
@@ -2392,7 +2388,7 @@ parse_parallel :: proc(p: ^Parser, prefix: ^[dynamic]StmtId, first: ExprId) -> S
         if len(rhs) > 1 do source = temps[i]
         value := add_expr(Symbol{source}, at)
         if len(rhs) == 1 {
-            value = add_expr(FieldAccess{target=value, field=result_slot(len(lhs), i), unpack_count=len(lhs)}, at)
+            value = add_expr(FieldAccess{target=value, result_index=i, unpack_count=len(lhs)}, at)
         }
         if names[i] == "" {
             // Still check the result count, even for an all-discard unpack.

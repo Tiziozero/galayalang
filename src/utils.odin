@@ -90,17 +90,17 @@ tts :: proc(t: TypeId) -> string {
         strings.write_string(&sb, " }")
         return strings.to_string(sb)
 
+    case .Results:
+        sb := strings.builder_make()
+        strings.write_string(&sb, "(")
+        for part, i in ty.results {
+            if i > 0 do strings.write_string(&sb, ", ")
+            strings.write_string(&sb, tts(part))
+        }
+        strings.write_string(&sb, ")")
+        return strings.to_string(sb)
     case .Struct:
         sb := strings.builder_make()
-        if is_result_record(ty) {
-            strings.write_string(&sb, "(")
-            for field, i in ty.structure.fields {
-                if i > 0 do strings.write_string(&sb, ", ")
-                strings.write_string(&sb, tts(field.type))
-            }
-            strings.write_string(&sb, ")")
-            return strings.to_string(sb)
-        }
         // OPUS-5.5: an anonymous tagged union prints as written, not as its hidden struct
         if is_tagged_union(ty) {
             strings.write_string(&sb, "union tagged { ")
@@ -183,15 +183,15 @@ tts :: proc(t: TypeId) -> string {
         strings.write_string(&sb, ")")
 
         // OPUS-5.5: no `: void` for a function without a result, and several
-        // results as written, `: i64, bool` (a result record otherwise
+        // results as written, `: i64, bool` (a result list otherwise
         // prints as `(i64, bool)`)
         ret := get_type(fn.ret_ty)
         if ret.kind != .Void {
             strings.write_string(&sb, ": ")
-            if is_result_record(ret) {
-                for field, i in ret.structure.fields {
+            if ret.kind == .Results {
+                for part, i in ret.results {
                     if i > 0 do strings.write_string(&sb, ", ")
-                    strings.write_string(&sb, tts(field.type))
+                    strings.write_string(&sb, tts(part))
                 }
             } else {
                 strings.write_string(&sb, tts(fn.ret_ty))

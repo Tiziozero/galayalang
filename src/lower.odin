@@ -361,6 +361,11 @@ lower_type :: proc(l: ^Lowerer, tid: TypeId) -> IRTypeId {
         elem := lower_type(l, t.fixed_size_array.type)
         r = add_ir_type(l, IRArray{elem = elem, count = u64(t.fixed_size_array.size)})
 
+    case .Results:
+        // Only the backend needs a single C return object.
+        slots := make([]IRTypeId, len(t.results))
+        for part, i in t.results do slots[i] = lower_type(l, part)
+        r = add_ir_type(l, IRStruct{fields=slots})
     case .Struct:
         // reserve first so self-referential structs (through pointers) resolve
         r = add_ir_type(l, IRStruct{name = t.name})
@@ -1614,6 +1619,9 @@ lower_field_access :: proc(fb: ^FnBuilder, id: ExprId, e: FieldAccess, ty: IRTyp
 
     base_gt := ir_expr_ty(l, e.target)
     base := lower_expr(fb, e.target)
+    if e.unpack_count != 0 {
+        return IRExpr{ty, IRField{new_expr_from(base), u32(e.result_index)}}
+    }
 
     // OPUS-5.6: auto-deref through a pointer removed. The checker never let `p.x`
     // through, it is written `p^.x`.
@@ -1794,18 +1802,12 @@ lower_aggregate :: proc(fb: ^FnBuilder, id: ExprId, e: AggregateLit, gt: TypeId,
         if st.kind == .Slice do return lower_slice_lit(fb, SliceLit{initialiser = ids}, gt, ty)
         return lower_array_lit(fb, FixedSizeArray{initialiser = ids}, gt, ty)
     }
-    if is_result_record(st) {
+    if st.kind == .Results {
         // Sequence explicitly. C aggregate initializers need not run left to right.
-        fields := st.structure.fields
-        elems := make([]IRExpr, len(fields))
-        for field, i in fields {
-            value: ExprId
-            if len(e.positional) > 0 {
-                value = e.positional[i].expr
-            } else {
-                value = e.fields[field.name].expr
-            }
-            init := lower_expr_to(fb, value, field.type)
+        parts := st.results
+        elems := make([]IRExpr, len(parts))
+        for part, i in parts {
+            init := lower_expr_to(fb, e.positional[i].expr, part)
             tmp := new_local(fb, "$result", init.type)
             emit(fb, IRLet{local=tmp, init=init})
             elems[i] = IRExpr{init.type, IRLocalRef{tmp}}

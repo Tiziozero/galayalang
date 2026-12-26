@@ -1,11 +1,9 @@
 package main
 
 import "core:fmt"
-import "core:slice"
-import "core:strings" // OPUS-5.5: fold_const_int trims messages
+import "core:strings" // fold_const_int trims messages
 
-// Inferred generics (`$T` outside a `::<...>` list) are switched off for now.
-// All the inference code is still in place; flip this to bring it back.
+// Permit inferred type parameters in function inputs.
 INFERRED_GENERICS_ENABLED :: true
 
 ObjectKind :: enum {
@@ -34,7 +32,7 @@ Object :: struct {
 
 // defined here because scopes need it
 Scope :: struct {
-    // ASTRA-6.2 FIX: Identify the module boundary for noncapturing literals,
+    // Function literals can see module values but cannot capture locals.
     is_module: bool,
     objects:        map[string]ObjId,
     types:          map[string]TypeId,
@@ -50,22 +48,16 @@ ModuleScope :: struct {
     ty_exports:    map[string]TypeId,
 }
 
-// OPUS-5.5: where `n` is already declared, in this scope or a parent. Replaces
-// report_first_decl, which printed "First declared here:" before the error.
+// Shadowing is forbidden across both namespaces and every parent scope.
 find_declaration :: proc(scope: ^Scope, n: string) -> (first: Span, found: bool) {
     for s := scope; s != nil; s = s.parent {
-        if id, ok := s.types[n]; ok       do return get_span(id), true // OPUS-5.5: first declaration's span
+        if id, ok := s.types[n]; ok       do return get_span(id), true // first declaration's span
         if id, ok := s.objects[n]; ok     do return get_span(id), true
         if id, ok := s.ty_forward[n]; ok  do return get_span(id), true
         if id, ok := s.obj_forward[n]; ok do return get_span(id), true
         if id, ok := s.ty_pending[n]; ok  do return get_span(id), true
     }
-    return {}, false // OPUS-5.5: not declared
-}
-
-name_exists :: proc(scope: ^Scope, n: string) -> bool {
-    _, found := find_declaration(scope, n)
-    return found
+    return {}, false // not declared
 }
 
 @(private="file")
@@ -93,10 +85,10 @@ add_type :: proc(t: Type, span: Span) -> TypeId {
 }
 // Names share one namespace and can't shadow, so parents are checked too.
 check_undeclared :: proc(s: ^Scope, name: string, span: Span, loc := #caller_location) {
-    first, found := find_declaration(s, name) // OPUS-5.5: error first, then a note
+    first, found := find_declaration(s, name) // error first, then a note
     if !found do return
     debugln(loc)
-    // OPUS-5.5: error first, then a note at the earlier declaration
+    // error first, then a note at the earlier declaration
     report_error(span, "\"%s\" is already declared (shadowing isn't allowed).", name)
     compile_note(first, "\"%s\" is declared here.", name)
     compile_error_exit()
@@ -130,13 +122,12 @@ new_type_fd :: proc(s: ^ModuleScope, t: Type, span: Span) -> TypeId {
     return id
 }
 
-// ai
 scope_get_object :: proc(s: ^Scope, n: string) -> (ObjId, bool) {
     scope := s
     for scope != nil {
         id, ok := scope.objects[n]
         if ok { return id, true }
-        // check fds too
+        // Include forward declarations.
         id, ok = scope.obj_forward[n]
         if ok { return id, true }
         scope = scope.parent
@@ -144,16 +135,13 @@ scope_get_object :: proc(s: ^Scope, n: string) -> (ObjId, bool) {
     return 0, false
 }
 
-
-
-// ai
 // silent lookup: a miss is a normal answer here (see TypeIdOf)
 scope_find_type :: proc(s: ^Scope, n: string) -> (TypeId, bool) {
     scope := s
     for scope != nil {
         id, ok := scope.types[n]
         if ok { return id, true }
-        // check fds too
+        // Include forward declarations.
         id, ok = scope.ty_forward[n]
         if ok { return id, true }
         if aid, ok := scope.ty_pending[n]; ok {
@@ -164,36 +152,22 @@ scope_find_type :: proc(s: ^Scope, n: string) -> (TypeId, bool) {
     return 0, false
 }
 
-scope_get_type :: proc(s: ^Scope, n: string) -> (TypeId, bool) {
-    id, ok := scope_find_type(s, n)
-    if !ok do debugln(n, "Not found")
-    return id, ok
-}
-
-// ai
 // Like scope_find_type, but a miss is a compile error.
 lookup_type :: proc(s: ^Scope, name: string, span: Span) -> TypeId {
-    if tid, ok := scope_find_type(s, name); ok { // OPUS-5.5: was `ok do return tid`
-        lsp_note_type_use(span, name, tid) // OPUS-5.5: for the language server's go to definition
+    if tid, ok := scope_find_type(s, name); ok {
+        lsp_note_type_use(span, name, tid) // for the language server's go to definition
         return tid
     }
-    compile_error(span, "Type \"%s\" doesn't exist.", name) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
+    compile_error(span, "Type \"%s\" doesn't exist.", name)
 }
 
-
-panic_duplicate_arg :: proc(name: string, first, dup: Span) {
-    // OPUS-5.5: error, then a note (same layout as every other duplicate)
-    duplicate_name_error(dup, first, fmt.tprintf("Duplicate argument \"%s\".", name))
-}
-
-// OPUS-5.5: shared by every "this name is used twice" error: the error points
+// shared by every "this name is used twice" error: the error points
 // at the second use, a note at the first.
 duplicate_name_error :: proc(dup, first: Span, message: string) -> ! {
     report_error(dup, message)
     compile_note(first, "First declared here.")
     compile_error_exit()
 }
-
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -204,40 +178,34 @@ duplicate_name_error :: proc(dup, first: Span, message: string) -> ! {
 // scope of the module that declared the constant, written over the use site's
 // ExprId. Nested constants (TWO_HUNDRED :: HUNDRED * 2) inline recursively, and
 // cycles are caught by const_active.
-// OPUS-5.6: a value that comes down to one number, bool or string replaces the
+// a value that comes down to one number, bool or string replaces the
 // stored expression on first use (resolved_constant), so it's worked out once.
 //
 // Spans: the node at the use site keeps the use site's span (errors point at
 // where the constant was used). Cloned children keep the declaration's spans.
 
-// ai
 const_active:     map[ObjId]bool
-// ai
 // module id -> its scope while that module is being resolved. After that,
 // ctx.mods[mid].declarations is the up-to-date copy.
 resolving_scopes: map[ModId]^Scope
 
-// ai
 const_decl_scope :: proc(oid: ObjId) -> ^Scope {
     mid := obj_mod(oid)
     if sc, ok := resolving_scopes[mid]; ok do return sc
     return &get_ctx().mods[mid].declarations.scope
 }
 
-// ai
-// Resolves a throwaway clone of the value. Used so that errors in a constant
-// that is never used still get reported at the declaration.
-check_const_value :: proc(oid: ObjId, span: Span) {
-    ctx := get_ctx()
+// Use the same recursion guard for declaration checks and use-site expansion.
+checked_constant :: proc(oid: ObjId, span: Span) -> ExprId {
     if const_active[oid] {
-        compile_error(span, "Constant \"%s\" is defined in terms of itself.", get_obj(oid).name) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
+        compile_error(span, "Constant \"%s\" is defined in terms of itself.", get_obj(oid).name)
     }
     const_active[oid] = true
     defer delete_key(&const_active, oid)
-    resolved_constant(oid)
+    return resolved_constant(oid)
 }
 
-// OPUS-5.6: a resolved copy of a constant's value. The first time, a value that
+// a resolved copy of a constant's value. The first time, a value that
 // comes down to one literal replaces the expression, so `B :: A + A` is worked
 // out once instead of copying all of A at every use.
 resolved_constant :: proc(oid: ObjId) -> ExprId {
@@ -261,24 +229,16 @@ resolved_constant :: proc(oid: ObjId) -> ExprId {
     return cloned
 }
 
-// ai
 // Overwrites the expression at use_id with a resolved copy of the constant's value.
 inline_constant :: proc(use_id: ExprId, oid: ObjId) {
     ctx := get_ctx()
-    if const_active[oid] {
-        compile_error(get_span(use_id), "Constant \"%s\" is defined in terms of itself.", get_obj(oid).name) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
-    }
-    const_active[oid] = true
-    defer delete_key(&const_active, oid)
-
-    cloned := resolved_constant(oid) // OPUS-5.6: was a fresh copy of the whole expression
+    cloned := checked_constant(oid, get_span(use_id))
 
     // node + resolver outputs move to the use site's id; its span is untouched
     ctx.exprs[use_id] = ctx.exprs[cloned]
     if t, ok := ctx.expr_types[cloned]; ok   do ctx.expr_types[use_id] = t
     if o, ok := ctx.expr_objects[cloned]; ok do ctx.expr_objects[use_id] = o
 }
-
 
 // ---------------------------------------------------------------------------
 // Scopes and modules
@@ -295,10 +255,9 @@ new_scope :: proc(parent:^Scope=nil) -> Scope {
 
 new_module_scope :: proc(parent:^Scope=nil) -> ModuleScope {
     s := ModuleScope{}
-    // ASTRA-6.2 FIX: Module values remain visible across function boundaries,
+    // Module values remain visible across function boundaries,
     s.scope = new_scope(parent)
     s.is_module = true
-    s.parent = parent
     s.obj_forward  = make(map[string]ObjId)
     s.ty_forward   = make(map[string]TypeId)
     return s
@@ -326,159 +285,98 @@ import_type :: proc(s: ^ModuleScope, name: string, tid: TypeId, span: Span) {
     check_undeclared(s, name, span)
     s.types[name] = tid
 }
+
+forward_object :: proc(s: ^ModuleScope, id: ItemId, o: Object, span: Span, exported := true) -> ObjId {
+    oid := new_object_fd(s, o, span)
+    get_ctx().item_objects[id] = oid
+    if exported do s.obj_exports[o.name] = oid
+    return oid
+}
+
+forward_type :: proc(s: ^ModuleScope, id: ItemId, name: string, kind: TypeKind) {
+    tid := new_type_fd(s, {kind=kind, name=name}, get_span(id))
+    get_ctx().item_types[id] = tid
+    s.ty_exports[name] = tid
+}
+
+// A forward import also exposes the same selected declarations to importers.
+resolve_import :: proc(s: ^ModuleScope, id: ItemId, reexport: bool) {
+    ctx := get_ctx()
+    imp := get_item(id).(Import)
+    span := get_span(id)
+    resolved := handle_file(ctx.mods[current_module_id].path, imp.fname)
+    mid, ok := ctx.modules[resolved]
+    if !ok do compile_error(span, "Module \"%s\" isn't available (missing file or cyclic import).", imp.fname)
+    decs := ctx.mods[mid].declarations
+    if imp.imports_all {
+        for name, oid in decs.obj_exports {
+            import_obj(s, name, oid, span)
+            if reexport do s.obj_exports[name] = oid
+        }
+        for name, tid in decs.ty_exports {
+            import_type(s, name, tid, span)
+            if reexport do s.ty_exports[name] = tid
+        }
+        return
+    }
+    for name in imp.symbols {
+        oid, is_obj := decs.obj_exports[name]
+        tid, is_ty := decs.ty_exports[name]
+        if is_obj {
+            import_obj(s, name, oid, span)
+            if reexport do s.obj_exports[name] = oid
+        }
+        if is_ty {
+            import_type(s, name, tid, span)
+            if reexport do s.ty_exports[name] = tid
+        }
+        if !is_obj && !is_ty {
+            compile_error(span, "Module \"%s\" has no exported symbol \"%s\".", imp.fname, name)
+        }
+    }
+}
+
 forward_items :: proc(s: ^ModuleScope, items: []ItemId) {
-    ctx := get_ctx();
+    ctx := get_ctx()
     for id in items {
-        item := get_item(id)
-        #partial switch i in item {
-        case FnDec: {
-            oid := new_object_fd(s, {kind=.FunctionSymbol, name=i.name, type=nil, read_only=.Function}, i.span);
-            // set references
-            ctx.object_modules[oid] = current_module_id;
-            ctx.item_objects[id] = oid;
-             // export symbol
-            // OPUS-5.6: except main, which is only the start of its own file's program
-            if i.name != "main" do s.obj_exports[i.name] = oid;
-        }
-        case ExternFnDec: {
-            oid := new_object_fd(s, {kind=.FunctionSymbol, name=i.name, type=nil, read_only=.Function}, i.span);
-            // set references
-            ctx.object_modules[oid] = current_module_id;
-            ctx.item_objects[id] = oid;
-             // export symbol
-            s.obj_exports[i.name] = oid;
-        }
+        #partial switch i in get_item(id) {
+        case FnDec:
+            // main is visible only in the module that declares it.
+            _ = forward_object(s, id, {kind=.FunctionSymbol, name=i.name, read_only=.Function}, i.span, i.name != "main")
+        case ExternFnDec:
+            _ = forward_object(s, id, {kind=.FunctionSymbol, name=i.name, read_only=.Function}, i.span)
         case ConstDec: {
-            // untyped: the object never gets a type, uses are replaced by the value
-            // OPUS-5.6: except `NAME : T : value`, whose type tc_items fills in
-            oid := new_object_fd(s, {kind=.Constant, name=i.name, type=nil, read_only=.Constant}, get_span(id));
-            ctx.object_modules[oid] = current_module_id;
-            ctx.item_objects[id] = oid;
-            ctx.const_values[oid] = i.value;
-            // export symbol
-            s.obj_exports[i.name] = oid;
+            oid := forward_object(s, id, {kind=.Constant, name=i.name, read_only=.Constant}, get_span(id))
+            ctx.const_values[oid] = i.value
         }
-        case GlobalVarDec: {
-            oid := new_object_fd(s, {kind=.Variable, name=i.name, type=nil, read_only=.No}, get_span(id));
-            // set references
-            ctx.object_modules[oid] = current_module_id;
-            ctx.item_objects[id] = oid;
-             // export symbol
-            s.obj_exports[i.name] = oid;
-        }
-        case StructDec: {
-            kind := TypeKind.Union if i.is_union else TypeKind.Struct // OPUS-5.5: named C union
-            tid := new_type_fd(s, {kind=kind, name=i.name}, get_span(id)) // OPUS-5.5: was kind=.Struct
-            ctx.type_modules[tid] = current_module_id;
-            ctx.item_types[id] = tid;
-            s.ty_exports[i.name] = tid;
-        }
-        case EnumDec: {
-            tid := new_type_fd(s, {kind=.Enum, name=i.name}, get_span(id))
-            ctx.type_modules[tid] = current_module_id;
-            ctx.item_types[id] = tid;
-            s.ty_exports[i.name] = tid;
-        }
-        case Import: {
-            span := get_span(id)
-            cm := ctx.mods[current_module_id]
-            resolved := handle_file(cm.path, i.fname)
-            imid, ok := ctx.modules[resolved]
-            if !ok {
-                compile_error(span, "Module \"%s\" isn't available (missing file or cyclic import).", i.fname) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
-            }
-            decs := ctx.mods[imid].declarations
-
-            if i.imports_all {
-                for n, oid in decs.obj_exports do import_obj(s, n, oid, span)
-                for n, tid in decs.ty_exports  do import_type(s, n, tid, span)
-            } else {
-                for n in i.symbols {
-                    oid, is_obj := decs.obj_exports[n]
-                    tid, is_ty  := decs.ty_exports[n]
-                    if !is_obj && !is_ty {
-                        compile_error(span, "Module \"%s\" has no exported symbol \"%s\".", i.fname, n) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
-                    }
-                    if is_obj do import_obj(s, n, oid, span)
-                    if is_ty  do import_type(s, n, tid, span)
-                }
-            }
-        }
-        // ai
-        case Forward: {
-            // Forward stores the ItemId of the Import item.
-            // Import it into this scope, then re-export the imported symbols.
-            forward_items(s, []ItemId{i.i})
-
-            imp := get_item(i.i).(Import)
-            span := get_span(id)
-            cm := ctx.mods[current_module_id]
-            resolved := handle_file(cm.path, imp.fname)
-            imid, ok := ctx.modules[resolved]
-            if !ok {
-                compile_error(span, "Module \"%s\" isn't available (missing file or cyclic import).", imp.fname) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
-            }
-
-            decs := ctx.mods[imid].declarations
-            if imp.imports_all {
-                for n, oid in decs.obj_exports {
-                    s.obj_exports[n] = oid
-                }
-                for n, tid in decs.ty_exports {
-                    s.ty_exports[n] = tid
-                }
-            } else {
-                for n in imp.symbols {
-                    if oid, is_obj := decs.obj_exports[n]; is_obj {
-                        s.obj_exports[n] = oid
-                    }
-                    if tid, is_ty := decs.ty_exports[n]; is_ty {
-                        s.ty_exports[n] = tid
-                    }
-                }
-            }
-        }
+        case GlobalVarDec:
+            _ = forward_object(s, id, {kind=.Variable, name=i.name, read_only=.No}, get_span(id))
+        case StructDec:
+            forward_type(s, id, i.name, TypeKind.Union if i.is_union else TypeKind.Struct)
+            get_type(ctx.item_types[id]).structure.is_generic = len(i.generics) != 0
+        case EnumDec:
+            forward_type(s, id, i.name, .Enum)
+        case Import:  resolve_import(s, id, false)
+        case Forward: resolve_import(s, i.i, true)
         case TypeAlias: {
             check_undeclared(s, i.new_name, get_span(id))
             s.ty_pending[i.new_name] = id
         }
-        case ComptimeAssert: {} // OPUS-5.5: declares nothing; checked in resolve_module_ast
+        case ComptimeAssert: {} // declares nothing; checked in resolve_module_ast
         case: debugln(i); panic("impl")
         }
     }
 }
-// OPUS-5.5: `union Name { ... }`. Nominal like a named struct (two named unions
-// with the same fields are different types). A field may point back at the
-// union itself (`next: ^Name`); a by-value cycle is caught later by
-// check_aggregate_cycle, like for structs.
-resolve_named_union :: proc(s: ^Scope, tid: TypeId, i: StructDec) {
-    declared := make(map[string]Span)
-    fields := make([]Field, len(i.fields))
-    for f, index in i.fields {
-        if first, dup := declared[f.name]; dup {
-            duplicate_name_error(f.span, first, fmt.tprintf("Duplicate name \"%s\" in union %s.", f.name, i.name)) // OPUS-5.5
-        }
-        declared[f.name] = f.span
-        fields[index] = {f.name, resolve_type_specifier(s, f.t, allow_generic_dec=false)}
-        check_member_type(fields[index].type, f.span, fmt.tprintf("Field \"%s\" of union %s", f.name, i.name)) // OPUS-5.5
-    }
-    ut := Type{kind = .Union, name = i.name, union_fields = fields}
-    get_type(tid)^ = ut
-    delete_key(&s.ty_forward, i.name)
-    s.types[i.name] = tid
-}
-
 alias_active: map[ItemId]bool
-// ai
 // Resolved on first use, like ensure_const for constants.
 resolve_alias :: proc(s: ^Scope, id: ItemId) -> TypeId {
     a := get(id).(TypeAlias)
     if t, done := s.types[a.new_name]; done do return t
     if alias_active[id] {
-        compile_error(get_span(id), "Type alias \"%s\" is cyclic.", a.new_name) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
+        compile_error(get_span(id), "Type alias \"%s\" is cyclic.", a.new_name)
     }
     if ts_is_generic(a.ty) {
-        compile_error(get_span(id), "Can't have generics in type aliases.") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
+        compile_error(get_span(id), "Can't have generics in type aliases.")
     }
     alias_active[id] = true
     // no_declare_generic: an alias has nowhere to bind a `$T`
@@ -489,28 +387,32 @@ resolve_alias :: proc(s: ^Scope, id: ItemId) -> TypeId {
     return t
 }
 
-// 100% claude
-// Shared by anonymous structs and unions: non-empty, no duplicate names,
-// field types resolved with no generic declarations allowed.
-resolve_anon_fields :: proc(s: ^Scope, fields: []StructField, what: string, span: Span) -> []Field {
-    if len(fields) == 0 {
-        compile_error(span, "A %s needs at least one field.", what) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
-    }
+// Named and anonymous aggregates use the same duplicate and member checks.
+resolve_fields :: proc(s: ^Scope, fields: []StructField, kind: string, span: Span, name := "") -> []Field {
+    if len(fields) == 0 do compile_error(span, "A %s needs at least one field.", kind)
     declared: map[string]Span
     defer delete(declared)
     out := make([]Field, len(fields))
     for f, i in fields {
         if first, dup := declared[f.name]; dup {
-            duplicate_name_error(f.span, first, fmt.tprintf("Duplicate name \"%s\" in %s.", f.name, what)) // OPUS-5.5
+            if name == "" {
+                duplicate_name_error(f.span, first, fmt.tprintf("Duplicate name \"%s\" in %s.", f.name, kind))
+            } else if kind == "struct" {
+                duplicate_name_error(f.span, first, fmt.tprintf("Duplicate field \"%s\" in struct %s.", f.name, name))
+            } else {
+                duplicate_name_error(f.span, first, fmt.tprintf("Duplicate name \"%s\" in union %s.", f.name, name))
+            }
         }
         declared[f.name] = f.span
-        out[i] = {f.name, resolve_type_specifier(s, f.t, false)}
-        check_member_type(out[i].type, f.span, fmt.tprintf("\"%s\" in a %s", f.name, what)) // OPUS-5.5
+        ty := resolve_type_specifier(s, f.t, false)
+        what := fmt.tprintf("\"%s\" in a %s", f.name, kind) if name == "" else fmt.tprintf("Field \"%s\" of %s %s", f.name, kind, name)
+        check_member_type(ty, f.span, what)
+        out[i] = {f.name, ty}
     }
     return out
 }
 
-// OPUS-5.5: the type of `union tagged { ... }`. Laid out exactly like a named
+// the type of `union tagged { ... }`. Laid out exactly like a named
 // `union Name tagged` (struct { $discriminant: enum, $payload: union }), but
 // anonymous, so it is interned: every `union tagged` with the same variants
 // (names, types, order) is one TypeId, as for anonymous structs and unions.
@@ -530,18 +432,17 @@ anonymous_tagged_union :: proc(variants: []Field) -> TypeId {
     return intern_type({kind = .Struct, structure = {fields = fields, is_anonymous = true}})
 }
 
-resolve_type_specifier :: proc(s: ^Scope, t: TypeSpecifier, allow_generic_dec := true, loc := #caller_location) -> TypeId {
+resolve_type_specifier :: proc(s: ^Scope, t: TypeSpecifier, allow_generic_dec: bool, loc := #caller_location) -> TypeId {
     #partial switch k in t {
     case GenericSpecifier: {
         if !INFERRED_GENERICS_ENABLED {
             debugln(loc)
-            compile_error(k.span, "Inferred generics (`${}`) are disabled. Declare `{}` in `::<...>` and refer to it by name.", k.name, k.name) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
+            compile_error(k.span, "Inferred generics (`${}`) are disabled. Declare `{}` in `::<...>` and refer to it by name.", k.name, k.name)
         }
         if ! allow_generic_dec {
             debugln(loc)
-            compile_error(k.span, "can't specify generic item here") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
+            compile_error(k.span, "Declare $%s in a function input or use an existing type parameter by name.", k.name)
         }
-        check_undeclared(s, k.name, k.span, loc)
         // return new generic type - do not intern
         return new_generic_param(s, {name=k.name, span=k.span});
     }
@@ -551,34 +452,30 @@ resolve_type_specifier :: proc(s: ^Scope, t: TypeSpecifier, allow_generic_dec :=
     case SliceSpecifier: {
         debugln(t)
         debugln(loc)
-        base := resolve_type_specifier(s, k.base^)
+        base := resolve_type_specifier(s, k.base^, allow_generic_dec)
         return intern_type({kind=.Slice, slice={type=base}})
     }
     case BaseType: { // will get declared type id
         ty := lookup_type(s, string(k.ident), k.span)
-        if tmpl, is_tmpl := get_ctx().struct_templates[ty]; is_tmpl && len(tmpl.params) > 0 {
-            compile_error(k.span, "Generic struct \"{}\" needs type arguments, e.g. {}::<i64>.", k.ident, k.ident) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
-        }
+        reject_bare_generic(ty, k.span)
         return ty
     }
-     case PointerType: {
-        id := resolve_type_specifier(s, k.ptr^)
+    case PointerType: {
+        id := resolve_type_specifier(s, k.ptr^, allow_generic_dec)
         return intern_type({kind=.Pointer, ptr=id})
     }
     case FixedArreySpecifier: {
-        id := resolve_type_specifier(s, k.base^)
-        check_member_type(id, type_specifier_span(k.base^), "An array element") // OPUS-5.5
+        id := resolve_type_specifier(s, k.base^, allow_generic_dec)
+        check_member_type(id, type_specifier_span(k.base^), "An array element")
         // plain size from the parser, or a constant expression folded here
         size := resolve_array_size(s, k.size, k.size_expr, type_specifier_span(t))
         return intern_type({kind=.FixedSizeArray,
             fixed_size_array={type=id, size=size}})
     }
-    // 100% claude
     case FnSpecifier: {
-        // assert(!allow_generic_dec) // no generics in fn specifiers for now
         if !allow_generic_dec {
             if ts_is_generic(t) {
-                compile_error(k.span, "can't declare generics here.") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
+                compile_error(k.span, "can't declare generics here.")
             }
         }
         ty := Type{};
@@ -587,13 +484,13 @@ resolve_type_specifier :: proc(s: ^Scope, t: TypeSpecifier, allow_generic_dec :=
         fields := make([]FnParam, len(k.params))
         for a, i in k.params {
             if a.default != nil {
-                compile_error(a.span, "Function types can't have default parameters.") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
+                compile_error(a.span, "Function types can't have default parameters.")
             }
             if f, d := declared[a.name]; d {
-                duplicate_name_error(a.span, f.span, fmt.tprintf("Duplicate name \"%s\".", a.name)) // OPUS-5.5
+                duplicate_name_error(a.span, f.span, fmt.tprintf("Duplicate name \"%s\".", a.name))
             }
             assert(a.default == nil)
-            t := resolve_type_specifier(s, a.t, allow_generic_dec) // forward this, sure
+            t := resolve_type_specifier(s, a.t, allow_generic_dec)
             arg := FnParam{a.name, t}
             fields[i] = arg
             declared[a.name] = {t, a.span}
@@ -602,7 +499,7 @@ resolve_type_specifier :: proc(s: ^Scope, t: TypeSpecifier, allow_generic_dec :=
         if k.is_variadic {
             ty.fn.is_variadic = true
             ty.fn.variadic_ty = resolve_type_specifier(s, k.variadic_ty, allow_generic_dec)
-            // ASTRA-6.2 FIX: Preserve the variadic slice ABI in function types,
+            // Preserve the variadic slice ABI in function types,
             ty.fn.effective_variadic_ty = slice_from(ty.fn.variadic_ty)
         }
         if rt, ok := k.ret_ty.(TypeSpecifier); ok {
@@ -615,20 +512,19 @@ resolve_type_specifier :: proc(s: ^Scope, t: TypeSpecifier, allow_generic_dec :=
     }
     case GenericInstSpecifier: {
         tid := lookup_type(s, k.name, k.span)
-        if get_type(tid).kind != .Struct {
-            compile_error(k.span, "\"{}\" is not a generic struct.", k.name) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
+        if get_type(tid).kind != .Struct && get_type(tid).kind != .Union {
+            compile_error(k.span, "\"{}\" is not a generic struct or union.", k.name)
         }
         if _, has := get_ctx().struct_templates[tid]; !has {
-            compile_error(k.span, "Struct \"{}\" is used before it's resolved.", k.name) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
+            compile_error(k.span, "Type \"{}\" is used before it's resolved.", k.name)
         }
         args := make([]TypeId, len(k.args))
         for a, i in k.args {
             // `Box::<$T>` in a fn signature declares T, same as a bare `$T` would
             args[i] = resolve_type_specifier(s, a, allow_generic_dec)
         }
-        return instantiate_struct(tid, args, k.span)
+        return instantiate_aggregate(tid, args, k.span)
     }
-    // 100% claude
     case ResultsSpecifier:
         parts := make([]TypeId, len(k.types))
         for part, i in k.types {
@@ -639,22 +535,21 @@ resolve_type_specifier :: proc(s: ^Scope, t: TypeSpecifier, allow_generic_dec :=
     case StructSpecifier: {
         // anonymous struct: structural, so it is interned (see intern_type)
         if ts_is_generic(t) {
-            compile_error(k.span, "Anonymous structs can't be generic.") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
+            compile_error(k.span, "Anonymous structs can't be generic.")
         }
-        fields := resolve_anon_fields(s, k.fields, "struct", k.span)
+        fields := resolve_fields(s, k.fields, "struct", k.span)
         return intern_type({kind = .Struct, structure = {
             fields       = fields,
             is_generic   = false,
             is_anonymous = true,
         }})
     }
-    // 100% claude
     case UnionSpecifier: {
         if ts_is_generic(t) {
-            compile_error(k.span, "Unions can't be generic.") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
+            compile_error(k.span, "Unions can't be generic.")
         }
-        fields := resolve_anon_fields(s, k.fields, "union", k.span)
-        if k.tagged do return anonymous_tagged_union(fields) // OPUS-5.5
+        fields := resolve_fields(s, k.fields, "union", k.span)
+        if k.tagged do return anonymous_tagged_union(fields)
         return intern_type({kind = .Union, union_fields = fields})
     }
     case EnumSpecifier: {
@@ -672,11 +567,9 @@ resolve_type_specifier :: proc(s: ^Scope, t: TypeSpecifier, allow_generic_dec :=
 }
 
 new_generic_param :: proc(s: ^Scope, a: GenericParam) -> TypeId{
-    check_undeclared(s, a.name, a.span)
     t := Type{kind=.Generic, name=a.name};
     return new_type(s, t, a.span)
 }
-// 100% claude
 // checks normal parameters and then makes sure all parameters after that have a default value.
 // all parameters afetr a default one must have a value.
 split_params :: proc(params: []FnDecParam) -> (fixed, defaults: []FnDecParam) {
@@ -689,39 +582,32 @@ split_params :: proc(params: []FnDecParam) -> (fixed, defaults: []FnDecParam) {
     }
     for p in params[split:] {
         if p.default == nil {
-            compile_error(p.span, "Parameter \"{}\" has no default value but follows one that does.", p.name) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
+            compile_error(p.span, "Parameter \"{}\" has no default value but follows one that does.", p.name)
         }
     }
     return params[:split], params[split:]
 }
-// 100% claude
-// defaults resolve in decl_scope (not fn_scope): lowering evaluates them as
-// thunks at the call site, so they can't see other params
+// Defaults cannot see parameter values. A default whose declared type depends
+// on a type parameter must be resolved and checked on a fresh instance copy.
 resolve_default_params :: proc(decl_scope, fn_scope: ^Scope, params: []FnDecParam) -> []FnDefaultParam {
     out := make([]FnDefaultParam, len(params))
     for a, i in params {
-        dexpr := a.default.(ExprId)
-        resolve_expr(decl_scope, dexpr)
-
-        t: TypeId
-        inferred := false
-        if a.inferred {
-            t = 0
-            inferred = true
-        } else {
-            t = resolve_type_specifier(fn_scope, a.t, allow_generic_dec = false)
-            if is_generic(t) {
-                compile_error(a.span, "Parameter \"{}\" has a default value, so its type can't be generic.", a.name) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
+        expr := a.default.(ExprId)
+        ty: TypeId
+        if !a.inferred {
+            if ts_is_generic(a.t) {
+                compile_error(a.span, "Default parameter \"%s\" cannot declare a type parameter. Use an existing type, or use := to infer the default's type.", a.name)
             }
+            ty = resolve_type_specifier(fn_scope, a.t, false)
         }
-
-        o := Object{kind=.Argument, read_only=.Argument, name=a.name, type=t}
-        oid := new_object(fn_scope, o, a.span)
-        // ty filled in codegen if it's inferred
-        out[i] = {a.name, t, inferred, dexpr, oid} // tyid = 0. tc in tc stage
+        if a.inferred || !is_generic(ty) do resolve_expr(decl_scope, expr)
+        oid := declare_argument(fn_scope, a.name, ty, a.span)
+        if a.inferred do get_obj(oid).type = nil
+        out[i] = {a.name, ty, a.inferred, expr, oid}
     }
     return out
 }
+
 ts_is_generic :: proc(t: TypeSpecifier) -> bool {
     switch k in t {
     case EnumSpecifier: return false // no, not really. no.
@@ -748,7 +634,6 @@ ts_is_generic :: proc(t: TypeSpecifier) -> bool {
         return false
 
     case FnSpecifier:
-        // field names guessed, I haven't seen FnDecSignature
         for params in k.params {
             if ts_is_generic(params.t) do return true
         }
@@ -777,15 +662,15 @@ ts_is_generic :: proc(t: TypeSpecifier) -> bool {
     }
     return false // nil union
 }
+
 signature_is_generic :: proc(sig: FnDecSignature) -> bool {
     if len(sig.generics) > 0 do return true
     for a in sig.params {
         if ts_is_generic(a.t) do return true
     }
-    // can't do that
     if ts, ok := sig.ret_ty.(TypeSpecifier); ok {
         if ts_is_generic(ts) {
-            compile_error(type_specifier_span(ts), "Can't specify Generic Type in return type.") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
+            compile_error(type_specifier_span(ts), "Can't specify Generic Type in return type.")
         }
     }
     if sig.is_variadic {
@@ -793,8 +678,7 @@ signature_is_generic :: proc(sig: FnDecSignature) -> bool {
     }
     return false
 }
-// 100% claude
-// ASTRA-6.2 FIX: Retain lexical type bindings without importing enclosing stack variables,
+// Retain lexical type bindings without importing enclosing stack variables,
 literal_decl_scope :: proc(s: ^Scope) -> Scope {
     visible := new_scope()
     for outer := s; outer != nil; outer = outer.parent {
@@ -809,45 +693,51 @@ literal_decl_scope :: proc(s: ^Scope) -> Scope {
     return visible
 }
 
-resolve_function_signature :: proc(s: ^Scope, sig: FnDecSignature, is_extern := false) -> (TypeId, Scope, bool) {
-    ty := Type{kind=.Function};
-    fn_scope := new_scope(s);
+declare_argument :: proc(s: ^Scope, name: string, ty: TypeId, span: Span) -> ObjId {
+    return new_object(s, {kind=.Argument, read_only=.Argument, name=name, type=ty}, span)
+}
 
-    // ASTRA-6.2 FIX: Remember the ABI when an extern function becomes a value,
+resolve_function_signature :: proc(s: ^Scope, sig: FnDecSignature, generic, is_extern: bool) -> (TypeId, Scope) {
+    ty := Type{kind=.Function}
     ty.fn.is_extern = is_extern
+    ty.fn.is_generic = generic
+    fn_scope := new_scope(s)
+    if generic {
+        debugln(sig)
+        ty.fn.type_args = make([]FnParam, len(sig.generics))
+        for a, i in sig.generics {
+            ty.fn.type_args[i] = {a.name, new_generic_param(&fn_scope, a)}
+        }
+    }
     fixed, defaults := split_params(sig.params)
     if is_extern && sig.is_variadic && len(fixed) == 0 {
-        compile_error(sig.variadic_param_span, "A C variadic function needs a fixed parameter.") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
+        compile_error(sig.variadic_param_span, "A C variadic function needs a fixed parameter.")
     }
     if is_extern && len(defaults) > 0 {
-        compile_error(defaults[0].span, "Extern functions can't have default parameters.") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
+        compile_error(defaults[0].span, "Extern functions can't have default parameters.")
     }
 
     args := make([]FnParam, len(fixed))
     for a, i in fixed {
         assert(!a.inferred);
         assert(a.default == nil)
-        t := resolve_type_specifier(&fn_scope, a.t);
-        o := Object{kind=.Argument, read_only=.Argument, name=a.name, type=t};
-        oid := new_object(&fn_scope, o, a.span); // auto panics on duplicate name
-        args[i].name = a.name
-        args[i].ty = t
+        t := resolve_type_specifier(&fn_scope, a.t, allow_generic_dec=generic)
+        declare_argument(&fn_scope, a.name, t, a.span)
+        args[i] = {a.name, t}
     }
     ty.fn.args = args;
 
     ty.fn.default_args = resolve_default_params(s, &fn_scope, defaults)
 
     if sig.is_variadic {
-        t := resolve_type_specifier(&fn_scope, sig.variadic_ty);
-        var_ty := t
+        t := resolve_type_specifier(&fn_scope, sig.variadic_ty, allow_generic_dec=generic)
         effective_var_ty := t
         if !is_extern {
             effective_var_ty = slice_from(t)
         }
-        o := Object{kind=.Argument, read_only=.Argument, name=sig.variadic_param_name, type=effective_var_ty};
-        oid := new_object(&fn_scope, o, sig.variadic_param_span); // auto panics on duplicate name
+        declare_argument(&fn_scope, sig.variadic_param_name, effective_var_ty, sig.variadic_param_span)
         ty.fn.is_variadic = true
-        ty.fn.variadic_ty = var_ty
+        ty.fn.variadic_ty = t
         ty.fn.effective_variadic_ty = effective_var_ty
         ty.fn.variadic_name = sig.variadic_param_name
     }
@@ -857,70 +747,18 @@ resolve_function_signature :: proc(s: ^Scope, sig: FnDecSignature, is_extern := 
         rt = resolve_type_specifier(&fn_scope, sig.ret_ty.(TypeSpecifier), allow_generic_dec=false)
     }
     ty.fn.ret_ty = rt
-    return new_fn_type(ty), fn_scope, false
+    return new_fn_type(ty), fn_scope
 }
+
 resolve_function_item_signature :: proc(s: ^Scope, sig: FnDecSignature, id: ItemId, is_extern := false) -> (TypeId, Scope, bool) {
-    if signature_is_generic(sig) {
-        if is_extern {
-            compile_error(get_span(id), "Extern functions can't be generic.") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
-        }
-        return resolve_generic_function_signature(s, sig, id)
+    generic := signature_is_generic(sig)
+    if generic && is_extern {
+        compile_error(get_span(id), "Extern functions can't be generic.")
     }
-    // ASTRA-6.2 FIX: Apply extern rules to defaults and variadics,
-    return resolve_function_signature(s, sig, is_extern)
-}
+    tid, fn_scope := resolve_function_signature(s, sig, generic, is_extern)
+    if !generic do return tid, fn_scope, false
 
-
-// 10% claude
-resolve_generic_function_signature :: proc(s: ^Scope, sig: FnDecSignature, id: ItemId) -> (TypeId, Scope, bool) {
-    debugln(sig)
-    ty := Type{kind=.Function};
-
-    fn_scope := new_scope(s);
-    ty_args := make([]FnParam, len(sig.generics))
-    for a, i in sig.generics {
-        t := new_generic_param(&fn_scope, a); // defines new args. auto panics
-        ty_args[i] = {a.name, t}
-    }
-    ty.fn.type_args = ty_args
-
-    fixed, defaults := split_params(sig.params)
-
-    args := make([]FnParam, len(fixed))
-    for a, i in fixed {
-        assert(!a.inferred);
-        assert(a.default == nil)
-        t := resolve_type_specifier(&fn_scope, a.t, allow_generic_dec=true);
-        o := Object{kind=.Argument, read_only=.Argument, name=a.name, type=t};
-        oid := new_object(&fn_scope, o, a.span); // auto panics on duplicate name
-        args[i].name = a.name
-        args[i].ty = t
-    }
-    ty.fn.args = args;
-
-    ty.fn.default_args = resolve_default_params(s, &fn_scope, defaults)
-
-    if sig.is_variadic {
-        t := resolve_type_specifier(&fn_scope, sig.variadic_ty);
-        var_ty := t
-        effective_var_ty := slice_from(t) // only internals
-        o := Object{kind=.Argument, read_only=.Argument, name=sig.variadic_param_name, type=effective_var_ty};
-        oid := new_object(&fn_scope, o, sig.variadic_param_span); // auto panics on duplicate name
-        ty.fn.is_variadic = true
-        ty.fn.variadic_ty = var_ty
-        ty.fn.effective_variadic_ty = effective_var_ty
-        ty.fn.variadic_name = sig.variadic_param_name
-    }
-
-    rt := ty_from_name("void");
-    if sig.ret_ty != nil {
-        rt = resolve_type_specifier(&fn_scope, sig.ret_ty.(TypeSpecifier), allow_generic_dec=false)
-    }
-    ty.fn.ret_ty = rt
-    ty.fn.is_generic = true // hehe. yea
-    tid := new_fn_type(ty)
-
-    // ASTRA-6.2 FIX: Preserve every type variable that must be solved before cloning,
+    // Include inferred parameters as well as explicit signature parameters.
     params := make([dynamic]TypeId)
     for _, gid in fn_scope.types {
         if get_type(gid).kind == .Generic do append(&params, gid)
@@ -930,11 +768,10 @@ resolve_generic_function_signature :: proc(s: ^Scope, sig: FnDecSignature, id: I
     return tid, fn_scope, true
 }
 
-// ~10% claude
 resolve_and_typecheck_generics :: proc() {
     c := get_ctx()
 
-    // ASTRA-6.2 FIX: Drain newly discovered specializations using stable template and instance IDs,
+    // Checking a body may enqueue more specializations.
     previous_module := current_module_id
     defer current_module_id = previous_module
     defer c.generic_depth = 0
@@ -951,95 +788,30 @@ resolve_and_typecheck_generics :: proc() {
         clone := clone_fn_item(c, itemid)
         item := get_item(clone).(FnDec)
         assert(!is_generic(inst.ty_id))
-        // ASTRA 6.2 FIX: Keep a value snapshot across operations that can grow the type array.
-        ty := get_type(inst.ty_id)^
-
+        fn := get_type(inst.ty_id).fn
+        template := get_type(tid).fn
         type_scope := new_scope(s)
+        for gid, concrete in inst.bindings {
+            type_scope.types[get_type(gid).name] = concrete
+        }
         fn_scope := new_scope(&type_scope)
-        {
-            // Defaults see the instance types but not the parameters.
-            for gid, concrete in inst.bindings {
-                type_scope.types[get_type(gid).name] = concrete
-            }
-
-            fn := ty.fn
-
-            for a, i in fn.args {
-                new_object(&fn_scope,
-                    {kind=.Argument, type=a.ty, name=a.name, read_only=.Argument},
-                    item.params[i].span)
-            }
-
-            // chatgpt
-            // defaults are declared right after the required params
-            for d, j in fn.default_args {
-                oid := new_object(&fn_scope,
-                    {kind=.Argument, type=d.ty, name=d.name, read_only=.Argument},
-                    item.params[len(fn.args) + j].span)
-
-                // ASTRA 6.2 FIX: Bind the cloned default expression and instance-local object.
-                ty.fn.default_args[j].obj = oid
-                ty.fn.default_args[j].expr = item.params[len(fn.args) + j].default.(ExprId)
-            }
-
-            if fn.is_variadic {
-                o := Object{
-                    kind=.Argument,
-                    read_only=.Argument,
-                    name=fn.variadic_name,
-                    type=fn.effective_variadic_ty,
-                }
-                new_object(&fn_scope, o, item.variadic_param_span)
-            }
-
-            // Resolve default argument expressions in the instantiated scope.
-            for d in ty.fn.default_args {
+        for a, i in fn.args {
+            declare_argument(&fn_scope, a.name, a.ty, item.params[i].span)
+        }
+        for &d, j in fn.default_args {
+            param := item.params[len(fn.args) + j]
+            d.obj = declare_argument(&fn_scope, d.name, d.ty, param.span)
+            // Ordinary defaults retain the checked expression from the template.
+            if default_depends_on_type(template.default_args[j]) {
+                d.expr = param.default.(ExprId)
                 resolve_expr(&type_scope, d.expr)
+                tc_default(&d, .Instance)
             }
         }
-
-        // typecheck
-        {
-            ptcxt := tctx
-            tctx.in_function = true
-
-            if is_void(ty.fn.ret_ty) {
-                tctx.fn_ret_ty = nil
-            } else {
-                tctx.fn_ret_ty = ty.fn.ret_ty
-            }
-
-            // chatgpt
-            // Typecheck default arguments before the body.
-            for d, j in ty.fn.default_args {
-                tc_expr(d.expr)
-
-                t: TypeId
-                ok: bool
-                msg: string
-
-                if d.inferred {
-                    t, ok, msg = get_assignable_default_type(expr_ty(d.expr))
-                } else {
-                    t, ok, msg = assignable(d.ty, expr_ty(d.expr))
-                }
-
-                if !ok {
-                    compile_error(get_span(d.obj), "Default argument error: \"{}\": {}.", d.name, msg) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
-                }
-
-                propagate_type(t, d.expr)
-
-                // Update the instantiated function's default argument.
-                get_type(inst.ty_id).fn.default_args[j].ty = t // ASTRA 6.2 FIX: update live instance type.
-                get_obj(d.obj).type = t
-            }
-
-            tc_stmts(&fn_scope, item.block.stmts)
-            tc_check_fn_returns(clone, item.name, ty.fn.ret_ty, item.block.stmts)
-
-            tctx = ptcxt
+        if fn.is_variadic {
+            declare_argument(&fn_scope, fn.variadic_name, fn.effective_variadic_ty, item.variadic_param_span)
         }
+        tc_function_body(&fn_scope, inst.ty_id, item.block.stmts, get_span(clone), item.name, .Instance)
 
         c.fn_templates[tid].instances[inst_index].resolved = true
         c.fn_templates[tid].instances[inst_index].resolved_item = clone
@@ -1050,7 +822,7 @@ resolve_and_typecheck_generics :: proc() {
 
 // always allocates a new TypeId, never dedupes: each function type carries
 // its own default-argument expressions, so two declarations can't share one.
-// OPUS-5.5: comment corrected. They are not nominal: equal signatures are
+// They are not nominal: equal signatures are
 // equal types (types_equal compares them structurally), and type_identity
 // gives them one shared type id.
 new_fn_type :: proc(t: Type) -> TypeId {
@@ -1066,13 +838,45 @@ resolve_fn_call :: proc(s: ^Scope, id: ExprId) {
     for a in f.args {
         resolve_expr(s, a.expr);
     }
-    get_ctx().exprs[id] = f; // update cus type arg ids
 }
-// ASTRA-6.2 Resolve both the pointer and the element count.
+// Both reflection operators accept a type, a bare type name or a value.
+// A generic struct application can arrive from the parser as a call.
+resolve_query_operand :: proc(s: ^Scope, id: ExprId, spec: Maybe(TypeSpecifier), value: Maybe(ExprId)) -> (Maybe(TypeSpecifier), bool) {
+    ctx := get_ctx()
+    if ts, ok := spec.(TypeSpecifier); ok {
+        ctx.expr_types[id] = resolve_type_specifier(s, ts, false)
+        return spec, false
+    }
+    inner := value.(ExprId)
+    if call, ok := get_expr(inner).(FnCall); ok {
+        if sym, named := get_expr(call.target).(Symbol); named {
+            if tid, found := scope_find_type(s, sym.name); found &&
+               get_type(tid).structure.is_generic {
+                if ts, parsed := expr_as_type_spec(inner); parsed {
+                    ctx.expr_types[id] = resolve_type_specifier(s, ts, false)
+                    return ts, false
+                }
+            }
+        }
+    }
+    if tid, found := bare_name_as_type(s, inner, get_span(id)); found {
+        ctx.expr_types[id] = tid
+        return spec, true
+    }
+    resolve_expr(s, inner)
+    return spec, false
+}
+
+resolve_collection_elements :: proc(s: ^Scope, id: ExprId, spec: TypeSpecifier, elements: []ExprId, what: string) {
+    elem := resolve_type_specifier(s, spec, false)
+    check_member_type(elem, type_specifier_span(spec), what)
+    get_ctx().expr_types[id] = elem
+    for el in elements do resolve_expr(s, el)
+}
+
 resolve_expr :: proc(s: ^Scope, id: ExprId) {
     ctx := get_ctx();
     #partial switch i in get_expr(id) {
-    // 100% claude
     case GenericInst: {
         resolve_expr(s, i.target)
         node := get_expr(id).(GenericInst)
@@ -1095,16 +899,16 @@ resolve_expr :: proc(s: ^Scope, id: ExprId) {
             tid, is_type := scope_find_type(s, i.name)
             if !is_type {
                 if ct_resolving && ct_platform_literal(id, i.name) do return
-                // ASTRA-6.2 Carry the unresolved identifier directly to scoped recovery.
+                // Carry the unresolved identifier directly to scoped recovery.
                 if lsp_checking do lsp_missing_name = i.name
-                compile_error(get_span(id), "Symbol \"{}\" doesn't exist.", i.name) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
+                compile_error(get_span(id), "Symbol \"{}\" doesn't exist.", i.name)
             }
             reject_bare_generic(tid, get_span(id))
             ctx.expr_types[id] = tid // marks this node as "names a type"
             return
         }
         if get_obj(n).kind == .Constant {
-            lsp_note_obj_use(get_span(id), n) // OPUS-5.5: the value is written over this use, so note the use first
+            lsp_note_obj_use(get_span(id), n) // the value is written over this use, so note the use first
             inline_constant(id, n)
         } else {
             ctx.expr_objects[id] = n
@@ -1118,13 +922,13 @@ resolve_expr :: proc(s: ^Scope, id: ExprId) {
             ctx.expr_types[id] = t
         }
         if len(i.fields) != 0 && len(i.positional) != 0 {
-            compile_error(get_span(id), "Can't have both positional and named fields in aggregate literal."); // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
+            compile_error(get_span(id), "Can't have both positional and named fields in aggregate literal.");
         }
         if len(i.fields) != 0 {
             declared := make(map[string]struct{span: Span});
             for n, f  in i.fields {
                 if s, ok := declared[n]; ok {
-                    duplicate_name_error(f.span, s.span, fmt.tprintf("Duplicate field \"%s\" in struct literal.", n)) // OPUS-5.5
+                    duplicate_name_error(f.span, s.span, fmt.tprintf("Duplicate field \"%s\" in struct literal.", n))
                 }
                 declared[n] = { f.span }
                 resolve_expr(s, f.expr)
@@ -1139,7 +943,7 @@ resolve_expr :: proc(s: ^Scope, id: ExprId) {
         resolve_expr(s, i.left)
         resolve_expr(s, i.right)
     }
-    case Ternary: { // OPUS-5.5
+    case Ternary: {
         resolve_expr(s, i.cond)
         resolve_expr(s, i.then_expr)
         resolve_expr(s, i.else_expr)
@@ -1169,91 +973,27 @@ resolve_expr :: proc(s: ^Scope, id: ExprId) {
     case Len: {
         resolve_expr(s, i.target)
     }
-    // copied from old galayalang
     case SizeOf: {
-        // written with type-only syntax (`^T`, `[]T`, `fn(..)`)
-        if spec, is_ty := i.t.(TypeSpecifier); is_ty {
-            get_ctx().expr_types[id] = resolve_type_specifier(s, spec)
-            return
-        }
-
-        inner := i.expr.(ExprId)
         node := get_expr(id).(SizeOf)
-        node.names_type = false
-
-        // `sizeof(Box(i32))` parses as a call; a generic callee means it's a type
-        if call, is_call := get_expr(inner).(FnCall); is_call {
-            if sym, is_sym := get_expr(call.target).(Symbol); is_sym {
-                if tid, is_ty := scope_find_type(s, sym.name); is_ty &&
-                   get_type(tid).kind == .Struct && get_type(tid).structure.is_generic {
-
-                    if spec, ok := expr_as_type_spec(inner); ok {
-                        node.t = spec
-                        get_expr(id)^ = node
-                        ctx.expr_types[id] = resolve_type_specifier(s, spec)
-                        return
-                    }
-                }
-            }
-        }
-
-        if tid, is_ty := bare_name_as_type(s, inner, get_span(id)); is_ty {
-            node.names_type = true
-            ctx.expr_types[id] = tid
-        }
+        node.t, node.names_type = resolve_query_operand(s, id, node.t, node.expr)
         get_expr(id)^ = node
-
-        if !node.names_type do resolve_expr(s, inner)
     }
-    case FieldAccess: {
-        resolve_expr(s, i.target)
-    }
+    case FieldAccess: resolve_expr(s, i.target)
     case TypeIdOf: {
-        // written with type-only syntax (`^T`, `[]T`, `fn(..)`)
-        if spec, is_ty := i.t.(TypeSpecifier); is_ty {
-            get_ctx().expr_types[id] = resolve_type_specifier(s, spec)
-            return
-        }
-
-        inner := i.expr.(ExprId)
         node := get_expr(id).(TypeIdOf)
-        node.names_type = false
-
-        // `sizeof(Box(i32))` parses as a call; a generic callee means it's a type
-        if call, is_call := get_expr(inner).(FnCall); is_call {
-            if sym, is_sym := get_expr(call.target).(Symbol); is_sym {
-                if tid, is_ty := scope_find_type(s, sym.name); is_ty &&
-                   get_type(tid).kind == .Struct && get_type(tid).structure.is_generic {
-
-                    if spec, ok := expr_as_type_spec(inner); ok {
-                        node.t = spec
-                        get_expr(id)^ = node
-                        ctx.expr_types[id] = resolve_type_specifier(s, spec)
-                        return
-                    }
-                }
-            }
-        }
-
-        if tid, is_ty := bare_name_as_type(s, inner, get_span(id)); is_ty {
-            node.names_type = true
-            ctx.expr_types[id] = tid
-        }
+        node.t, node.names_type = resolve_query_operand(s, id, node.t, node.expr)
         get_expr(id)^ = node
-
-        if !node.names_type do resolve_expr(s, inner)
     }
     case TypeInfoOf: {
         resolve_expr(s, i.expr)
 
         tid, found := scope_find_type(s, "TypeInfo")
         if !found || get_type(tid).kind != .Struct {
-            compile_error(get_span(id), "`type_info` needs the struct `TypeInfo` in scope (import core).") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
+            compile_error(get_span(id), "`type_info` needs the struct `TypeInfo` in scope (import core).")
         }
         get_ctx().expr_types[id] = intern_type(Type{kind = .Pointer, ptr = tid})
     }
     case BoolLitFalse, BoolLitTrue: {}
-    // copied from old galayalang
     case FixedSizeArray: {
         // `[MAX_COUNT * 4]byte{}`: fold the constant size expression into `size`.
         // Always runs, so a plain `[0]T{}` from the parser is rejected too.
@@ -1261,24 +1001,14 @@ resolve_expr :: proc(s: ^Scope, id: ExprId) {
         node.size = resolve_array_size(s, node.size, node.size_expr, get_span(id))
         node.size_expr = nil
         if len(node.initialiser) > node.size {
-            compile_error(get_span(id), "Too many elements in array initialiser: the array holds %d, got %d.", // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
+            compile_error(get_span(id), "Too many elements in array initialiser: the array holds %d, got %d.",
                 node.size, len(node.initialiser))
         }
         get_expr(id)^ = node
-        get_ctx().expr_types[id] = resolve_type_specifier(s, i.ty, false)
-        check_member_type(get_ctx().expr_types[id], type_specifier_span(i.ty), "An array element") // OPUS-5.5
-        for el in i.initialiser do resolve_expr(s, el)
+        resolve_collection_elements(s, id, i.ty, i.initialiser, "An array element")
     }
-    // OPUS-5.5: like FixedSizeArray, expr_types holds the element type; the
-    // type checker makes the slice type. Its elements live in a fixed size
-    // backing array, so they can't be void either.
-    case SliceLit: {
-        elem := resolve_type_specifier(s, i.ty, false)
-        check_member_type(elem, type_specifier_span(i.ty), "A slice literal's element")
-        get_ctx().expr_types[id] = elem
-        for el in i.initialiser do resolve_expr(s, el)
-    }
-    // copied from old galayalang
+    case SliceLit:
+        resolve_collection_elements(s, id, i.ty, i.initialiser, "A slice literal's element")
     case SliceFrom:
         resolve_expr(s, i.pointer)
         resolve_expr(s, i.count)
@@ -1288,14 +1018,13 @@ resolve_expr :: proc(s: ^Scope, id: ExprId) {
         if !i.empty_end do   resolve_expr(s, i.end)
     }
     case FnLit: {
-        // ASTRA-6.2 FIX: Resolve literal defaults, parameters and body across the same boundary,
+        // Resolve literal defaults, parameters and body across the same boundary,
         if signature_is_generic(i.signature) {
-            compile_error(get_span(id), "Function literals cannot declare type parameters.") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
+            compile_error(get_span(id), "Function literals cannot declare type parameters.")
         }
         visible := new(Scope)
         visible^ = literal_decl_scope(s)
-        t, fs, is_generic := resolve_function_signature(visible, i.signature, false)
-        assert(!is_generic)
+        t, fs := resolve_function_signature(visible, i.signature, false, false)
         ctx.literal_scopes[id] = fs
         ctx.expr_types[id] = t
     }
@@ -1304,7 +1033,7 @@ resolve_expr :: proc(s: ^Scope, id: ExprId) {
     case: debugln(i); panic("Impl")
     }
 }
-// copied from old galayalang
+
 expr_as_type_spec :: proc(id: ExprId) -> (TypeSpecifier, bool) {
     #partial switch e in get_expr(id) {
     case Symbol:
@@ -1324,7 +1053,6 @@ expr_as_type_spec :: proc(id: ExprId) -> (TypeSpecifier, bool) {
     }
     return {}, false
 }
-// copied from old galayalang
 // If `inner` is a bare name that resolves to a type, returns that type.
 bare_name_as_type :: proc(s: ^Scope, inner: ExprId, span: Span) -> (TypeId, bool) {
     sym, is_sym := get_expr(inner).(Symbol)
@@ -1335,17 +1063,16 @@ bare_name_as_type :: proc(s: ^Scope, inner: ExprId, span: Span) -> (TypeId, bool
 
     return tid, true
 }
-// copied from old galayalang
+
 reject_bare_generic :: proc(tid: TypeId, span: Span) {
     ty := get_type(tid)
-    if ty.kind == .Struct && ty.structure.is_generic {
-        compile_error(span, "Generic struct \"%s\" needs type arguments, e.g. %s(i64).", // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
-            ty.name, ty.name)
+    if ty.structure.is_generic {
+        compile_error(span, "Generic type \"%s\" needs type arguments, e.g. %s::<i64>.", ty.name, ty.name)
     }
 }
 
 resolve_stmt :: proc(s: ^Scope, id: StmtId) {
-    // ASTRA-6.2 Locate statement failures even when the diagnostic itself has no span.
+    // Locate statement failures even when the diagnostic itself has no span.
     previous_entry := lsp_semantic_span
     if lsp_checking do lsp_semantic_span = get_span(id)
     defer lsp_semantic_span = previous_entry
@@ -1365,7 +1092,7 @@ resolve_stmt :: proc(s: ^Scope, id: StmtId) {
         // the target would otherwise be silently inlined into a literal
         if sym, is_sym := get_expr(i.target).(Symbol); is_sym {
             if oid, found := scope_get_object(s, sym.name); found && get_obj(oid).kind == .Constant {
-                compile_error(get_span(i.target), "Can't assign to constant \"%s\".", sym.name) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
+                compile_error(get_span(i.target), "Can't assign to constant \"%s\".", sym.name)
             }
         }
         resolve_expr(s, i.target);
@@ -1388,14 +1115,14 @@ resolve_stmt :: proc(s: ^Scope, id: StmtId) {
     }
 }
 
-// OPUS-5.5: integer constants (array sizes, enum values) now go through the
+// integer constants (array sizes, enum values) now go through the
 // compile-time evaluator in comptime.odin, so they can use @size_of,
 // comparisons, casts and the rest. It replaces the integer-only fold_int_node.
 // `why` explains a failure.
 fold_const_int :: proc(s: ^Scope, id: ExprId) -> (v: i64, ok: bool, why: string) {
     value, err := ct_eval(CtEnv{scope = s}, id)
     if err.msg != "" do return 0, false, strings.trim_suffix(err.msg, ".") // callers add their own full stop
-    if lit, is_lit := value.(ConstLit); is_lit { // OPUS-5.6: was an i64
+    if lit, is_lit := value.(ConstLit); is_lit {
         if n, is_int := lit.value.(i128); is_int {
             if n < i128(min(i64)) || n > i128(max(i64)) do return 0, false, fmt.aprintf("%v doesn't fit in i64", n)
             return i64(n), true, ""
@@ -1413,29 +1140,29 @@ resolve_array_size :: proc(s: ^Scope, size: int, size_expr: Maybe(ExprId), span:
     if se, has_size_expr := size_expr.(ExprId); has_size_expr {
         v, ok, why := fold_const_int(s, se)
         if !ok {
-            compile_error(get_span(se), "Array size must be a constant integer expression: %s.", why) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
+            compile_error(get_span(se), "Array size must be a constant integer expression: %s.", why)
         }
         n = int(v)
     }
     if n <= 0 {
-        compile_error(span, "Array size must be greater than 0 (got %d).", n) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
+        compile_error(span, "Array size must be greater than 0 (got %d).", n)
     }
     return n
 }
 
-// OPUS-5.5: no type takes 0 bytes in memory. Structs, unions and fixed size
+// no type takes 0 bytes in memory. Structs, unions and fixed size
 // arrays can't be empty (checked where each is written), which leaves `void`
 // as the one type a field, variant or array element could have that takes no
 // memory, so it's rejected wherever one of those is declared.
 check_member_type :: proc(t: TypeId, span: Span, what: string) {
     if !is_void(t) do return
-    compile_error(span, "%s can't have type void: it takes no memory, and every field, variant and array element must.", what) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
+    compile_error(span, "%s can't have type void: it takes no memory, and every field, variant and array element must.", what)
 }
 
 // Shared by `enum Name {..}` items and anonymous `enum {..}` specifiers.
 // Returns the base type and the folded variants.
 resolve_enum_body :: proc(
-    s: ^Scope,            // was ^ModuleScope
+    s: ^Scope,
     backing: ^TypeSpecifier,
     members: []EnumMember,
     span: Span,
@@ -1443,18 +1170,18 @@ resolve_enum_body :: proc(
 ) -> (base: TypeId, variants: []EnumVariant) {
     if backing != nil {
         if ts_is_generic(backing^) {
-            compile_error(span, "The base type of enum \"{}\" can't be generic.", name) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
+            compile_error(span, "The base type of enum \"{}\" can't be generic.", name)
         }
         base = resolve_type_specifier(s, backing^, allow_generic_dec=false)
         if !is_valid_enum_base(base) {
-            compile_error(span, "The base type of enum \"{}\" must be an integer type.", name) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
+            compile_error(span, "The base type of enum \"{}\" must be an integer type.", name)
         }
     } else {
         base = ty_from_name("i64") // default base
     }
 
     if len(members) == 0 {
-        compile_error(span, "Enum \"{}\" has no variants.", name) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
+        compile_error(span, "Enum \"{}\" has no variants.", name)
     }
 
     variants = make([]EnumVariant, len(members))
@@ -1463,7 +1190,7 @@ resolve_enum_body :: proc(
 
     for m, idx in members {
         if first, dup := declared[m.name]; dup {
-            duplicate_name_error(m.span, first, fmt.tprintf("Duplicate variant \"%s\" in enum \"%s\".", m.name, name)) // OPUS-5.5
+            duplicate_name_error(m.span, first, fmt.tprintf("Duplicate variant \"%s\" in enum \"%s\".", m.name, name))
         }
         declared[m.name] = m.span
 
@@ -1471,112 +1198,71 @@ resolve_enum_body :: proc(
         if expr, has := m.value.(ExprId); has {
             v, ok, why := fold_const_int(s, expr) // same folding as `::` constants
             if !ok {
-                compile_error(m.span, "Value of variant \"{}\" must be a constant integer {}.", m.name, why) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
+                compile_error(m.span, "Value of variant \"{}\" must be a constant integer {}.", m.name, why)
             }
             value = v
         } else if idx > 0 {
             prev := variants[idx - 1].value
             if prev == max(i64) {
-                compile_error(m.span, "Variant \"{}\" overflows: the previous value is already the largest i64.", m.name) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
+                compile_error(m.span, "Variant \"{}\" overflows: the previous value is already the largest i64.", m.name)
             }
             value = prev + 1
         } // else: first member, value stays 0
 
         if !enum_value_fits(base, value) {
-            compile_error(m.span, "Value {} of variant \"{}\" doesn't fit in the base type of enum \"{}\".", value, m.name, name) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
+            compile_error(m.span, "Value {} of variant \"{}\" doesn't fit in the base type of enum \"{}\".", value, m.name, name)
         }
         variants[idx] = {m.name, value}
     }
     return
 }
+
+resolve_function_item :: proc(s: ^ModuleScope, id: ItemId, sig: FnDecSignature, is_extern: bool) {
+    ctx := get_ctx()
+    oid := item_obj(id)
+    tyid, fn_scope, generic := resolve_function_item_signature(s, sig, id, is_extern)
+    if !is_extern && is_entry_point(sig.name, current_module_id) && get_type(get_type(tyid).fn.ret_ty).kind == .Results {
+        compile_error(get_span(id), "The entry point cannot return multiple values.")
+    }
+    get_obj(oid).type = tyid
+    if generic do return
+    if !is_extern do ctx.fn_scopes[id] = fn_scope
+    delete_key(&s.obj_forward, sig.name)
+    s.objects[sig.name] = oid
+}
+
 resolve_items :: proc(s: ^ModuleScope, items: []ItemId) {
-    ctx := get_ctx();
+    ctx := get_ctx()
     for id in items {
-        item := get_item(id)
-        #partial switch i in item {
-        case FnDec: {
-            // resolve args, first, resolve return type, resolve body
-            oid, ok := ctx.item_objects[id]; assert(ok);
-            tyid, fn_scope, is_generic := resolve_function_item_signature(s, i.signature, id)
-            if is_entry_point(i.name, current_module_id) && get_type(get_type(tyid).fn.ret_ty).kind == .Results {
-                compile_error(get_span(id), "The entry point cannot return multiple values.") // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
-            }
-            get_obj(oid).type = tyid
-            if is_generic { 
-                // next one
-                // resolve and typecheck again after everything
-                continue;
-            }
-            ctx.fn_scopes[id] = fn_scope
-            delete_key(&s.obj_forward, i.name)
-            s.objects[i.name] = oid
-        }
-        case ExternFnDec: {
-            // resolve args, first, resolve return type, resolve body
-            oid, ok := ctx.item_objects[id]; assert(ok);
-            tyid, fn_scope, is_generic := resolve_function_item_signature(s, i.signature, id, is_extern=true)
-            get_obj(oid).type = tyid
-            if is_generic { 
-                // next one
-                // resolve and typecheck again after everything
-                panic("what")
-                // continue;
-            }
-            // no body
-            delete_key(&s.obj_forward, i.name)
-            s.objects[i.name] = oid
-        }
+        #partial switch i in get_item(id) {
+        case FnDec:       resolve_function_item(s, id, i.signature, false)
+        case ExternFnDec: resolve_function_item(s, id, i.signature, true)
         case ConstDec: {
             oid, ok := ctx.item_objects[id]; assert(ok);
             // report errors even if the constant is never used
-            check_const_value(oid, get_span(id))
+            _ = checked_constant(oid, get_span(id))
             delete_key(&s.obj_forward, i.name)
             s.objects[i.name] = oid
         }
         case StructDec: {
             tid, ok := ctx.item_types[id]; assert(ok);
             assert(len(i.fields) > 0);
-            // OPUS-5.5: a named C union: its own TypeId, fields resolved like a struct's
-            if i.is_union {
-                resolve_named_union(s, tid, i)
-                continue
-            }
-            declared := make(map[string]struct{span:Span});
-            fields := make([]Field, len(i.fields));
-            // ASTRA-6.2 FIX: Explicit type parameters count even when absent from the fields,
-            is_generic := len(i.generics) != 0
-            ns := new_scope(s); // generics and what not
-            // yeah
+            ns := new_scope(s)
             params := make([]TypeId, len(i.generics))
 
             for a, index in i.generics {
                 params[index] = new_generic_param(&ns, a)
             }
-            // ASTRA-6.2 FIX: Resolve self-references against the template before walking its fields,
+            // Register the template before resolving recursive fields.
             get_ctx().struct_templates[tid] = StructTemplate {
                 item = id,
                 mid = current_module_id,
                 params = params,
                 instances = make([dynamic]StructInstance),
             }
-            struct_name := i.name // OPUS-5.5: the loop below shadows `i`
-            for a, i in i.fields {
-                if loc, ok := declared[a.name]; ok {
-                    duplicate_name_error(a.span, loc.span, fmt.tprintf("Duplicate field \"%s\" in struct %s.", a.name, struct_name)) // OPUS-5.5
-                }
-                declared[a.name] = {a.span}
-                if ts_is_generic(a.t) do is_generic = true
-                ty := resolve_type_specifier(&ns, a.t, allow_generic_dec=false);
-                check_member_type(ty, a.span, fmt.tprintf("Field \"%s\" of struct %s", a.name, struct_name)) // OPUS-5.5
-                fields[i] = { a.name, ty }
-            }
-            st := Type{}
-            st.kind = .Struct
-            st.name = i.name
-            st.structure.is_generic = is_generic
-            st.structure.fields = fields
-            st.structure.is_anonymous = false
-            get_type(tid)^ = st
+            kind := "union" if i.is_union else "struct"
+            fields := resolve_fields(&ns, i.fields, kind, get_span(id), i.name)
+            set_aggregate_fields(get_type(tid), fields)
             delete_key(&s.ty_forward, i.name)
             s.types[i.name] = tid
         }
@@ -1593,7 +1279,7 @@ resolve_items :: proc(s: ^ModuleScope, items: []ItemId) {
         case TypeAlias: {
             s.ty_exports[i.new_name] = resolve_alias(s, id)
         }
-        case ComptimeAssert: {} // OPUS-5.5: checked in resolve_module_ast, once every type is complete
+        case ComptimeAssert: {} // checked in resolve_module_ast, once every type is complete
         case EnumDec: {
             tid, ok := ctx.item_types[id]; assert(ok)
             base, variants := resolve_enum_body(s, i.backing, i.members, get_span(id), i.name)
@@ -1615,6 +1301,19 @@ resolve_items :: proc(s: ^ModuleScope, items: []ItemId) {
         }
     }
 }
+
+// Only concrete payloads have a layout. Generic variants are checked once
+// specialization has substituted the type parameters.
+check_tagged_layout :: proc(tid: TypeId, span: Span) {
+    st := get_type(tid)
+    if !is_tagged_union(st) || is_generic(tid) do return
+    for variant in get_type(st.structure.fields[1].type).union_fields {
+        if _, _, sized := type_size_align(variant.type); !sized {
+            compile_error(span, "Variant {} needs a sized payload. Use a pointer for recursion.", variant.name)
+        }
+    }
+}
+
 resolve_module_ast :: proc(ast: ^AST, path: string) -> ModId {
     prev_aliases := alias_active
     alias_active = make(map[ItemId]bool)
@@ -1627,7 +1326,7 @@ resolve_module_ast :: proc(ast: ^AST, path: string) -> ModId {
 
     // constants resolve their values in this scope while the module is in flight
     resolving_scopes[mid] = &decs.scope
-    
+
     // 1. forward items
     forward_items(decs, ast.items[:]);
 
@@ -1638,18 +1337,12 @@ resolve_module_ast :: proc(ast: ^AST, path: string) -> ModId {
     // all forward types in this module have their final fields.
     for id in ast.items {
         if _, named := get_item(id).(StructDec); !named do continue
-        // ASTRA-6.2 FIX: Check all completed named layouts, including generic templates,
+        // Check all completed named layouts, including generic templates,
         check_aggregate_cycle(get_ctx().item_types[id], get_span(id))
-        st := get_type(get_ctx().item_types[id])
-        if !is_tagged_union(st) do continue
-        for variant in get_type(st.structure.fields[1].type).union_fields {
-            if _, _, sized := type_size_align(variant.type); !sized {
-                compile_error(get_span(id), "Variant {} needs a sized payload. Use a pointer for recursion.", variant.name) // OPUS-5.5: compile_error (was highlight_lines + gala_panic)
-            }
-        }
+        check_tagged_layout(get_ctx().item_types[id], get_span(id))
     }
 
-    // OPUS-5.5: top-level @assert, now that every declaration is complete
+    // top-level @assert, now that every declaration is complete
     for id in ast.items {
         if a, is_assert := get_item(id).(ComptimeAssert); is_assert {
             ct_check_assert(CtEnv{scope = &decs.scope}, a, get_span(id))

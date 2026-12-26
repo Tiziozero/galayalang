@@ -1,0 +1,67 @@
+//--- default_fails_for_concrete_type
+// error: Default argument error: "count"
+// error: bool
+fn pick(seed: $T, count: T = 1): T { return count }
+fn main() { pick(true) }
+
+//--- override_does_not_hide_invalid_default
+// error: Default argument error: "count"
+// error: bool
+fn pick(seed: $T, count: T = 1): T { return count }
+fn main() { pick(true, count = false) }
+
+//--- default_range_at_specialization
+// error: 300 doesn't fit in u8
+fn pick::<$T>(count: T = 300): T { return count }
+fn main() { pick::<u8>() }
+
+//--- positional_override_must_match
+// error: Argument 2:
+// error: bool
+fn pick(seed: $T, count: T = 1): T { return count }
+fn main() { pick(5, false) }
+
+//--- named_override_must_match
+// error: Argument 2:
+// error: bool
+fn pick(seed: $T, count: T = 1): T { return count }
+fn main() { pick(5, count = false) }
+
+//--- explicit_type_unbound
+// error: Can't infer type argument "T"
+fn pick::<$T>(count: T = 1): T { return count }
+fn main() { pick() }
+
+//--- supplied_optional_value_does_not_bind_explicit_type
+// error: Can't infer type argument "T"
+fn pick::<$T>(count: T = 1): T { return count }
+fn main() { pick(count = 2) }
+
+//--- dependent_default_cannot_read_parameter
+// error: Symbol "seed" doesn't exist
+fn pick(seed: $T, count: T = seed): T { return count }
+fn main() { pick(2) }
+
+//--- cyclic_inferred_defaults
+// error: Cyclic default type inference
+fn first(n := second()): i64 { return n }
+fn second(n := first()): i64 { return n }
+fn main() {}
+
+//--- inferred_default_is_fixed_not_polymorphic
+// error: Argument 1:
+// error: Types i32 and i64 don't match
+fn fixed(count := 1): i64 { return count }
+fn main() { fixed(cast(i32)2) }
+
+//--- override_cannot_establish_a_new_type
+// error: Argument 2:
+// error: Types i64 and i32 don't match
+fn pick(seed: $T, count: T = 1): T { return count }
+fn main() { pick(cast(i32)2, count = cast(i64)3) }
+
+//--- default_is_checked_for_each_instance
+// error: Default argument error: "count"
+// error: bool
+fn pick(seed: $T, count: T = 1): T { return count }
+fn main() { pick(42); pick(false) }

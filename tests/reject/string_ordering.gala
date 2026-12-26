@@ -1,0 +1,32 @@
+//--- runtime_lt
+// error: Can't use `<` on string
+fn main() { a := "a"; b := "b"; result := a < b }
+
+//--- body_lt
+// error: Can't use `<` on string
+fn main() { @if("a" < "b") { return } }
+
+//--- runtime_le
+// error: Can't use `<=` on string
+fn main() { a := "a"; b := "b"; result := a <= b }
+
+//--- body_le
+// error: Can't use `<=` on string
+fn main() { @if("a" <= "b") { return } }
+
+//--- runtime_gt
+// error: Can't use `>` on string
+fn main() { a := "a"; b := "b"; result := a > b }
+
+//--- body_gt
+// error: Can't use `>` on string
+fn main() { @if("a" > "b") { return } }
+
+//--- runtime_ge
+// error: Can't use `>=` on string
+fn main() { a := "a"; b := "b"; result := a >= b }
+
+//--- body_ge
+// error: Can't use `>=` on string
+fn main() { @if("a" >= "b") { return } }
+

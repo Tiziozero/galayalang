@@ -1,0 +1,16 @@
+// Querying a local's type does not evaluate its runtime value.
+fn width_of(value: $T): i32 {
+    @if(@size_of(value) == 4) { return 4 }
+    @if(@size_of(value) == 8) { return 8 }
+    return 0
+}
+fn main(): i32 {
+    x := 1
+    @assert(@size_of(x) == 8)
+    @assert(@type_id(x) == @type_id(i64))
+    @if(@size_of(x) == 8) { selected := true } else { selected := false }
+    if !selected { return 1 }
+    if width_of(cast(i32)3) != 4 { return 2 }
+    if width_of(x) != 8 { return 3 }
+    return 0
+}

@@ -1,0 +1,27 @@
+// A default uses the type bound by a required parameter or an explicit argument.
+// Verify both the value and its type, including reuse across specializations.
+fn choose_count(seed: $T, count: T = 1): T { return count }
+fn explicit_count::<$T>(count: T = 1): T { return count }
+fn inferred_count(count := 1): i64 { return count }
+fn from_later(n := later_count(300)): i64 { return n }
+fn later_count(n := 1): i64 { return n }
+fn pick_count(seed: $T, n := 300): i64 { return n }
+fn nested_count(seed: $T, n: T = 2): T { return choose_count(seed, count = n) }
+
+fn main(): i32 {
+    small: i32 = 7
+    wide: i64 = 9
+    first: i32 = choose_count(small)
+    second: i64 = choose_count(wide)
+    if first != 1 || second != 1 { return 1 }
+    if choose_count(small, 4) != 4 { return 2 }
+    if choose_count(wide, count = 5) != 5 { return 3 }
+    if choose_count(small) != 1 { return 4 }
+    if explicit_count::<i32>() != 1 { return 5 }
+    if explicit_count::<i64>(count = 6) != 6 { return 6 }
+    if inferred_count() != 1 || inferred_count(300) != 300 { return 7 }
+    if from_later() != 300 { return 8 }
+    if pick_count(small) != 300 || pick_count(true) != 300 { return 9 }
+    if nested_count(small) != 2 { return 10 }
+    return 0
+}

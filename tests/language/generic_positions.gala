@@ -1,0 +1,19 @@
+// References to a declared type parameter are legal inside compound types.
+struct Holder::<$T> { item: T }
+fn first_item(items: [2]$T): T { return items[0] }
+fn load_item(address: ^$T): T { return address^ }
+fn from_slice(items: []$T): T { return items[0] }
+fn from_holder(box: Holder::<$T>): T { return box.item }
+fn forward_item(address: ^$T): T {
+    alias_ptr: ^T = address
+    return load_item(alias_ptr)
+}
+fn main(): i32 {
+    values := [2]i32{7, 8}
+    box := Holder::<i32>{item = 7}
+    if first_item(values) != 7 { return 1 }
+    if forward_item(&values[0]) != 7 { return 2 }
+    if from_slice(values[:]) != 7 { return 3 }
+    if from_holder(box) != 7 { return 4 }
+    return 0
+}

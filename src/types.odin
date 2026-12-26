@@ -63,6 +63,7 @@ Type :: struct {
     ptr: TypeId,
     fn: FunctionType,
     results: []TypeId,
+    // Structs and named unions share template identity and type arguments.
     structure: struct {
         is_anonymous:       bool,
         is_generic:         bool,
@@ -72,8 +73,7 @@ Type :: struct {
         template: TypeId,
         args:     []TypeId,
     },
-    // always anonymous and interned, never generic
-    union_fields: []Field, // always anonymous and interned, never generic
+    union_fields: []Field, // Raw union layout, including the payload of a tagged union
     // ENUM: named enums are nominal (not interned), anonymous ones are
     // structural and interned. Never generic either way.
     enumeration: struct {
@@ -84,6 +84,22 @@ Type :: struct {
     fixed_size_array: struct { type: TypeId, size: int },
     slice: struct{type: TypeId},
 }
+// Tagged unions use struct layout. Only untagged unions use union_fields.
+aggregate_fields :: proc(t: ^Type) -> []Field {
+    assert(t.kind == .Struct || t.kind == .Union)
+    if t.kind == .Union do return t.union_fields
+    return t.structure.fields
+}
+
+set_aggregate_fields :: proc(t: ^Type, fields: []Field) {
+    assert(t.kind == .Struct || t.kind == .Union)
+    if t.kind == .Union {
+        t.union_fields = fields
+    } else {
+        t.structure.fields = fields
+    }
+}
+
 FnParam :: struct {
     name: string,
     ty: TypeId,
@@ -541,12 +557,10 @@ is_complete_type :: proc(id: TypeId, depth := 0) -> bool {
     if depth > 64 do return false // a by-value cycle, reported by check_aggregate_cycle
     t := get_type(id)
     #partial switch t.kind {
-    case .Struct:
-        for f in t.structure.fields do if !is_complete_type(f.type, depth + 1) do return false
-        return len(t.structure.fields) > 0
-    case .Union:
-        for f in t.union_fields do if !is_complete_type(f.type, depth + 1) do return false
-        return len(t.union_fields) > 0
+    case .Struct, .Union:
+        fields := aggregate_fields(t)
+        for f in fields do if !is_complete_type(f.type, depth + 1) do return false
+        return len(fields) > 0
     case .Enum:           return len(t.enumeration.variants) > 0
     case .FixedSizeArray: return is_complete_type(t.fixed_size_array.type, depth + 1)
     }
@@ -693,10 +707,8 @@ check_aggregate_cycle :: proc(root: TypeId, span: Span) {
         t := get_type(id)
         #partial switch t.kind {
         case .FixedSizeArray: return visit(t.fixed_size_array.type, seen, active)
-        case .Struct:
-            for f in t.structure.fields { if visit(f.type, seen, active) do return true }
-        case .Union:
-            for f in t.union_fields { if visit(f.type, seen, active) do return true }
+        case .Struct, .Union:
+            for f in aggregate_fields(t) { if visit(f.type, seen, active) do return true }
         }
         return false
     }
@@ -904,8 +916,7 @@ is_concrete_type :: proc(id: TypeId) -> bool {
         return !is_generic(id)
 
     case .Union:
-        // OPUS-5.5: a named union may point at itself (`next: ^Raw`); walking its
-        // fields would never end, so ask is_generic (which tracks visits), as for structs
+        // Named unions may be recursive and can carry unused type arguments.
         if ty.name != "" do return !is_generic(id)
         for f in ty.union_fields {
             if !is_concrete_type(f.type) do return false
@@ -950,20 +961,16 @@ is_generic_visit :: proc(id: TypeId, visited: ^map[TypeId]struct{}) -> bool {
     case .FixedSizeArray: return is_generic_visit(t.fixed_size_array.type, visited)
     case .Results:
         for part in t.results do if is_generic_visit(part, visited) do return true
-    case .Struct:
-        // ASTRA-6.2 FIX: Track template and phantom arguments independently of the field layout,
+    case .Struct, .Union:
+        // A parameter can affect identity even when absent from the fields.
         if t.structure.is_generic do return true
         for arg in t.structure.args {
             if is_generic_visit(arg, visited) do return true
         }
-        for a in t.structure.fields {
-            if is_generic_visit(a.type, visited) do return true
-        }
-    case .Pointer: return is_generic_visit(t.ptr, visited)
-    case .Union:
-        for f in t.union_fields {
+        for f in aggregate_fields(t) {
             if is_generic_visit(f.type, visited) do return true
         }
+    case .Pointer: return is_generic_visit(t.ptr, visited)
     }
     return false
 }
@@ -1077,7 +1084,7 @@ intern_type :: proc(t: Type) -> TypeId {
     assert(t.kind == .Pointer || t.kind == .Void ||
         t.kind == .UntypedInteger || t.kind == .UntypedFloat || t.kind == .UntypedStruct ||
         t.kind == .FixedSizeArray || t.kind == .Slice || t.kind == .String || t.kind == .Any ||
-        t.kind == .Results || t.kind == .Union || (t.kind == .Struct && t.structure.is_anonymous) ||
+        t.kind == .Results || (t.kind == .Union && t.name == "") || (t.kind == .Struct && t.structure.is_anonymous) ||
         (t.kind == .Enum && t.enumeration.is_anonymous) || t.kind == .UntypedSelector)
     // OPUS-5.6: look only at types with the same hash (was a walk over every
     // type, copying each one, for every number literal)

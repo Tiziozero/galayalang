@@ -32,7 +32,7 @@ fn main() { a := [3]i64{1, 2, 3}; x := a[1:4] }
 fn main() { a := [3]i64{1, 2, 3}; x := a[2:1] }
 
 //--- size_of_type_declared_below
-// error: isn't complete at this point
+// error: Size requires a complete concrete type
 struct A { b: [@size_of(Later)]byte }
 struct Later { a: i64 }
 fn main() {}

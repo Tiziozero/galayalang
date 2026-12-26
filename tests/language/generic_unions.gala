@@ -1,0 +1,46 @@
+// Explicit parameters precede the optional tagged modifier.
+union Raw::<$T> { item: T, byte_value: u8 }
+union Result::<$T, $E> tagged { value: T, problem: E }
+union Other::<$T> { item: T, byte_value: u8 }
+union Marker::<$T> { bits: u32 }
+union Link::<$T> { item: T, next: ^Link::<T> }
+union Tree::<$T> tagged { leaf: T, next: ^Tree::<T> }
+alias IntRaw = Raw::<i32>
+
+fn read_raw(r: Raw::<$T>): T { return r.item }
+fn unwrap(r: Result::<$T, $E>, fallback: T): T {
+    value, ok := r.value
+    if ok { return value }
+    return fallback
+}
+fn wrap(v: $T): Result::<T, bool> {
+    return Result::<T, bool>{value = v}
+}
+fn main(): i32 {
+    a := Raw::<i32>{item = 7}
+    b := Raw::<i64>{item = 19}
+    x: i32 = read_raw(a)
+    y: i64 = read_raw(b)
+    if x != 7 || y != 19 { return 1 }
+    if @size_of(a) != 4 || @size_of(b) != 8 { return 2 }
+    if @type_id(a) != @type_id(IntRaw) { return 3 }
+    if @type_id(a) == @type_id(Other::<i32>) { return 4 }
+    if @type_id(Marker::<i32>) == @type_id(Marker::<i64>) { return 5 }
+
+    good := wrap(x)
+    if good != .value { return 6 }
+    v, ok := good.value
+    if !ok || v != 7 { return 7 }
+    _, wrong := good.problem
+    if wrong { return 8 }
+    bad := Result::<i32, bool>{problem = true}
+    if unwrap(bad, x) != 7 || unwrap(good, cast(i32)0) != 7 { return 9 }
+    if @type_id(good) != @type_id(Result::<i32, bool>) { return 10 }
+    if @type_id(good) == @type_id(Result::<i64, bool>) { return 11 }
+
+    link := Link::<i32>{item = 3}
+    tree := Tree::<i32>{leaf = 4}
+    leaf, alive := tree.leaf
+    if link.item != 3 || !alive || leaf != 4 { return 12 }
+    return 0
+}

@@ -756,7 +756,7 @@ generic_args_end :: proc(p: ^Parser) -> int {
     }
 }
 
-// `Name::<T>{`: a generic struct literal.
+// `Name::<T>{`: a generic struct or union literal.
 is_generic_lit_ahead :: proc(p: ^Parser) -> bool {
     e := generic_args_end(p)
     return e >= 0 && is_symbol(peek_token(p, e), "{")
@@ -827,7 +827,7 @@ parse_type_args :: proc(p: ^Parser) -> ([]TypeSpecifier, Span) {
     return list[:], Span{file_name=current_file, start=start, end=close.span.end}
 }
 
-// `::<$K, $V>` in `fn name::<$K, $V>(..)` and `struct Name::<$T, $G> {..}`.
+// `::<$K, $V>` in `fn name::<$K, $V>(..)` and named struct or union declarations.
 // Returns nil if there is none.
 parse_generic_params :: proc(p: ^Parser) -> []GenericParam {
     skip := turbofish_ahead(p)
@@ -997,7 +997,7 @@ parse_type :: proc(p: ^Parser) -> TypeSpecifier {
     fail_at(p, tok.span, "Invalid token in type specifier.")
 }
 
-// `Name` or `Name::<args>` (generic struct instance)
+// `Name` or `Name::<args>` (generic struct or union instance)
 parse_named_type :: proc(p: ^Parser) -> TypeSpecifier {
     name := consume_token(p)
     tb := turbofish_ahead(p)
@@ -2267,9 +2267,7 @@ parse_tokens :: proc(file_name: string, tokens: []Token) -> AST {
 parse_union_dec :: proc(p: ^Parser) -> ItemId {
     kw := consume_token(p) // "union"
     name := expect_ident(p)
-    if turbofish_ahead(p) != 0 {
-        fail_at(p, name.span, "Unions can't be generic yet.") // OPUS-5.5
-    }
+    generics := parse_generic_params(p)
     tagged := current_token(p).kind == .Ident && current_token(p).text == "tagged"
     if tagged do consume_token(p)
     if !is_symbol(current_token(p), "{") {
@@ -2280,27 +2278,27 @@ parse_union_dec :: proc(p: ^Parser) -> ItemId {
         fields, _ := parse_struct_body(p)
         if len(fields) == 0 do fail_at(p, name.span, "A union needs at least one field.")
         // was a TypeAlias of an anonymous union; now nominal, like a named struct
-        return add_item(StructDec{name=name.text, fields=fields, is_union=true}, name.span)
+        return add_item(StructDec{name=name.text, generics=generics, fields=fields, is_union=true}, name.span)
     }
-    return parse_tagged_union_body(p, kw, name)
+    return parse_tagged_union_body(p, kw, name, generics)
 }
 
 // OPUS-5.5: was parse_tagged_union_dec; `union Name tagged` is already consumed.
 // A tagged union is nominal. Reuse StructDec so forward declarations, imports
 // and layout keep working: struct { $discriminant: enum, $payload: union }.
-parse_tagged_union_body :: proc(p: ^Parser, kw, name: Token) -> ItemId {
+parse_tagged_union_body :: proc(p: ^Parser, kw, name: Token, generics: []GenericParam) -> ItemId {
     variants, close := parse_struct_body(p)
     span := span_between(kw.span, close.span)
     if len(variants) == 0 do fail_at(p, span, "A tagged union needs at least one variant.")
     members := make([]EnumMember, len(variants))
     for v, i in variants {
-        if ts_is_generic(v.t) do fail_at(p, v.span, "Expected a concrete variant type.")
+        if ts_is_generic(v.t) do fail_at(p, v.span, "Declare type parameters after the union name and use them by name in variants.")
         members[i] = EnumMember{name=v.name, span=v.span}
     }
     fields := make([]StructField, 2)
     fields[0] = StructField{name=TAGGED_DISCRIMINANT, t=EnumSpecifier{members=members, span=span}, span=span} // OPUS-5.5: was "$discriminant"
     fields[1] = StructField{name=TAGGED_STORAGE, t=UnionSpecifier{fields=variants, span=span}, span=span}
-    return add_item(StructDec{name=name.text, fields=fields}, name.span)
+    return add_item(StructDec{name=name.text, generics=generics, fields=fields}, name.span)
 }
 
 // ASTRSA<GPT-6>: Parse fn f(): T, U while retaining grouped results for

@@ -1,0 +1,13 @@
+// Equality and inequality must work in every phase.
+@if("a" == "a" && "a" != "b") { EARLY_OK :: true }
+SAME :: "a" == "a"
+DIFFERENT :: "a" != "b"
+@assert(SAME && DIFFERENT)
+
+fn main(): i32 {
+    a := "a"
+    b := "b"
+    if !EARLY_OK { return 1 }
+    if a != "a" || a == b { return 2 }
+    @if("a" == "a" && "a" != "b") { return 0 } else { return 3 }
+}

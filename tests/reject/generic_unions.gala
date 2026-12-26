@@ -1,0 +1,68 @@
+//--- bare_raw
+// error: Generic type "Raw" needs type arguments
+union Raw::<$T> { item: T }
+fn main() { x := Raw{item = 1} }
+
+//--- bare_tagged
+// error: Generic type "Choice" needs type arguments
+union Choice::<$T> tagged { item: T, other: bool }
+fn main() { x := Choice{item = 1} }
+
+//--- arity
+// error: takes 2 type argument(s), got 1
+union Choice::<$T, $E> tagged { item: T, other: E }
+fn main() { x := Choice::<i32>{item = 1} }
+
+//--- raw_wrong_payload
+// error: Union error
+union Raw::<$T> { item: T }
+fn main() { x := Raw::<i32>{item = false} }
+
+//--- tagged_wrong_payload
+// error: Union error
+union Choice::<$T> tagged { item: T, other: bool }
+fn main() { x := Choice::<bool>{item = 1} }
+
+//--- raw_nominal_inference
+// error: Aggregate type mismatch
+union Raw::<$T> { item: T }
+union Other::<$T> { item: T }
+fn read_raw(r: Raw::<$T>): T { return r.item }
+fn main() { read_raw(Other::<i32>{item = 1}) }
+
+//--- tagged_nominal_inference
+// error: Aggregate type mismatch
+union Choice::<$T> tagged { item: T }
+union Other::<$T> tagged { item: T }
+fn accept_choice(r: Choice::<$T>) {}
+fn main() { accept_choice(Other::<i32>{item = 1}) }
+
+//--- raw_by_value_cycle
+// error: Recursive by-value field
+union Loop::<$T> { item: T, next: Loop::<T> }
+fn main() {}
+
+//--- tagged_by_value_cycle
+// error: Recursive by-value field
+union Loop::<$T> tagged { item: T, next: Loop::<T> }
+fn main() {}
+
+//--- implicit_raw_parameter
+// error: Declare $T in a function input
+union Raw { item: $T }
+fn main() {}
+
+//--- implicit_tagged_parameter
+// error: Declare type parameters after the union name
+union Choice tagged { item: $T }
+fn main() {}
+
+//--- duplicate_parameter
+// error: "T" is already declared
+union Raw::<$T, $T> { item: T }
+fn main() {}
+
+//--- void_parameter
+// error: Can't use void as a type argument
+union Raw::<$T> { item: T }
+fn main() { x := Raw::<void>{item = 1} }

@@ -103,10 +103,13 @@ fn main(): i32 {
     flags := 0
     // OPUS-5.6: was cast(u8)300 == 44; that is an error in ordinary code, so here too
     @if(cast(u8)cast(u16)300 == 44) { flags += 1 }
-    @if(NAME_A < NAME_B && len(NAME_A) == 1) { flags += 2 }
+    @if(NAME_A != NAME_B && len(NAME_A) == 1) { flags += 2 }
     @if(1.5 * 2 == 3.0 && 7 / 2 == 3 && -7 % 3 == -1) { flags += 4 }
     @if(@type_info([3]i64).count == 3 && @type_info(f32).size == 4) { flags += 8 }
-    @if(!(1 > 2) || this_name_is_never_looked_at) { flags += 16 }
+    // Both operands are checked, but evaluating a local at compile time would fail.
+    runtime_only := false
+    @if(!(1 > 2) || runtime_only) { flags += 16 }
+    @if(false && runtime_only) { return 99 }
     check_int(flags, 31, "evaluator operators")
     return finish()
 }

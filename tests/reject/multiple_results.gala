@@ -13,7 +13,7 @@ fn main(): i32 {
 //--- discards_count_towards_arity
 // ASTRSA<GPT-6>: Discards still count towards result arity.
 // CLAUDE OPUS 5.5: moved from dev_tests/regressions/reject/unpack_count.gala.
-// error: Unpack target count
+// error: Assignment has 3 targets but the expression provides 2 values
 fn pair(): i64, i64 {
     return 1, 2
 }

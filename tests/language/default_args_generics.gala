@@ -4,10 +4,10 @@
 // "ok" / "FAIL" per check, main returns the failure count.
 //
 // Rules this file relies on:
-//  - a default param's own type can't be generic (that's a negative test)
+//  - a default can use a type parameter bound elsewhere
 //  - defaults take no part in generic binding: only the required params and
 //    the variadic values decide what T is
-//  - `fn f::<$T>(..)` needs a turbofish at the call site: f::<i32>(..)
+//  - supply T explicitly if the required and variadic arguments cannot bind it
 //
 // Expected trouble spots are marked [RISKY] with the reason. Comment a
 // function (and its call in main) out if it kills the compiler.

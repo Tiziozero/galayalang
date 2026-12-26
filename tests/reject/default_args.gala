@@ -104,20 +104,15 @@ fn main(): i32 { return 0 }
 fn bad(a := noop()) {}
 fn main(): i32 { return 0 }
 
-//--- generic_parameter_with_default
-// ---- A12 (resolver)
-// EXPECT: Parameter "b" has a default value, so its type can't be generic.
-// fn n12(a: $T, b: T = 5) {}
-// error: Parameter "b" has a default value, so its type can't be generic
-fn bad(a: $T, b: T = 5) {}
+//--- default_introduces_type_parameter
+// Default expressions never participate in solving the generic bindings.
+// error: Default parameter "count" cannot declare a type parameter
+fn smth(count: $T = 1): T { return count }
 fn main(): i32 { return 0 }
 
-//--- default_introduces_type_parameter
-// ---- A13 (resolver)
-// EXPECT: can't specify generic item here
-// fn n13(a: $T = 5) {}
-// error: can't specify generic item here
-fn bad(a: $T = 5) {}
+//--- default_introduces_nested_parameter
+// error: Default parameter "items" cannot declare a type parameter
+fn bad(items: []$T = []i64{1}) {}
 fn main(): i32 { return 0 }
 
 //--- default_of_unknown_type

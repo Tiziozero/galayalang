@@ -1,0 +1,25 @@
+//--- local_direct
+// error: Declare $T in a function input
+fn main() { x: $T = 1 }
+
+//--- local_pointer
+// error: Declare $T in a function input
+fn main() { n := 1; p: ^$T = &n }
+
+//--- local_slice
+// error: Declare $T in a function input
+fn main() { s: []$T = []i64{1} }
+
+//--- local_array
+// error: Declare $T in a function input
+fn main() { a: [1]$T = [1]i64{1} }
+
+//--- nested_struct_field
+// error: Declare $T in a function input
+struct Bad { data: [2][]^$T }
+fn main() {}
+
+//--- return_cannot_declare_another_parameter
+// error: Declare $U in a function input
+fn bad(x: $T): ^$U { return &x }
+fn main() {}

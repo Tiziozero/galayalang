@@ -116,10 +116,14 @@ selector_mismatch :: proc(to, selector: TypeId) -> string {
 
 // The destination supplies a type. Conversion to its storage width belongs to code generation.
 propagate_type :: proc(t: TypeId, id: ExprId) {
-    // A runtime address still requires an explicit cast.
+    // A literal or named constant such as NULL can take a pointer type.
+    // Never evaluate an expression to decide whether it is an address.
     if is_pointer(t) {
         if own, has := try_expr_ty(id); has && get_type(own).kind == .UntypedInteger {
-            if _, known := const_int(id); !known {
+            _, literal := get_expr(id).(Number)
+            _, symbol := get_expr(id).(Symbol)
+            named_constant := symbol && get_obj(expr_obj(id)).kind == .Constant
+            if !literal && !named_constant {
                 compile_error(get_span(id), "Only a constant can be used as %s here. Use cast(%s) for an address worked out at run time.", tts(t), tts(t))
             }
         }
@@ -154,6 +158,10 @@ propagate_type :: proc(t: TypeId, id: ExprId) {
     }
     case Binop: {
         if !is_untyped(expr_ty(id)) do return
+        // An integer expression can acquire a float type from its destination.
+        if !tc_allows_binop(t, i.kind) {
+            compile_error(get_span(id), "Can't use `%s` on %s.", ct_op_text(i.kind), tts(t))
+        }
         propagate_type(t, i.left)
         propagate_type(t, i.right)
     }
@@ -753,6 +761,9 @@ tc_expr :: proc(id: ExprId, allow_multiple := false, loc := #caller_location) {
         ctx.tc_types[id] = get_type(t).ptr
     }
     case FixedSizeArray: {
+        if len(i.initialiser) > i.size {
+            compile_error(span, "Too many elements in array initialiser: expected at most %d, got %d.", i.size, len(i.initialiser))
+        }
         elem := tc_collection_elements(id, i.initialiser, "Array")
         ctx.tc_types[id] = intern_type({kind = .FixedSizeArray, fixed_size_array = {type = elem, size = i.size}})
     }
@@ -763,7 +774,7 @@ tc_expr :: proc(id: ExprId, allow_multiple := false, loc := #caller_location) {
     case UnNegative: {
         tc_expr(i.expr)
         t := expr_ty(i.expr)
-        if !is_numeric(t) {
+        if is_pointer(t) || (!is_numeric(t) && get_type(t).kind != .Byte) {
             compile_error(get_span_expr(id), "Can't negate an expression of type %s.", tts(t))
         }
         get_ctx().tc_types[id] = t
@@ -771,10 +782,11 @@ tc_expr :: proc(id: ExprId, allow_multiple := false, loc := #caller_location) {
     case UnNot: {
         tc_expr(i.expr)
         t := expr_ty(i.expr)
-        if get_type(t).kind != .Bool {
-            compile_error(get_span_expr(id), "`!` needs a bool, got %s.", tts(t))
+        if !is_bool(t) && !tc_integer_operand(t) {
+            compile_error(get_span_expr(id), "`!` needs a bool or integer, got %s.", tts(t))
         }
-        get_ctx().tc_types[id] = ty_from_name("bool")
+        if is_numeric_untyped(t) do apply_default_type(i.expr)
+        get_ctx().tc_types[id] = bool_ty()
     }
     case Ternary: {
         tc_expr(i.cond)
@@ -893,7 +905,8 @@ tc_transmute_expr :: proc(id: ExprId, i: Transmute) {
     to := expr_res_ty(id)
     tc_expr(i.target)
     apply_default_type(i.target)
-    if !can_transmute_to(expr_ty(i.target), to) {
+    // Explicit transmute checks value types only, without comparing storage sizes.
+    if !is_concrete_type(expr_ty(i.target)) || !is_concrete_type(to) || is_void(to) {
         compile_error(get_span(id), "Can't transmute expression of type {} to {}.", tts(expr_ty(i.target)), tts(to))
     }
     get_ctx().tc_types[id] = to
@@ -1066,20 +1079,45 @@ require_typed_value :: proc(id: ExprId, action: string) {
 
 bool_ty :: proc() -> TypeId { return ty_from_name("bool") }
 
-// Comparisons return bool, but the operands keep their common type.
+@(private="file")
+tc_integer_operand :: proc(t: TypeId) -> bool {
+    #partial switch get_type(t).kind {
+    case .Int_8, .Int16, .Int32, .Int64,
+         .UInt_8, .UInt16, .UInt32, .UInt64,
+         .Byte, .UntypedInteger:
+        return true
+    }
+    return false
+}
+
+@(private="file")
+tc_allows_binop :: proc(t: TypeId, kind: BinopKind) -> bool {
+    if tc_integer_operand(t) do return true
+    if is_pointer(t) do return kind == .Equal || kind == .NotEqual
+    if is_float(t) || get_type(t).kind == .UntypedFloat {
+        #partial switch kind {
+        case .Addition, .Subtraction, .Multiply, .Divide,
+             .Equal, .NotEqual, .Less, .LessEqual, .Greater, .GreaterEqual:
+            return true
+        }
+        return false
+    }
+    return can_binop(t, kind)
+}
+
+// Comparisons and logical operators return bool. Their operands keep a common type.
 binop_res_ty :: proc(kind: BinopKind, r: TypeId) -> (TypeId, TypeId, bool, string) {
     switch kind {
     case .Addition, .Subtraction, .Multiply, .Divide,
          .Modulo, .BitAnd, .BitOr, .BitXor, .ShiftLeft, .ShiftRight:
         return r, r, true, ""
-    case .Equal, .NotEqual, .Less, .LessEqual, .Greater, .GreaterEqual:
+    case .Equal, .NotEqual, .Less, .LessEqual, .Greater, .GreaterEqual,
+         .LogicalAnd, .LogicalOr:
         if is_numeric_untyped(r) {
             v, ok, _ := get_assignable_default_type(r)
             assert(ok)
             return bool_ty(), v, true, ""
         }
-        return bool_ty(), r, true, ""
-    case .LogicalAnd, .LogicalOr:
         return bool_ty(), r, true, ""
     }
     panic("unknown binary operator")
@@ -1089,21 +1127,33 @@ binop_res_ty :: proc(kind: BinopKind, r: TypeId) -> (TypeId, TypeId, bool, strin
 binary_operand_type :: proc(kind: BinopKind, e1, e2: ExprId) -> (TypeId, bool, string) {
     left := expr_ty(e1)
     right := expr_ty(e2)
+    // Check both operands before the equal-type shortcut or numeric inference.
+    if is_pointer(left) || is_pointer(right) {
+        ptr := left if is_pointer(left) else right
+        if kind != .Equal && kind != .NotEqual {
+            return 0, false, fmt.aprintf("Can't use `%s` on %s.", ct_op_text(kind), tts(ptr))
+        }
+        other := right if is_pointer(left) else left
+        if types_equal(ptr, other) || get_type(other).kind == .UntypedInteger {
+            return ptr, true, ""
+        }
+        return 0, false, fmt.aprintf("{} and {} are different types.", tts(left), tts(right))
+    }
+
     if types_equal(left, right) do return left, true, ""
 
-    // Either side can supply the type for a pointer constant or enum selector.
-    if is_pointer(left) && get_type(right).kind == .UntypedInteger do return left, true, ""
-    if is_pointer(right) && get_type(left).kind == .UntypedInteger do return right, true, ""
     if is_enum(left) && get_type(right).kind == .UntypedSelector do return left, true, ""
     if is_enum(right) && get_type(left).kind == .UntypedSelector do return right, true, ""
 
-    if !is_untyped(left) && !is_untyped(right) && !(is_numeric(left) && is_numeric(right)) {
+    left_numeric := is_numeric(left) || get_type(left).kind == .Byte
+    right_numeric := is_numeric(right) || get_type(right).kind == .Byte
+    if !is_untyped(left) && !is_untyped(right) && !(left_numeric && right_numeric) {
         return 0, false, fmt.aprintf("{} and {} are different types.", tts(left), tts(right))
     }
-    if !is_numeric(left) {
+    if !left_numeric {
         compile_error(get_span(e1), "Expression is not numeric (got {})", tts(left))
     }
-    if !is_numeric(right) {
+    if !right_numeric {
         compile_error(get_span(e2), "Expression is not numeric (got {})", tts(right))
     }
 
@@ -1111,13 +1161,13 @@ binary_operand_type :: proc(kind: BinopKind, e1, e2: ExprId) -> (TypeId, bool, s
         return 0, false, fmt.aprintf("Can't use `%s` on %s and %s; convert one with cast.", ct_op_text(kind), tts(left), tts(right))
     }
     if !is_untyped(left) {
-        if is_integer(left) && get_type(right).kind == .UntypedFloat {
+        if (is_integer(left) || get_type(left).kind == .Byte) && get_type(right).kind == .UntypedFloat {
             return 0, false, fmt.aprintf("Can't use `%s` on %s and a float literal.", ct_op_text(kind), tts(left))
         }
         return left, true, ""
     }
     if !is_untyped(right) {
-        if is_integer(right) && get_type(left).kind == .UntypedFloat {
+        if (is_integer(right) || get_type(right).kind == .Byte) && get_type(left).kind == .UntypedFloat {
             return 0, false, fmt.aprintf("Can't use `%s` on a float literal and %s.", ct_op_text(kind), tts(right))
         }
         return right, true, ""
@@ -1132,7 +1182,7 @@ binary_operand_type :: proc(kind: BinopKind, e1, e2: ExprId) -> (TypeId, bool, s
 binop :: proc(kind: BinopKind, e1, e2: ExprId, loc := #caller_location) -> (TypeId, bool, string) {
     common, ok, msg := binary_operand_type(kind, e1, e2)
     if !ok do return 0, false, msg
-    if !can_binop(common, kind) {
+    if !tc_allows_binop(common, kind) {
         return 0, false, fmt.aprintf("Can't use `%s` on %s.", ct_op_text(kind), tts(common))
     }
     if is_enum(common) {
@@ -2081,7 +2131,6 @@ instantiate_aggregate :: proc(template: TypeId, args: []TypeId, span: Span) -> T
     set_aggregate_fields(get_type(id), fields)
     if aggregate_instantiation_depth == 1 {
         check_aggregate_cycle(id, span)
-        check_tagged_layout(id, span)
     }
     return id
 }
@@ -2309,3 +2358,4 @@ is_generated_c_name :: proc(name: string) -> bool {
     }
     return false
 }
+

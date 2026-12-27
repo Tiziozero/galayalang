@@ -1,0 +1,43 @@
+//--- string_lt
+// error: Can't use `<` on string
+fn main() { s := "a"; t := "b"; v := (true ? s : t) < t }
+
+//--- pointer_lt
+// error: Can't use `<` on ^i64
+fn main() { a := [2]i64{1,2}; v := &a[0] < &a[1] }
+
+//--- string_le
+// error: Can't use `<=` on string
+fn main() { s := "a"; t := "b"; v := (true ? s : t) <= t }
+
+//--- pointer_le
+// error: Can't use `<=` on ^i64
+fn main() { a := [2]i64{1,2}; v := &a[0] <= &a[1] }
+
+//--- string_gt
+// error: Can't use `>` on string
+fn main() { s := "a"; t := "b"; v := (true ? s : t) > t }
+
+//--- pointer_gt
+// error: Can't use `>` on ^i64
+fn main() { a := [2]i64{1,2}; v := &a[0] > &a[1] }
+
+//--- string_ge
+// error: Can't use `>=` on string
+fn main() { s := "a"; t := "b"; v := (true ? s : t) >= t }
+
+//--- pointer_ge
+// error: Can't use `>=` on ^i64
+fn main() { a := [2]i64{1,2}; v := &a[0] >= &a[1] }
+
+//--- still_resolve_or
+// error: Symbol "absent" doesn't exist
+fn main() { v := true || absent }
+
+//--- still_resolve_and
+// error: Symbol "absent" doesn't exist
+fn main() { v := false && absent }
+
+//--- still_resolve_ternary
+// error: Symbol "absent" doesn't exist
+fn main() { v := true ? 1 : absent }

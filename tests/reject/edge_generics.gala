@@ -1,0 +1,138 @@
+//--- local_pointer_array
+// error: Declare $T in a function input
+fn main() { v: ^[2]$T = 0 }
+
+//--- default_pointer_array
+// error: Default parameter "opt" cannot declare a type parameter
+fn probe(seed: i32, opt: ^[2]$T = 0) {}
+fn main() {}
+
+//--- return_pointer_array
+// error: Can't specify Generic Type in return type
+fn probe(seed: i32): ^[2]$T { return 0 }
+fn main() {}
+
+//--- local_slice_pointer
+// error: Declare $T in a function input
+fn main() { v: []^$T = 0 }
+
+//--- default_slice_pointer
+// error: Default parameter "opt" cannot declare a type parameter
+fn probe(seed: i32, opt: []^$T = 0) {}
+fn main() {}
+
+//--- return_slice_pointer
+// error: Can't specify Generic Type in return type
+fn probe(seed: i32): []^$T { return 0 }
+fn main() {}
+
+//--- local_array_slice
+// error: Declare $T in a function input
+fn main() { v: [1][]$T = 0 }
+
+//--- default_array_slice
+// error: Default parameter "opt" cannot declare a type parameter
+fn probe(seed: i32, opt: [1][]$T = 0) {}
+fn main() {}
+
+//--- return_array_slice
+// error: Can't specify Generic Type in return type
+fn probe(seed: i32): [1][]$T { return 0 }
+fn main() {}
+
+//--- local_inside_box
+// error: Declare $T in a function input
+struct Box::<$T> { item: T }
+fn main() { v: Box::<[]$T> = 0 }
+
+//--- default_inside_box
+// error: Default parameter "opt" cannot declare a type parameter
+struct Box::<$T> { item: T }
+fn probe(seed: i32, opt: Box::<[]$T> = 0) {}
+fn main() {}
+
+//--- return_inside_box
+// error: Can't specify Generic Type in return type
+struct Box::<$T> { item: T }
+fn probe(seed: i32): Box::<[]$T> { return 0 }
+fn main() {}
+
+//--- local_pointer_box
+// error: Declare $T in a function input
+struct Box::<$T> { item: T }
+fn main() { v: ^Box::<^$T> = 0 }
+
+//--- default_pointer_box
+// error: Default parameter "opt" cannot declare a type parameter
+struct Box::<$T> { item: T }
+fn probe(seed: i32, opt: ^Box::<^$T> = 0) {}
+fn main() {}
+
+//--- return_pointer_box
+// error: Can't specify Generic Type in return type
+struct Box::<$T> { item: T }
+fn probe(seed: i32): ^Box::<^$T> { return 0 }
+fn main() {}
+
+//--- same_width_signedness
+// error: previously bound
+fn second(a: $T, b: T): T { return b }
+fn main() { second(cast(i32)0, cast(u32)1) }
+
+//--- array_length
+// error: Fixed-array size
+fn take(v: [2]$T) {}
+fn main() { take([3]i32{1,2,3}) }
+
+//--- two_variadic_types
+// error: previously bound
+fn take(v: ..$T) {}
+fn main() { take(1, cast(i32)2, cast(i64)3) }
+
+//--- empty_variadic
+// error: Can't infer type argument
+fn take(v: ..$T) {}
+fn main() { take() }
+
+//--- callback_arity
+// error: Function type mismatch
+fn use(f: fn(x: $T): T) {}
+fn main() { use(fn(a: i32, b: i32): i32 => a + b) }
+
+//--- callback_return
+// error: Function return type mismatch
+fn use(f: fn(x: $T): T) {}
+fn main() { use(fn(a: i32): bool => true) }
+
+//--- callback_return_cannot_introduce
+// error: Declare $T in a function input
+fn run_once(f: fn(): $T): T { return f() }
+fn main() {}
+
+//--- partial_instance_value
+// error: needs all 2 type argument
+fn swap::<$T, $U>(x: T, y: U): U { return y }
+fn main() { v := swap::<i64> }
+
+//--- literal_nested_inferred
+// error: Function literals cannot declare type parameters
+fn main() { f := fn(a: []^$T): T => a[0]^ }
+
+//--- literal_nested_result
+// error: Can't specify Generic Type in return type
+fn main() { f := fn(): []$T { return []i32{} } }
+
+//--- alias_nested
+// error: Can't have generics in type aliases
+alias Rows = [2][]^$T
+fn main() {}
+
+//--- function_type_default
+// error: Function types can't have default parameters
+alias Handler = fn(x: i32 = 7): i32
+fn main() {}
+
+//--- callback_duplicate
+// error: Duplicate name "x"
+alias Handler = fn(x: i32, x: bool): i64
+fn main() {}

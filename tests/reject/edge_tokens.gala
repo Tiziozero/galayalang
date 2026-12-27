@@ -1,0 +1,59 @@
+//--- binary_prefix
+// error: expected binary digits
+fn main() { v := 0B }
+
+//--- binary_letter
+// error: invalid digit in binary literal
+fn main() { v := 0B101e2 }
+
+//--- binary_decimal_tail
+// error: invalid digit in binary literal
+fn main() { v := 0b11110002 }
+
+//--- hex_prefix
+// error: expected hexadecimal digits
+fn main() { v := 0X }
+
+//--- hex_letter
+// error: invalid digit in hexadecimal literal
+fn main() { v := 0xDEADg00d }
+
+//--- hex_no_digits
+// error: expected hexadecimal digits
+fn main() { v := 0xZZ }
+
+//--- hex_short
+// error: expected two hex digits
+fn main() { v := "end\xF" }
+
+//--- hex_non_digit
+// error: expected two hex digits
+fn main() { v := '\xFz' }
+
+//--- string_escape
+// error: unknown escape sequence
+fn main() { v := "\q" }
+
+//--- character_escape
+// error: unknown escape sequence
+fn main() { v := '\q' }
+
+//--- two_codepoints
+// error: a character literal holds one character
+fn main() { v := '🙂a' }
+
+//--- empty_after_comment
+// error: empty character literal
+fn main() { v := /**/'' }
+
+//--- quoted_comment
+// error: unterminated string literal
+fn main() { v := "// /* }
+
+//--- unclosed_block
+// error: unterminated block comment
+fn main() { v := 42 /** }
+
+//--- trailing_star
+// error: unterminated block comment
+fn main() { v := 42 /*/ }

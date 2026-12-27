@@ -42,4 +42,8 @@ fn main(): cint {
     println(nv^);
     return 0;
 }
+ARR :: [?]int{1, 2, 3, 4}
+fn smth() {
+    x := ARR
+}
 fn _main(): i32 { x := 1; @if(@size_of(x) == 8) { return 1 }; return 0 }

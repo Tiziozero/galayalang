@@ -1,0 +1,66 @@
+//--- cast
+// error: Call returns 2 values, expected 1
+fn pair(): i64, bool { return 7, true }
+fn main() { v := cast(i64)pair() }
+
+//--- argument
+// error: Call returns 2 values, expected 1
+fn pair(): i64, bool { return 7, true }
+fn consume(x: i64) {}
+fn main() { consume(pair()) }
+
+//--- array
+// error: Call returns 2 values, expected 1
+fn pair(): i64, bool { return 7, true }
+fn main() { v := [1]i64{pair()} }
+
+//--- arithmetic
+// error: Call returns 2 values, expected 1
+fn pair(): i64, bool { return 7, true }
+fn main() { v := 1 + pair() }
+
+//--- condition
+// error: Call returns 2 values, expected 1
+fn pair(): i64, bool { return 7, true }
+fn main() { if pair() {} }
+
+//--- ternary
+// error: Call returns 2 values, expected 1
+fn pair(): i64, bool { return 7, true }
+fn main() { v := false ? pair() : 0 }
+
+//--- index
+// error: Call returns 2 values, expected 1
+fn pair(): i64, bool { return 7, true }
+fn main() { v := [2]i64{}; x := v[pair()] }
+
+//--- reflection
+// error: Call returns 2 values, expected 1
+fn pair(): i64, bool { return 7, true }
+fn main() { v := @type_id(pair()) }
+
+//--- too_few_slots
+// error: Assignment has 2 targets but the expression provides 3 values
+fn triple(): i64, i64, i64 { return 1,2,3 }
+fn main() { _, _ := triple() }
+
+//--- discard_extra_slots
+// error: Assignment has 4 targets but the expression provides 2 values
+fn pair(): i64, bool { return 7, true }
+fn main() { a := 0; a, _, _, _ = pair() }
+
+//--- forward_reversed
+// error: Expected return values
+fn pair(): i64, bool { return 7, true }
+fn relay(): bool, i64 { return pair() }
+fn main() {}
+
+//--- wrong_arity
+// error: Got 2 return values
+fn triple(): i64, bool, i64 { return 1, true }
+fn main() {}
+
+//--- scalar_with_multiple
+// error: Got 2 return values
+fn single(): i64 { return 1, 2 }
+fn main() {}

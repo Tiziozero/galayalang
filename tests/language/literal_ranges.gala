@@ -1,5 +1,4 @@
-// OPUS-5.5: new test. Integer literals at the edges of their types are
-// accepted; a whole constant expression is checked, not each literal in it.
+// Integer endpoints, casts and literal arithmetic.
 import "tests/support/check.gala"
 
 fn main(): i32 {

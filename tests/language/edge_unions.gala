@@ -1,0 +1,65 @@
+//--- raw_alias
+union Cell::<$T> { data: T, flag: bool }
+alias ByteCell = Cell::<u8>
+fn main(): i32 {
+    c := Cell::<u8>{data = 12}
+    if @type_id(c) != @type_id(ByteCell) || @type_id(c) == @type_id(Cell::<i8>) { return 1 }
+    return 0
+}
+
+//--- tagged_alias
+union Cell::<$T> tagged { data: T, flag: bool }
+alias ByteCell = Cell::<u8>
+fn main(): i32 {
+    c := Cell::<u8>{data = 12}
+    if @type_id(c) != @type_id(ByteCell) || @type_id(c) == @type_id(Cell::<i8>) { return 1 }
+    return 0
+}
+
+//--- same_payload_different_tags
+union Choice::<$T> tagged { left: T, right: T }
+fn main(): i32 {
+    c := Choice::<i64>{left = 8}
+    v, ok := c.right
+    if ok || v != 0 || c != .left { return 1 }
+    c = Choice::<i64>{right = 9}
+    v, ok = c.right
+    if !ok || v != 9 || c == .left { return 2 }
+    return 0
+}
+
+//--- copy_retains_tag
+union Choice::<$T> tagged { left: T, right: T }
+fn main(): i32 {
+    c := Choice::<i64>{left = 8}
+    d := c
+    c = Choice::<i64>{right = 7}
+    v, ok := d.left
+    if !ok || v != 8 || c != .right { return 1 }
+    return 0
+}
+
+//--- switch_payload_reuse
+union Choice::<$T> tagged { left: T, right: T }
+fn choose(c: Choice::<$T>): T {
+    switch payload := c {
+    case .left: return payload
+    case .right: return -payload
+    }
+    return 0
+}
+fn main(): i32 {
+    c := Choice::<i64>{left = 8}
+    if choose(c) != 8 || choose(Choice::<i64>{right = 9}) != -9 { return 1 }
+    return 0
+}
+
+//--- raw_of_tagged
+union Choice::<$T> tagged { left: T, right: T }
+union Envelope::<$T> { choice: Choice::<T>, flag: bool }
+fn main(): i32 {
+    v := Envelope::<i64>{choice = Choice::<i64>{right = 7}}
+    x, ok := v.choice.right
+    if !ok || x != 7 { return 1 }
+    return 0
+}

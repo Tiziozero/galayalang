@@ -83,8 +83,7 @@ Deref :: struct { expr: ExprId }
 Cast :: struct {
     to:     TypeSpecifier,
     target: ExprId,
-    // OPUS-5.6: made by the parser for `NAME : T : value`. Follows the rules of
-    // `x: T = value` (300 doesn't fit u8, 3.7 isn't an i64), not those of cast.
+    // A typed constant (NAME : T : value) uses assignment rules, including integer truncation.
     coerce: bool,
 }
 Transmute :: struct {

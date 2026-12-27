@@ -1,0 +1,47 @@
+//--- break_literal_boundary
+// error: `break` outside of a loop
+fn main() { while true { f := fn() { break }; break } }
+
+//--- break_expired_label
+// error: No enclosing statement has label
+fn main() { 'old for n in 1 { break }; while true { break 'old } }
+
+//--- break_after_loop
+// error: `break` outside of a loop
+fn main() { for n in 1 { break }; if true { break } }
+
+//--- continue_literal_boundary
+// error: `continue` outside of a loop
+fn main() { while true { f := fn() { continue }; break } }
+
+//--- continue_expired_label
+// error: No enclosing statement has label
+fn main() { 'old for n in 1 { break }; while true { continue 'old } }
+
+//--- continue_after_loop
+// error: `continue` outside of a loop
+fn main() { for n in 1 { break }; if true { continue } }
+
+//--- continue_outer_condition
+// error: the target must be a loop
+fn main() { 'guard if true { while true { continue 'guard } } }
+
+//--- literal_partial_return
+// error: not every path returns
+fn main() { f := fn(flag: bool): i32 { if flag { return 1 } } }
+
+//--- inner_return_is_not_outer
+// error: not every path returns
+fn probe(): i64 { f := fn(): bool { return true } }
+fn main() {}
+
+//--- generic_missing_fallback
+// error: not every path returns
+fn probe(v: $T, flag: bool): T { if flag { return v } }
+fn invoke() { probe(1, true) }
+fn main() {}
+
+//--- switch_no_default
+// error: not every path returns
+fn probe(v: i64): i64 { switch v { case 1: return 1; case 2: return 2 } }
+fn main() {}

@@ -1,0 +1,49 @@
+//--- escaped_loop_local
+// error: Symbol "x" doesn't exist
+fn main() { for n in 2 { x := n }; y := x }
+
+//--- sibling
+// error: Symbol "x" doesn't exist
+fn main() { if true { x := 1 } else { y := x } }
+
+//--- lambda
+// error: Symbol "x" doesn't exist
+fn main() { f := fn(x: i64): i64 => x; y := x }
+
+//--- capture
+// error: Symbol "x" doesn't exist
+fn main() { x := 7; f := fn(): i64 => x }
+
+//--- shadow_loop_counter
+// error: "x" is already declared
+fn main() { x := 1; for x in 2 {} }
+
+//--- unpack
+// error: "x" is already declared
+fn pair(): i64, bool { return 7, true }
+fn main() { x := 1; x, b := pair() }
+
+//--- sibling_block
+// error: "x" is already declared
+fn main() { x := 1; if true { x := 3 } }
+
+//--- inner_default
+// error: "x" is already declared
+fn pick(x := 0) { if true { x := 1 } }
+fn main() {}
+
+//--- duplicate_struct_field
+// error: Duplicate field "x"
+struct Pair { x: i32, y: i64, x: bool }
+fn main() {}
+
+//--- mutual_value_cycle
+// error: Recursive by-value
+struct A { b: B }
+struct B { a: A }
+fn main() {}
+
+//--- array_value_cycle
+// error: Recursive by-value
+struct Node { kids: [2]Node }
+fn main() {}

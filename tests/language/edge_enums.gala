@@ -1,0 +1,24 @@
+//--- last_implicit_value
+enum Mode: u8 { idle, busy = 254, done }
+fn main(): i32 {
+    m: Mode = .done
+    if cast(u8)m != 255 { return 1 }
+    return 0
+}
+
+//--- contextual_branches
+enum Mode: u8 { idle, busy = 254, done }
+fn main(): i32 {
+    flag := false
+    m: Mode = flag ? .idle : .busy
+    if m != .busy { return 1 }
+    return 0
+}
+
+//--- array_of_selectors
+enum Mode: u8 { idle, busy = 254, done }
+fn main(): i32 {
+    v := [2]Mode{.idle, .done}
+    if v[0] != Mode.idle || v[1] != Mode.done { return 1 }
+    return 0
+}

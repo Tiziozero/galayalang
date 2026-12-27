@@ -392,11 +392,9 @@ repr_type :: proc(t: TypeId) -> TypeId {
     return t
 }
 
-// negative values go through Neg, same as `-1` does everywhere else,
-// so the backend never sees a "negative" IRIntLit
+// Enum values already have the bit pattern of their backing type.
 enum_const :: proc(ty: IRTypeId, v: i64) -> IRExpr {
-    if v >= 0 do return int_lit(ty, u64(v))
-    return IRExpr{ty, IRUnary{.Neg, new_expr_from(int_lit(ty, u64(-v)))}}
+    return int_lit(ty, u64(v))
 }
 
 // Variadics depend on the calling convention:
@@ -1369,8 +1367,8 @@ lower_expr :: proc(fb: ^FnBuilder, id: ExprId) -> IRExpr {
             v, _ := strconv.parse_f64(e.text)
             return IRExpr{ty, IRFloatLit{v}}
         }
-        v, _ := strconv.parse_u64_maybe_prefixed(e.text)
-        return IRExpr{ty, IRIntLit{v}}
+        n, _ := parse_integer_literal(e.text)
+        return int_lit(ty, u64(n))
 
     case BoolLitTrue:  return IRExpr{ty, IRBoolLit{true}}
     case BoolLitFalse: return IRExpr{ty, IRBoolLit{false}}
@@ -1380,6 +1378,10 @@ lower_expr :: proc(fb: ^FnBuilder, id: ExprId) -> IRExpr {
         return lower_symbol(fb, id, ty)
 
     case Binop:
+        // Narrow a literal expression once, after its arithmetic (e.g. 300 / 2).
+        if is_integer(gt) || is_byte_like(gt) {
+            if n, known := const_int(id); known do return int_lit(ty, u64(n))
+        }
         return lower_binop(fb, e, ty)
 
     case UnNegative:

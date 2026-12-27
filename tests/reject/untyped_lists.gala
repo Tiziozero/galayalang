@@ -8,10 +8,6 @@ fn main() { a: [2]i64 = { 1, 2, 3 } }
 // error: Element 1: Can't use untyped float as i64
 fn main() { a: [2]i64 = { 1, 2.5 } }
 
-//--- element_out_of_range
-// error: 300 doesn't fit in u8
-fn main() { a: []u8 = { 300 } }
-
 //--- named_elements
 // error: Array elements don't have names
 fn main() { a: [2]i64 = { x = 1, y = 2 } }

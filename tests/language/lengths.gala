@@ -1,5 +1,4 @@
-// OPUS-5.6: new test. len() fits i64 and u64. Smaller integers need a cast, unless
-// the length is known while compiling.
+// Both known and runtime lengths take the requested numeric type.
 import "tests/support/check.gala"
 
 fn main(): i32 {

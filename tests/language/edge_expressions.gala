@@ -1,0 +1,59 @@
+//--- skip_branch
+calls := 0
+fn tick(): i64 { calls += 1; return calls }
+fn main(): i32 {
+    n := 4
+    v := n > 2 ? tick() : tick() + tick()
+    if calls != 1 || v != 1 { return 1 }
+    return 0
+}
+
+//--- short_circuit
+calls := 0
+fn tick(): i64 { calls += 1; return calls }
+fn main(): i32 {
+    flag := false
+    if flag && tick() > 0 { return 1 }
+    if !flag || tick() > 0 { flag = true }
+    if calls != 0 || !flag { return 2 }
+    return 0
+}
+
+//--- nested_call_order
+calls := 0
+fn tick(): i64 { calls += 1; return calls }
+fn delta(a, b: i64): i64 { return a - b }
+fn main(): i32 {
+    v := delta(tick(), delta(tick(), tick()))
+    if v != 2 || calls != 3 { return 1 }
+    return 0
+}
+
+//--- compound_index_once
+calls := 0
+fn tick(): i64 { calls += 1; return calls }
+fn main(): i32 {
+    a := [4]i64{0, 4, 5, 6}
+    a[tick()] += tick()
+    if calls != 2 || a[1] != 6 || a[2] != 5 { return 1 }
+    return 0
+}
+
+//--- switch_once
+calls := 0
+fn tick(): i64 { calls += 1; return calls }
+fn main(): i32 {
+    n := 0
+    switch tick() { case 2: n = 20; case 1: n = 10; case: n = 30 }
+    if calls != 1 || n != 10 { return 1 }
+    return 0
+}
+
+//--- pointer_identity
+fn main(): i32 {
+    a, b := 2, 2
+    p := &a
+    q := &b
+    if p == q || p != &a || p^ != q^ { return 1 }
+    return 0
+}

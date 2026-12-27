@@ -1,0 +1,85 @@
+// The compiler must accept each function. Never execute the invalid operation.
+
+//--- index_too_large
+fn not_called() { a := [3]i64{1, 2, 3}; a[7] = 5 }
+fn main(): i32 { return 0 }
+
+//--- negative_index
+fn not_called() { a := [3]i64{1, 2, 3}; x := a[-1] }
+fn main(): i32 { return 0 }
+
+//--- slice_past_the_end
+fn not_called() { a := [3]i64{1, 2, 3}; x := a[1:4] }
+fn main(): i32 { return 0 }
+
+//--- slice_backwards
+fn not_called() { a := [3]i64{1, 2, 3}; x := a[2:1] }
+fn main(): i32 { return 0 }
+
+//--- index_equal_length
+fn not_called() { a := [3]i64{1, 2, 3}; v := a[3] }
+fn main(): i32 { return 0 }
+
+//--- folded_negative
+fn not_called() { a := [3]i64{1, 2, 3}; v := a[2 - 3] }
+fn main(): i32 { return 0 }
+
+//--- folded_end
+fn not_called() { a := [3]i64{1, 2, 3}; v := a[1 + 2] }
+fn main(): i32 { return 0 }
+
+//--- past_start
+fn not_called() { a := [3]i64{1, 2, 3}; v := a[4:] }
+fn main(): i32 { return 0 }
+
+//--- past_end
+fn not_called() { a := [3]i64{1, 2, 3}; v := a[:2 * 2] }
+fn main(): i32 { return 0 }
+
+//--- negative_start
+fn not_called() { a := [3]i64{1, 2, 3}; v := a[-1:2] }
+fn main(): i32 { return 0 }
+
+//--- negative_end
+fn not_called() { a := [3]i64{1, 2, 3}; v := a[:-1] }
+fn main(): i32 { return 0 }
+
+//--- reversed
+fn not_called() { a := [3]i64{1, 2, 3}; v := a[3:1 + 1] }
+fn main(): i32 { return 0 }
+
+//--- nested_write
+fn not_called() { a := [2][2]i32{}; a[1][2] = 4 }
+fn main(): i32 { return 0 }
+
+//--- pointer_index
+fn not_called() { a := [3]i64{1, 2, 3}; p := &a; v := p^[3] }
+fn main(): i32 { return 0 }
+
+//--- through_alias
+alias Row = [2]i32
+fn not_called() { v: Row = {1,2}; v[2] += 3 }
+fn main(): i32 { return 0 }
+
+//--- constant_division_by_zero
+fn not_called(): i32 {
+    bad := 10 / 0
+    return 0
+}
+fn main(): i32 { return 0 }
+
+//--- large_shift
+fn not_called(): i64 { return 1 << 70 }
+fn main(): i32 { return 0 }
+
+//--- negative_shift
+fn not_called(): i64 { return 1 >> -1 }
+fn main(): i32 { return 0 }
+
+//--- remainder_by_zero
+fn not_called(): i64 { return 10 % 0 }
+fn main(): i32 { return 0 }
+
+//--- typed_division_by_zero
+fn not_called(): u8 { return cast(u8)10 / 256 }
+fn main(): i32 { return 0 }

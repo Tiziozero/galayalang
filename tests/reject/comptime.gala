@@ -104,3 +104,19 @@ fn main() { @if(true || missing_operand) { return } }
 //--- skipped_operand_still_needs_a_bool
 // error: different types
 fn main() { @if(false && "wrong") { return } }
+
+//--- required_invalid_index
+// error: Index or bound 3 is out of range
+fn main() { @assert("abc"[3] == 0) }
+
+//--- required_reversed_slice
+// error: Slice start exceeds its end
+fn main() { @assert(len("abc"[2:1]) == 0) }
+
+//--- required_remainder_by_zero
+// error: Division by zero
+fn main() { @assert(4 % 0 == 1) }
+
+//--- required_typed_shift
+// error: Shift count 8 is out of range
+fn main() { @assert(cast(u8)1 << 8 == 0) }

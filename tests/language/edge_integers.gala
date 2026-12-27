@@ -1,0 +1,121 @@
+//--- i8_endpoints
+fn main(): i32 {
+    low: i8 = -128
+    high: i8 = 127
+    bits: i8 = 0x7f
+    if high != bits || low >= high { return 1 }
+    if low != -128 || high != 127 { return 2 }
+    return 0
+}
+
+//--- i8_fold_before_narrowing
+fn main(): i32 {
+    v: i8 = (128 * 2) / 2 - 1
+    if v != 127 { return 1 }
+    return 0
+}
+
+//--- u8_endpoints
+fn main(): i32 {
+    low: u8 = 0
+    high: u8 = 255
+    bits: u8 = 0xff
+    if high != bits || low >= high { return 1 }
+    if low != 0 || high != 255 { return 2 }
+    return 0
+}
+
+//--- u8_fold_before_narrowing
+fn main(): i32 {
+    v: u8 = (256 * 2) / 2 - 1
+    if v != 255 { return 1 }
+    return 0
+}
+
+//--- i16_endpoints
+fn main(): i32 {
+    low: i16 = -32768
+    high: i16 = 32767
+    bits: i16 = 0x7fff
+    if high != bits || low >= high { return 1 }
+    if low != -32768 || high != 32767 { return 2 }
+    return 0
+}
+
+//--- i16_fold_before_narrowing
+fn main(): i32 {
+    v: i16 = (32768 * 2) / 2 - 1
+    if v != 32767 { return 1 }
+    return 0
+}
+
+//--- u16_endpoints
+fn main(): i32 {
+    low: u16 = 0
+    high: u16 = 65535
+    bits: u16 = 0xffff
+    if high != bits || low >= high { return 1 }
+    if low != 0 || high != 65535 { return 2 }
+    return 0
+}
+
+//--- u16_fold_before_narrowing
+fn main(): i32 {
+    v: u16 = (65536 * 2) / 2 - 1
+    if v != 65535 { return 1 }
+    return 0
+}
+
+//--- i32_endpoints
+fn main(): i32 {
+    low: i32 = -2147483648
+    high: i32 = 2147483647
+    bits: i32 = 0x7fffffff
+    if high != bits || low >= high { return 1 }
+    if low != -2147483648 || high != 2147483647 { return 2 }
+    return 0
+}
+
+//--- i32_fold_before_narrowing
+fn main(): i32 {
+    v: i32 = (2147483648 * 2) / 2 - 1
+    if v != 2147483647 { return 1 }
+    return 0
+}
+
+//--- u32_endpoints
+fn main(): i32 {
+    low: u32 = 0
+    high: u32 = 4294967295
+    bits: u32 = 0xffffffff
+    if high != bits || low >= high { return 1 }
+    if low != 0 || high != 4294967295 { return 2 }
+    return 0
+}
+
+//--- u32_fold_before_narrowing
+fn main(): i32 {
+    v: u32 = (4294967296 * 2) / 2 - 1
+    if v != 4294967295 { return 1 }
+    return 0
+}
+
+//--- i64_endpoints
+fn main(): i32 {
+    low: i64 = -9223372036854775808
+    high: i64 = 9223372036854775807
+    bits: i64 = 0x7fffffffffffffff
+    if high != bits || low >= high { return 1 }
+    if low != -9223372036854775808 || high != 9223372036854775807 { return 2 }
+    return 0
+}
+
+//--- u64_endpoints
+fn main(): i32 {
+    low: u64 = 0
+    high: u64 = 18446744073709551615
+    bits: u64 = 0xffffffffffffffff
+    if high != bits || low >= high { return 1 }
+    if low != 0 || high != 18446744073709551615 { return 2 }
+    return 0
+}

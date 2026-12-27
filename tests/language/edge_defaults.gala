@@ -1,0 +1,75 @@
+//--- inferred_integer
+fn smth(count := 1): i64 { return count }
+fn main(): i32 {
+    if smth() != 1 || @type_id(smth()) != @type_id(i64) { return 1 }
+    return 0
+}
+
+//--- alternating_instances
+fn pick(seed: $T, count: T = 1): T { return count }
+fn main(): i32 {
+    a: u8 = pick(cast(u8)0)
+    b: i64 = pick(cast(i64)0, count = 400)
+    c: i8 = pick(cast(i8)0, -128)
+    d: u8 = pick(cast(u8)0)
+    if a != 1 || b != 400 || c != -128 || d != 1 { return 1 }
+    return 0
+}
+
+//--- variadic_binding
+fn pick(xs: ..$T, count: T = 1): T { return count }
+fn main(): i32 {
+    a: u8 = pick(cast(u8)7, 2)
+    b: i32 = pick(cast(i32)8, count = -4)
+    if a != 1 || b != -4 { return 1 }
+    return 0
+}
+
+//--- side_effect_only_when_omitted
+calls := 0
+fn tick(): i64 { calls += 1; return calls }
+fn pick(seed: $T, n := tick()): i64 { return n }
+fn main(): i32 {
+    a := pick(1)
+    b := pick(false, n = 90)
+    c := pick(true)
+    d := pick(1)
+    if a != 1 || b != 90 || c != 2 || d != 3 || calls != 3 { return 1 }
+    return 0
+}
+
+//--- reordered_overrides
+fn digits(a: i64, b := 2, c := 3): i64 { return a*100 + b*10 + c }
+fn main(): i32 {
+    if digits(1, c = 9, b = 8) != 189 { return 1 }
+    if digits(1, c = 7) != 127 || digits(1) != 123 { return 2 }
+    return 0
+}
+
+//--- alias_binding
+alias Octet = u8
+fn pick(seed: $T, count: T = 1): T { return count }
+fn main(): i32 {
+    v: Octet = pick(cast(Octet)0)
+    if v != 1 || @type_id(v) != @type_id(u8) { return 1 }
+    return 0
+}
+
+//--- dependent_array
+fn head(seed: $T, data: [2]T = {1, 2}): T { return data[0] }
+fn main(): i32 {
+    a: i32 = head(cast(i32)0)
+    b: u8 = head(cast(u8)0, data = [2]u8{9, 3})
+    if a != 1 || b != 9 { return 1 }
+    return 0
+}
+
+//--- variadic_default_truncation
+fn pick(xs: ..$T, count: T = 300): T { return count }
+fn main(): i32 {
+    a := pick(cast(u8)1)
+    b := pick(cast(i32)2)
+    c := pick(cast(u8)3, count = 257)
+    if a != 44 || b != 300 || c != 1 { return 1 }
+    return 0
+}

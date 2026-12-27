@@ -321,6 +321,10 @@ ct_interpret :: proc(id: ExprId) -> (CtValue, CtError) {
         if !is_enum(t) do return ct_fail(id, "Expected an enum type for .%s.", e.field)
         return ct_select(id, t, e.field)
     case Binop:
+        // Match lowering: a literal expression gets its width after the arithmetic.
+        if is_integer(t) || is_byte_like(t) {
+            if n, known := const_int(id); known do return ct_number(id, const_untyped_int(n))
+        }
         l, err := ct_interpret(e.left)
         if err.msg != "" do return nil, err
         if e.kind == .LogicalAnd || e.kind == .LogicalOr {
@@ -340,10 +344,6 @@ ct_interpret :: proc(id: ExprId) -> (CtValue, CtError) {
         if err.msg != "" do return nil, err
         return ct_bool(!b), {}
     case UnNegative:
-        // The magnitude of a signed minimum is one above its positive limit.
-        if _, number := get_expr(e.expr).(Number); number {
-            if l, valid := const_literal(id); valid do return ct_number(id, l)
-        }
         v, err := ct_interpret(e.expr)
         if err.msg != "" do return nil, err
         lit, ok := v.(ConstLit)
@@ -431,8 +431,8 @@ ct_early_eval :: proc(env: CtEnv, id: ExprId) -> (CtValue, CtError) {
             if !ok do return ct_fail(id, "Invalid number %s.", e.text)
             return ConstLit{value = f}, {} // OPUS-5.6: a ConstLit
         }
-        n, ok := parse_integer_literal_exact(e.text) // OPUS-5.6: + _exact, up to u64
-        if !ok do return ct_fail(id, "Integer %s is too large or not valid.", e.text)
+        n, ok := parse_integer_literal(e.text)
+        if !ok do return ct_fail(id, "Invalid integer %s.", e.text)
         return const_untyped_int(n), {}
     case String:           return ConstLit{value = e.s}, {}
     case BoolLitTrue:      return ct_bool(true), {}
@@ -865,7 +865,7 @@ ct_check_assert :: proc(env: CtEnv, a: ComptimeAssert, span: Span) {
 // sum has the same type and the same value in both:
 //   - an untyped number takes the type of the typed one next to it
 //   - two different types don't mix
-//   - a result outside its type is an error (300 for a u8), it doesn't wrap
+//   - typed integer results wrap to their storage width
 
 ConstLit :: struct {
     value: union { i128, f64, bool, string },
@@ -894,27 +894,23 @@ const_is_inexact :: proc(l: ConstLit) -> bool {
     return is_int && !l.typed && f64(n) != l.real
 }
 
-// Is the value inside its type? `why` is empty when it is.
+// Keep the same low bits as the backend, then interpret the sign bit.
+truncate_integer :: proc(value: i128, t: TypeId) -> i128 {
+    modulus := i128(1) << uint(type_size(t) * 8)
+    low := value & (modulus - 1)
+    if is_integer_signed(t) && low >= modulus / 2 do return low - modulus
+    return low
+}
+
 @(private="file")
-const_checked :: proc(l: ConstLit) -> (lit: ConstLit, why: string) {
+const_typed_value :: proc(l: ConstLit) -> ConstLit {
+    if !l.typed do return l
     l := l
     #partial switch v in l.value {
-    case i128:
-        if !l.typed {
-            if abs(v) > i128(1) << 100 do return l, "Integer constant is too large."
-            return l, ""
-        }
-        lo, hi, _ := integer_type_range(l.type)
-        if v < lo || v > hi {
-            why = fmt.aprintf("%v doesn't fit in %s (%v to %v).", v, tts(l.type), lo, hi)
-            const_overflow = why
-        }
-    case f64:
-        if l.typed && get_type(l.type).kind == .Flt32 do l.value = f64(f32(v))
-        r := l.value.(f64)
-        if r - r != 0 do return l, "The result is not a finite number."
+    case i128: l.value = truncate_integer(v, l.type)
+    case f64:  if get_type(l.type).kind == .Flt32 do l.value = f64(f32(v))
     }
-    return l, why
+    return l
 }
 
 const_negate :: proc(l: ConstLit) -> (ConstLit, string) {
@@ -924,7 +920,7 @@ const_negate :: proc(l: ConstLit) -> (ConstLit, string) {
     case f64:  l.value = -v
     case:      return l, fmt.aprintf("Can't negate %s.", const_kind_name(l))
     }
-    return const_checked(l)
+    return const_typed_value(l), ""
 }
 
 // `x: T = l`
@@ -934,18 +930,18 @@ const_coerce :: proc(l: ConstLit, to: TypeId) -> (ConstLit, string) {
         if l.type == to do return l, ""
         return l, fmt.aprintf("Types %s and %s don't match.", tts(l.type), tts(to))
     }
-    _, _, to_int := integer_type_range(to)
+    to_int := is_integer(to) || is_byte_like(to)
     switch _ in l.value {
     case i128:
         if is_float(to) do l.value = l.real
         if to_int || is_float(to) {
             l.type, l.typed = to, true
-            return const_checked(l)
+            return const_typed_value(l), ""
         }
     case f64:
         if is_float(to) {
             l.type, l.typed = to, true
-            return const_checked(l)
+            return const_typed_value(l), ""
         }
     case bool:   if is_bool(to) do return l, ""
     case string: if get_type(to).kind == .String do return l, ""
@@ -953,30 +949,24 @@ const_coerce :: proc(l: ConstLit, to: TypeId) -> (ConstLit, string) {
     return l, fmt.aprintf("Can't use %s as a constant of type %s.", const_kind_name(l), tts(to))
 }
 
-// `cast(to) l`. A typed integer is cut down to the new size, as at run time. A
-// plain literal has to fit: `cast(u8)300` is an error there too.
+// Casts can also convert between concrete numeric types.
 const_cast :: proc(l: ConstLit, to: TypeId) -> (ConstLit, string) {
-    _, _, to_int := integer_type_range(to)
+    result := ConstLit{type = to, typed = true}
     #partial switch v in l.value {
     case i128:
         if !l.typed do return const_coerce(l, to)
-        if is_float(to) do return const_checked(ConstLit{value = f64(v), type = to, typed = true})
-        if to_int {
-            bits := uint(type_size(to) * 8)
-            cut := v & (i128(1) << bits - 1)
-            if is_integer_signed(to) && (cut >> (bits - 1)) & 1 == 1 do cut -= i128(1) << bits
-            return ConstLit{value = cut, type = to, typed = true}, ""
-        }
+        if is_float(to) do result.value = f64(v)
+        else do result.value = v
     case f64:
-        if is_float(to) do return const_checked(ConstLit{value = v, type = to, typed = true})
-        if to_int {
-            if abs(v) > 1e30 do return l, fmt.aprintf("%v doesn't fit in %s.", v, tts(to))
-            return const_checked(ConstLit{value = i128(v), type = to, typed = true})
-        }
-    case: // the same type is fine
+        if is_float(to) do result.value = v
+        else do result.value = i128(v)
+    case:
         return const_coerce(l, to)
     }
-    return l, fmt.aprintf("cast at compile time only converts between numbers (got %s to %s).", const_kind_name(l), tts(to))
+    if !is_numeric_typed(to) {
+        return l, fmt.aprintf("cast at compile time only converts between numbers (got %s to %s).", const_kind_name(l), tts(to))
+    }
+    return const_typed_value(result), ""
 }
 
 const_binop :: proc(op: BinopKind, left, right: ConstLit) -> (lit: ConstLit, why: string) {
@@ -1029,7 +1019,7 @@ const_binop :: proc(op: BinopKind, left, right: ConstLit) -> (lit: ConstLit, why
             a.value = x / y
         case: return a, fmt.aprintf("Can't use %s on floats.", ct_op_text(op))
         }
-        return const_checked(a)
+        return const_typed_value(a), ""
     case i128:
         y, same := b.value.(i128)
         if !same do break
@@ -1038,37 +1028,36 @@ const_binop :: proc(op: BinopKind, left, right: ConstLit) -> (lit: ConstLit, why
         #partial switch op {
         case .Addition:    a.value, a.real, whole = x + y, a.real + b.real, false
         case .Subtraction: a.value, a.real, whole = x - y, a.real - b.real, false
-        case .Multiply:
-            if x != 0 && abs(y) > (i128(1) << 100) / abs(x) do return a, "Integer constant is too large."
-            a.value, a.real, whole = x * y, a.real * b.real, false
+        case .Multiply:    a.value, a.real, whole = x * y, a.real * b.real, false
         case .Divide, .Modulo:
             if y == 0 do return a, "Division by zero."
-            if op == .Divide do a.value, a.real, whole = x / y, a.real / b.real, false
-            else do a.value = x % y
+            // The one signed division that cannot be evaluated by the host.
+            if x == min(i128) && y == -1 {
+                a.value = x if op == .Divide else i128(0)
+            } else if op == .Divide {
+                a.value, a.real, whole = x / y, a.real / b.real, false
+            } else {
+                a.value = x % y
+            }
         case .BitAnd: a.value = x & y
         case .BitOr:  a.value = x | y
         case .BitXor: a.value = x ~ y
         case .ShiftLeft, .ShiftRight:
-            if y < 0 || y >= 64 do return a, fmt.aprintf("Shift count %v is out of range (0 to 63).", y)
-            if op == .ShiftLeft && abs(x) > (i128(1) << 100) >> u64(y) do return a, "Integer constant is too large."
+            bits := 8 * type_size(a.type) if a.typed else 64
+            if y < 0 || y >= i128(bits) do return a, fmt.aprintf("Shift count %v is out of range (0 to %d).", y, bits - 1)
             a.value = x << u64(y) if op == .ShiftLeft else x >> u64(y)
         case: return a, mismatch(op, a, b)
         }
         if whole do a.real = f64(a.value.(i128))
-        return const_checked(a)
+        return const_typed_value(a), ""
     }
     return a, mismatch(op, a, b)
 }
 
 // ---- constants in resolved code ----
 //
-// const_literal works out a resolved expression that comes down to one number,
-// bool or string. ok is false when there is no such literal, or when the
-// expression is wrong. The caller then keeps the expression, and the checker
-// reports what is wrong with it.
-
-// Set when const_literal gave up because a typed number left its type's range.
-const_overflow: string
+// Folding is optional. If an operation cannot be evaluated, leave it to
+// runtime. Only a caller that needs a compile-time value reports the error.
 
 // The value of an integer expression, when it is known while compiling.
 const_int :: proc(id: ExprId) -> (i128, bool) {
@@ -1085,7 +1074,7 @@ const_literal :: proc(id: ExprId) -> (lit: ConstLit, ok: bool) {
             f := strconv.parse_f64(e.text) or_return
             return ConstLit{value = f}, true
         }
-        n := parse_integer_literal_exact(e.text) or_return
+        n := parse_integer_literal(e.text) or_return
         return const_untyped_int(n), true
     case String:       return ConstLit{value = e.s}, true
     case BoolLitTrue:  return ConstLit{value = true}, true
@@ -1150,11 +1139,12 @@ const_literal_expr :: proc(l: ConstLit, span: Span) -> (id: ExprId, made: bool) 
     case string:
         return add_expr(String{v}, span), true
     case i128:
+        if v < -i128(max(u64)) || v > i128(max(u64)) do return 0, false
         n := abs(v)
-        if n > i128(max(u64)) do return 0, false
         id = add_expr(Number{fmt.aprintf("%d", u64(n))}, span)
         if v < 0 do id = add_expr(UnNegative{id}, span)
     case f64:
+        if v - v != 0 do return 0, false // No source spelling for NaN or infinity.
         text := fmt.aprintf("%v", abs(v))
         if !is_float_literal(text) { // 100 -> 100.0, 1e+30 -> 1.0e+30
             at := strings.index_byte(text, 'e')

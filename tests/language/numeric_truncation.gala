@@ -1,0 +1,531 @@
+// Integer values keep the low bits of the destination.
+
+//--- i8_below
+fn main(): i32 {
+    value: i8 = -129
+    if value != 127 { return 1 }
+    return 0
+}
+
+//--- i8_above
+fn main(): i32 {
+    value: i8 = 128
+    if value != -128 { return 1 }
+    return 0
+}
+
+//--- i8_folded_overflow
+LIMIT : i8 : 127 + 1
+fn main(): i32 {
+    if LIMIT != -128 { return 1 }
+    return 0
+}
+
+//--- u8_below
+fn main(): i32 {
+    value: u8 = -1
+    if value != 255 { return 1 }
+    return 0
+}
+
+//--- u8_above
+fn main(): i32 {
+    value: u8 = 256
+    if value != 0 { return 1 }
+    return 0
+}
+
+//--- u8_folded_overflow
+LIMIT : u8 : 255 + 1
+fn main(): i32 {
+    if LIMIT != 0 { return 1 }
+    return 0
+}
+
+//--- i16_below
+fn main(): i32 {
+    value: i16 = -32769
+    if value != 32767 { return 1 }
+    return 0
+}
+
+//--- i16_above
+fn main(): i32 {
+    value: i16 = 32768
+    if value != -32768 { return 1 }
+    return 0
+}
+
+//--- i16_folded_overflow
+LIMIT : i16 : 32767 + 1
+fn main(): i32 {
+    if LIMIT != -32768 { return 1 }
+    return 0
+}
+
+//--- u16_below
+fn main(): i32 {
+    value: u16 = -1
+    if value != 65535 { return 1 }
+    return 0
+}
+
+//--- u16_above
+fn main(): i32 {
+    value: u16 = 65536
+    if value != 0 { return 1 }
+    return 0
+}
+
+//--- u16_folded_overflow
+LIMIT : u16 : 65535 + 1
+fn main(): i32 {
+    if LIMIT != 0 { return 1 }
+    return 0
+}
+
+//--- i32_below
+fn main(): i32 {
+    value: i32 = -2147483649
+    if value != 2147483647 { return 1 }
+    return 0
+}
+
+//--- i32_above
+fn main(): i32 {
+    value: i32 = 2147483648
+    if value != -2147483648 { return 1 }
+    return 0
+}
+
+//--- i32_folded_overflow
+LIMIT : i32 : 2147483647 + 1
+fn main(): i32 {
+    if LIMIT != -2147483648 { return 1 }
+    return 0
+}
+
+//--- u32_below
+fn main(): i32 {
+    value: u32 = -1
+    if value != 4294967295 { return 1 }
+    return 0
+}
+
+//--- u32_above
+fn main(): i32 {
+    value: u32 = 4294967296
+    if value != 0 { return 1 }
+    return 0
+}
+
+//--- u32_folded_overflow
+LIMIT : u32 : 4294967295 + 1
+fn main(): i32 {
+    if LIMIT != 0 { return 1 }
+    return 0
+}
+
+//--- i64_below
+fn main(): i32 {
+    value: i64 = -9223372036854775809
+    if value != 9223372036854775807 { return 1 }
+    return 0
+}
+
+//--- i64_above
+fn main(): i32 {
+    value: i64 = 9223372036854775808
+    if value != -9223372036854775808 { return 1 }
+    return 0
+}
+
+//--- u64_below
+fn main(): i32 {
+    value: u64 = -1
+    if value != 18446744073709551615 { return 1 }
+    return 0
+}
+
+//--- u64_above
+fn main(): i32 {
+    value: u64 = 18446744073709551616
+    if value != 0 { return 1 }
+    return 0
+}
+
+//--- argument
+fn take(n: u8): u8 { return n }
+fn main(): i32 {
+    if take(256) != 0 { return 1 }
+    return 0
+}
+
+//--- element
+fn main(): i32 {
+    a := [2]u8{1, 256}
+    if a[1] != 0 { return 1 }
+    return 0
+}
+
+//--- field
+struct ByteBox { data: u8 }
+fn main(): i32 {
+    v := ByteBox{data = 256}
+    if v.data != 0 { return 1 }
+    return 0
+}
+
+//--- assignment
+fn main(): i32 {
+    x: u8 = 3
+    x = 256
+    if x != 0 { return 1 }
+    return 0
+}
+
+//--- slice
+fn main(): i32 {
+    x := []u8{0, 256}
+    if x[1] != 0 { return 1 }
+    return 0
+}
+
+//--- alias
+alias Small = u8
+fn main(): i32 {
+    x: Small = 256
+    if x != 0 { return 1 }
+    return 0
+}
+
+//--- return_overflow
+fn small(): u8 { return 256 }
+fn main(): i32 {
+    if small() != 0 { return 1 }
+    return 0
+}
+
+//--- slice_length_in_a_byte
+fn f(s: []i64): u8 { return len(s) }
+fn main(): i32 {
+    items := [300]i64{}
+    if f(items[:]) != 44 { return 1 }
+    return 0
+}
+
+//--- compared_with_a_smaller_integer
+fn f(s: string, n: i32): bool { return n < len(s) }
+fn main(): i32 {
+    if !f("abc", 2) || f("abc", 3) { return 1 }
+    return 0
+}
+
+//--- inside_a_sum
+fn f(s: string): i32 { return len(s) + 1 }
+fn main(): i32 {
+    if f("abc") != 4 { return 1 }
+    return 0
+}
+
+//--- array_length_too_big
+fn main(): i32 {
+    items := [300]i64{}
+    n: u8 = len(items)
+    if n != 44 { return 1 }
+    return 0
+}
+
+//--- value_does_not_fit
+X : u8 : 300
+fn main(): i32 {
+    if X != 44 { return 1 }
+    return 0
+}
+
+//--- constant_made_from_a_typed_one_overflows
+X : u8 : 200
+Y :: X + 100
+fn main(): i32 {
+    if Y != 44 { return 1 }
+    return 0
+}
+
+//--- overflow_in_an_assert
+X : u8 : 200
+@assert(X + 100 == 44)
+fn main(): i32 {
+    if X + 100 != 44 { return 1 }
+    return 0
+}
+
+//--- overflow_in_an_expression
+X : u8 : 200
+fn main(): i32 {
+    y := X + 100
+    if y != 44 { return 1 }
+    return 0
+}
+
+//--- default_range_at_specialization
+fn pick::<$T>(count: T = 300): T { return count }
+fn main(): i32 {
+    if pick::<u8>() != 44 { return 1 }
+    return 0
+}
+
+//--- widen_then_narrow
+fn pick(seed: $T, count: T = 128): T { return count }
+fn main(): i32 {
+    wide := pick(cast(i64)0)
+    narrow := pick(cast(i8)0)
+    if wide != 128 || narrow != -128 { return 1 }
+    return 0
+}
+
+//--- override_after_cache_hit
+fn pick(seed: $T, count: T = 1): T { return count }
+fn main(): i32 {
+    a := pick(cast(u8)0)
+    b := pick(cast(u8)0, count = 256)
+    if a != 1 || b != 0 { return 1 }
+    return 0
+}
+
+//--- late_binding_still_checks_first
+fn first(a: $T, b: T): T { return a }
+fn main(): i32 {
+    if first(256, cast(u8)0) != 0 { return 1 }
+    return 0
+}
+
+//--- return_second_overflow
+fn pair(): bool, u8 { return true, 256 }
+fn main(): i32 {
+    ok, n := pair()
+    if !ok || n != 0 { return 1 }
+    return 0
+}
+
+//--- raw_narrow
+union Cell::<$T> { data: T, flag: bool }
+fn main(): i32 {
+    c := Cell::<i8>{data = 128}
+    if c.data != -128 { return 1 }
+    return 0
+}
+
+//--- tagged_narrow
+union Cell::<$T> tagged { data: T, flag: bool }
+fn main(): i32 {
+    c := Cell::<i8>{data = 128}
+    n, ok := c.data
+    if !ok || n != -128 { return 1 }
+    return 0
+}
+
+//--- negative_count
+fn main(): i32 {
+    v := 1
+    s := @slice(&v, -1)
+    n: u64 = len(s)
+    if n != 18446744073709551615 { return 1 }
+    return 0
+}
+
+//--- count_overflow
+fn main(): i32 {
+    v := 1
+    s := @slice(&v, 18446744073709551616)
+    if len(s) != 0 { return 1 }
+    return 0
+}
+
+//--- literal_too_big_for_i8
+fn main(): i32 {
+    small: i8 = 300
+    if small != 44 { return 1 }
+    return 0
+}
+
+//--- constant_sum_too_big_for_u8
+fn main(): i32 {
+    total: u8 = 200 + 100
+    if total != 44 { return 1 }
+    return 0
+}
+
+//--- negative_into_unsigned
+fn main(): i32 {
+    count: u32 = -1
+    if count != 4294967295 { return 1 }
+    return 0
+}
+
+//--- default_i64_overflow
+fn main(): i32 {
+    big := 9223372036854775808
+    if big != -9223372036854775808 { return 1 }
+    return 0
+}
+
+//--- literal_too_big_for_any_type
+fn main(): i32 {
+    huge := 18446744073709551616
+    if huge != 0 { return 1 }
+    return 0
+}
+
+//--- literal_argument_too_big
+fn take(value: i16): i16 { return value }
+fn main(): i32 {
+    if take(70000) != 4464 { return 1 }
+    return 0
+}
+
+//--- cast_of_literal_too_big
+fn main(): i32 {
+    narrow := cast(u8)300
+    if narrow != 44 { return 1 }
+    return 0
+}
+
+//--- comparison_literal_too_big
+fn main(): i32 {
+    level: u8 = 0
+    if level != 256 { return 1 }
+    return 0
+}
+
+//--- element_out_of_range
+fn main(): i32 {
+    a: []u8 = { 300 }
+    if a[0] != 44 { return 1 }
+    return 0
+}
+
+//--- implicit_u8
+enum Mode: u8 { a = 255, b }
+fn main(): i32 {
+    if cast(u8)Mode.b != 0 { return 1 }
+    return 0
+}
+
+//--- explicit_i8
+enum Mode: i8 { a = 128 }
+fn main(): i32 {
+    if cast(i8)Mode.a != -128 { return 1 }
+    return 0
+}
+
+//--- negative_unsigned
+enum Mode: u8 { a = -1 }
+fn main(): i32 {
+    if cast(u8)Mode.a != 255 { return 1 }
+    return 0
+}
+
+//--- implicit_i16
+enum Mode: i16 { a = 32767, b }
+fn main(): i32 {
+    if cast(i16)Mode.b != -32768 { return 1 }
+    return 0
+}
+
+//--- wide_decimal
+fn main(): i32 {
+    n: u8 = 18446744073709551661
+    if n != 45 { return 1 }
+    return 0
+}
+
+//--- wide_hex
+fn main(): i32 {
+    n: u64 = 0x10000000000000001
+    if n != 1 { return 1 }
+    return 0
+}
+
+//--- wide_binary
+fn main(): i32 {
+    n: u64 = 0b10000000000000000000000000000000000000000000000000000000000000011
+    if n != 3 { return 1 }
+    return 0
+}
+
+//--- byte_literal
+fn main(): i32 {
+    n: byte = 511
+    if n != 255 { return 1 }
+    return 0
+}
+
+//--- truncate_after_division
+fn main(): i32 {
+    n: u8 = 300 / 2
+    if n != 150 { return 1 }
+    return 0
+}
+
+//--- implicit_i64
+enum Mode: i64 { a = 9223372036854775807, b }
+fn main(): i32 {
+    n := cast(i64)Mode.b
+    if n != -9223372036854775808 { return 1 }
+    return 0
+}
+
+//--- large_enum_base
+enum Mode: u64 { a = 18446744073709551615, b }
+fn main(): i32 {
+    n := cast(u64)Mode.a
+    if n != 18446744073709551615 || cast(u64)Mode.b != 0 { return 1 }
+    return 0
+}
+
+//--- size_query
+fn main(): i32 {
+    n: u8 = @size_of([300]byte)
+    if n != 44 { return 1 }
+    return 0
+}
+
+//--- type_id_query
+fn main(): i32 {
+    n: u8 = @type_id(i32) + 256
+    full := @type_id(i32)
+    if n != cast(u8)full { return 1 }
+    return 0
+}
+
+//--- typed_sum_wraps
+fn main(): i32 {
+    a: u8 = 255
+    b := a + 2
+    if b != 1 { return 1 }
+    return 0
+}
+
+//--- signed_constant_wraps
+n : i8 : 127 + 1
+@assert(n == -128)
+fn main(): i32 {
+    if n != -128 { return 1 }
+    return 0
+}
+
+//--- wide_typed_constant
+n : u8 : 18446744073709551661
+@assert(n == 45)
+fn main(): i32 {
+    if n != 45 { return 1 }
+    return 0
+}
+
+//--- required_expression
+fn main(): i32 {
+    @assert(cast(u8)(300 / 2) == 150)
+    @assert(cast(u8)255 + 1 == 0)
+    @assert(true || 1 / 0 == 5)
+    return 0
+}

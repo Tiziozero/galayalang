@@ -213,20 +213,6 @@ enum_variant_value :: proc(id: TypeId, name: string) -> (i64, bool) {
     return 0, false
 }
 
-// does a variant value fit in the base? e.g. 300 doesn't fit in u8
-enum_value_fits :: proc(base: TypeId, v: i64) -> bool {
-    bits := uint(type_size(base) * 8)
-    if is_integer_signed(base) {
-        if bits >= 64 do return true
-        lo := -(i64(1) << (bits - 1))
-        hi :=  (i64(1) << (bits - 1)) - 1
-        return v >= lo && v <= hi
-    }
-    if v < 0 do return false
-    if bits >= 64 do return true
-    return v < (i64(1) << bits)
-}
-
 // ASTRA-6.2 A target pointer followed by a naturally aligned u64.
 slice_header_size :: proc() -> int {
     return align_up(compilation_word_bytes, 8) + 8

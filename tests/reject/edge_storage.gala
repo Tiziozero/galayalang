@@ -1,0 +1,27 @@
+//--- float
+// error: type f64 can't be used as an index
+fn main() { a := [3]i64{1, 2, 3}; v := a[1.5] }
+
+//--- bool
+// error: type bool can't be used as an index
+fn main() { a := [3]i64{1, 2, 3}; v := a[false] }
+
+//--- excess_elements
+// error: Too many elements in array initialiser
+fn main() { v := [1]i64{1, 2} }
+
+//--- folded_zero
+// error: Array size must be greater than 0
+fn main() { v := [2-2]u8{} }
+
+//--- negative_extent
+// error: Array size must be greater than 0
+fn main() { v := [-2]u8{} }
+
+//--- float_slice
+// error: Array index must be an integer
+fn main() { a := [2]i64{}; s := a[:1.5] }
+
+//--- bool_slice
+// error: Can't use type bool to index
+fn main() { a := [2]i64{}; s := a[true:] }

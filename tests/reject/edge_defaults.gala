@@ -1,0 +1,34 @@
+//--- no_new_binding_omitted
+// error: Default parameter "count" cannot declare a type parameter
+fn smth(count: $T = 1): T { return count }
+fn main() { smth() }
+
+//--- no_new_binding_positional
+// error: Default parameter "count" cannot declare a type parameter
+fn smth(count: $T = 1): T { return count }
+fn main() { smth(7) }
+
+//--- no_new_binding_named
+// error: Default parameter "count" cannot declare a type parameter
+fn smth(count: $T = 1): T { return count }
+fn main() { smth(count = 7) }
+
+//--- no_variadic_binding
+// error: Can't infer type argument
+fn pick(xs: ..$T, count := 1): i64 { return count }
+fn main() { pick(count = 9) }
+
+//--- context_cannot_supply_binding
+// error: Can't infer type argument
+fn pick::<$T>(count: T = 1): T { return count }
+fn main() { x: i64 = pick() }
+
+//--- positional_cannot_supply_binding
+// error: Can't infer type argument
+fn pick::<$T>(count: T = 1): T { return count }
+fn main() { pick(cast(i32)3) }
+
+//--- dependent_cannot_see_other_default
+// error: Symbol "first" doesn't exist
+fn pick(x: $T, first: T = 1, last: T = first): T { return last }
+fn main() { pick(0) }

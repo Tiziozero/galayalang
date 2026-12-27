@@ -1,0 +1,74 @@
+//--- raw_empty
+// error: A union literal must set exactly one field by name
+union Cell::<$T> { data: T, flag: bool }
+fn main() { c := Cell::<i64>{} }
+
+//--- raw_positional
+// error: A union literal must set exactly one field by name
+union Cell::<$T> { data: T, flag: bool }
+fn main() { c := Cell::<i64>{1} }
+
+//--- raw_both
+// error: A union literal must set exactly one field by name
+union Cell::<$T> { data: T, flag: bool }
+fn main() { c := Cell::<i64>{data = 1, flag = true} }
+
+//--- raw_unknown
+// error: has no field "missing"
+union Cell::<$T> { data: T, flag: bool }
+fn main() { c := Cell::<i64>{missing = 1} }
+
+//--- raw_wrong_arity
+// error: takes 1 type argument(s), got 2
+union Cell::<$T> { data: T, flag: bool }
+fn main() { c := Cell::<i32, bool>{data = 1} }
+
+//--- tagged_empty
+// error: A union literal must set exactly one field by name
+union Cell::<$T> tagged { data: T, flag: bool }
+fn main() { c := Cell::<i64>{} }
+
+//--- tagged_positional
+// error: A union literal must set exactly one field by name
+union Cell::<$T> tagged { data: T, flag: bool }
+fn main() { c := Cell::<i64>{1} }
+
+//--- tagged_both
+// error: A union literal must set exactly one field by name
+union Cell::<$T> tagged { data: T, flag: bool }
+fn main() { c := Cell::<i64>{data = 1, flag = true} }
+
+//--- tagged_unknown
+// error: has no field "missing"
+union Cell::<$T> tagged { data: T, flag: bool }
+fn main() { c := Cell::<i64>{missing = 1} }
+
+//--- tagged_wrong_arity
+// error: takes 1 type argument(s), got 2
+union Cell::<$T> tagged { data: T, flag: bool }
+fn main() { c := Cell::<i32, bool>{data = 1} }
+
+//--- project_missing
+// error: has no variant
+union Choice::<$T> tagged { left: T, right: T }
+fn main() { c := Choice::<i64>{left = 8}; v, ok := c.other }
+
+//--- project_as_scalar
+// error: without `ok`
+union Choice::<$T> tagged { left: T, right: T }
+fn main() { c := Choice::<i64>{left = 8}; x := c.left }
+
+//--- wrong_operator
+// error: A variant test requires
+union Choice::<$T> tagged { left: T, right: T }
+fn main() { c := Choice::<i64>{left = 8}; v := c < .left }
+
+//--- raw_has_no_tag
+// error: a C union doesn't know
+union Bits { word: u32, bit: bool }
+fn main() { x := Bits{word = 1}; ok := x != .word }
+
+//--- raw_has_no_projection
+// error: needs x to be a tagged union
+union Bits { word: u32, bit: bool }
+fn main() { x := Bits{word = 1}; _, ok := x.word }

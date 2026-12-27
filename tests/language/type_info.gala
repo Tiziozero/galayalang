@@ -47,7 +47,6 @@ fn main(): i32 {
     check_int(cast(i64)bits, 1065353216, "transmute reinterprets")
     back := transmute(f32)bits
     check_float(cast(f64)back, 1.0, "transmute back")
-    // OPUS-5.5: narrows a variable; `cast(u8)300` is now a compile error (300 doesn't fit u8)
     wide := 300
     check_int(cast(i64)cast(u8)wide, 44, "cast to a narrower integer")
     return finish()

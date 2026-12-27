@@ -1,0 +1,20 @@
+//--- duplicate_name
+// error: Duplicate enum member
+enum Mode { a, b, a = 3 }
+fn main() {}
+
+//--- float_base
+// error: must be an integer type
+enum Mode: f32 { a, b }
+fn main() {}
+
+//--- nonexistent_member
+// error: has no variant "stale"
+enum Mode: u8 { idle, busy = 254, done }
+fn main() { x := Mode.stale }
+
+//--- nominal_comparison
+// error: different types
+enum Mode: u8 { idle, busy = 254, done }
+enum Phase: u8 { idle, busy = 254, done }
+fn main() { x := Mode.idle == Phase.idle }

@@ -8,8 +8,7 @@ fn main(): i32 {
     values := [3]i32{10, 20, 30}
     view := borrow(&values[1], 2)
     // ASTRA-6.2 Both query expressions acquire the requested numeric type.
-    // OPUS-5.6: a run time length only does for i64 and u64, a byte could cut it off
-    total: byte = 2
+    total: byte = len(view)
     if len(view) != cast(i64)total return 1
     if cast(u64)total != len(view) return 7
     if @size_of(i16) != total return 8 // OPUS-5.5: @size_of (plain form removed)
@@ -20,8 +19,6 @@ fn main(): i32 {
     empty := @slice(cast(^byte)0, 0)
     if len(empty) != 0 { return 3 }
     // Inspect only the descriptor to exercise all 64 bits of the count.
-    // OPUS-5.5: compared as u64; with no type on either side the literal
-    // would be an i64, which 0xffffffffffffffff doesn't fit (it used to wrap to -1)
     if len(@slice(&values[0], 0xffffffffffffffff)) != cast(u64)0xffffffffffffffff { return 4 }
     if len(@slice(&values[0], @size_of(i32))) != 4 { return 5 }
     @slice(&values[0], 1)[0] = 99

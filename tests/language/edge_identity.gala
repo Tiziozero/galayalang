@@ -1,0 +1,61 @@
+//--- struct_anonymous_aliases
+alias A = struct { n: i64, active: bool }
+alias B = struct { n: i64, active: bool }
+alias C = struct { n: i64, enabled: bool }
+fn main(): i32 {
+    if @type_id(A) != @type_id(B) { return 1 }
+    if @type_id(A) == @type_id(C) { return 2 }
+    return 0
+}
+
+//--- raw_anonymous_aliases
+alias A = union { n: i64, active: bool }
+alias B = union { n: i64, active: bool }
+alias C = union { n: i64, enabled: bool }
+fn main(): i32 {
+    if @type_id(A) != @type_id(B) { return 1 }
+    if @type_id(A) == @type_id(C) { return 2 }
+    return 0
+}
+
+//--- tagged_anonymous_aliases
+alias A = union tagged { n: i64, active: bool }
+alias B = union tagged { n: i64, active: bool }
+alias C = union tagged { n: i64, enabled: bool }
+fn main(): i32 {
+    if @type_id(A) != @type_id(B) { return 1 }
+    if @type_id(A) == @type_id(C) { return 2 }
+    return 0
+}
+
+//--- shapes
+fn main(): i32 {
+    if @type_id([]i32) == @type_id([1]i32) { return 1 }
+    if @type_id([2]i32) == @type_id([1]i32) { return 2 }
+    if @type_id(^[2]i32) == @type_id([2]^i32) { return 3 }
+    return 0
+}
+
+//--- function_result_order
+alias F = fn(x: i32): (i64, bool)
+alias G = fn(x: i32): (bool, i64)
+fn main(): i32 {
+    if @type_id(F) == @type_id(G) { return 1 }
+    return 0
+}
+
+//--- phantom_type_order
+struct Mark::<$A, $B> { v: u8 }
+fn main(): i32 {
+    if @type_id(Mark::<bool, i64>) == @type_id(Mark::<i64, bool>) { return 1 }
+    return 0
+}
+
+//--- alias_through_specialization
+struct Box::<$T> { item: T }
+alias Word = i32
+fn main(): i32 {
+    if @type_id(Box::<Word>) != @type_id(Box::<i32>) { return 1 }
+    if @type_id(Box::<Word>) == @type_id(Box::<u32>) { return 2 }
+    return 0
+}

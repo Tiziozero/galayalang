@@ -1,0 +1,99 @@
+//--- empty_endpoints
+fn main(): i32 {
+    a := [3]i64{1, 2, 3}
+    if len(a[:0]) != 0 || len(a[3:]) != 0 || len(a[2:2]) != 0 { return 1 }
+    return 0
+}
+
+//--- nested_views
+fn main(): i32 {
+    a := [3]i64{1, 2, 3}
+    s := a[1:]
+    t := s[:1]
+    t[0] = 92
+    if a[1] != 92 || s[0] != 92 || a[2] != 3 { return 1 }
+    return 0
+}
+
+//--- copy_array_of_slices
+fn main(): i32 {
+    a := [3]i64{1, 2, 3}
+    views := [1][]i64{a[:]}
+    other := views
+    other[0][0] = 6
+    other[0] = a[1:]
+    if a[0] != 6 || len(views[0]) != 3 || len(other[0]) != 2 { return 1 }
+    return 0
+}
+
+//--- pointer_into_array_copy
+fn main(): i32 {
+    a := [3]i64{1, 2, 3}
+    p := &a[1]
+    b := a
+    p^ = 77
+    if b[1] != 2 || a[1] != 77 { return 1 }
+    return 0
+}
+
+//--- return_borrowed_view
+fn middle(p: ^[3]i64): []i64 { return p^[1:2] }
+fn main(): i32 {
+    a := [3]i64{1, 2, 3}
+    s := middle(&a)
+    s[0] = 7
+    if len(s) != 1 || a[1] != 7 { return 1 }
+    return 0
+}
+
+// The following returns must compile. Leave their backing storage unused after return.
+//--- escape_second_result
+fn escape(flag: bool): i64, []i64 { a := [3]i64{1, 2, 3}; return 1, a[1:] }
+fn main() {}
+
+//--- escape_conditional
+fn escape(flag: bool): []i64 { a := [3]i64{1, 2, 3}; return flag ? []i64{} : a[:] }
+fn main() {}
+
+//--- escape_subslice
+fn escape(flag: bool): []i64 { a := [3]i64{1, 2, 3}; return a[1:][:1] }
+fn main() {}
+
+//--- escape_array_of_views
+fn escape(flag: bool): [1][]i64 { a := [3]i64{1, 2, 3}; return [1][]i64{a[:]} }
+fn main() {}
+
+//--- escape_tagged
+union View tagged { data: []i64, empty: bool }
+fn escape(): View { return View{data = []i64{1}} }
+fn main() {}
+
+//--- escape_named_view
+fn escape(): []i64 { a := [3]i64{1, 2, 3}; s := a[:]; return s }
+fn main() {}
+
+//--- literal
+fn f(): []i64 { return []i64{1, 2, 3} }
+fn main() { }
+
+//--- untyped_literal_among_results
+fn f(): []i64, bool { return {1, 2, 3}, true }
+fn main() { }
+
+//--- literal_in_a_struct
+struct Tags { ids: []i64 }
+fn f(): Tags { return Tags{ids = {1}} }
+fn main() { }
+
+//--- arrow_body
+fn f(): []i64 => []i64{1}
+fn main() { }
+
+//--- local_array
+fn f(): []i64 { x := [2]i64{1, 2}; return x[:] }
+fn main() { }
+
+//--- array_in_a_parameter
+struct Box { data: [4]i64 }
+fn f(b: Box): []i64 { return b.data[0:2] }
+fn main() { }

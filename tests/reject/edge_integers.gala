@@ -1,0 +1,3 @@
+//--- typed_narrowing_requires_cast
+// error: Types u16 and u8 don't match
+fn main() { wide: u16 = 300; narrow: u8 = wide }

@@ -429,10 +429,10 @@ parse_array_lit :: proc(p: ^Parser) -> ExprId {
 
     return add_expr(FixedSizeArray{size=size, size_expr=size_expr, ty=t, initialiser=init}, span)
 }
-// "123", "0xff", "0XFF", "0b101". Hex/binary use the full 64 bits
-// (0xFFFFFFFFFFFFFFFF == -1); decimal must fit in i64.
-parse_integer_literal :: proc(text: string) -> (n: i64, ok: bool) {
-    base: u64 = 10
+
+// All integer spellings keep the low 64 bits. Only invalid digits fail.
+parse_integer_literal :: proc(text: string) -> (v: i128, ok: bool) {
+    base: i128 = 10
     digits := text
     if len(text) > 2 && text[0] == '0' {
         switch text[1] {
@@ -441,17 +441,14 @@ parse_integer_literal :: proc(text: string) -> (n: i64, ok: bool) {
         }
     }
     if len(digits) == 0 do return 0, false
-
-    limit := max(u64) if base != 10 else u64(max(i64))
-    v: u64
     for ch in digits {
-        d := hex_digit_val(byte(ch))
-        if d < 0 || u64(d) >= base do return 0, false
-        if v > (limit - u64(d)) / base do return 0, false // overflow
-        v = v * base + u64(d)
+        d := i128(hex_digit_val(byte(ch)))
+        if d < 0 || d >= base do return 0, false
+        v = (v * base + d) & i128(max(u64))
     }
-    return i64(v), true
+    return v, true
 }
+
 // The size inside `[N]T` / `[N]T{...}`; the "[" is already consumed, the
 // "]" is left for the caller. A plain number literal stays a plain int,
 // anything else is parsed as an expression and folded by the resolver.
@@ -459,9 +456,9 @@ parse_array_size :: proc(p: ^Parser) -> (size: int, expr: Maybe(ExprId)) {
     n := current_token(p)
     if n.kind == .Number && is_symbol(next_token(p), "]") {
         consume_token(p)
-        size64, ok := parse_integer_literal(n.text)
+        value, ok := parse_integer_literal(n.text)
         if !ok do fail_at(p, n.span, "Invalid array size.")
-        return int(size64), nil
+        return int(value), nil
     }
     return 0, parse_binop(p, 0)
 }

@@ -10,11 +10,6 @@ fn main() { pick(true) }
 fn pick(seed: $T, count: T = 1): T { return count }
 fn main() { pick(true, count = false) }
 
-//--- default_range_at_specialization
-// error: 300 doesn't fit in u8
-fn pick::<$T>(count: T = 300): T { return count }
-fn main() { pick::<u8>() }
-
 //--- positional_override_must_match
 // error: Argument 2:
 // error: bool

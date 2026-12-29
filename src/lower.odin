@@ -136,20 +136,20 @@ IRStmt :: union {
     IRBranchEnd,
     IRPanic, // OPUS-5.5
 }
-IRLet      :: struct { local: IRLocalId, init: Maybe(IRExpr) }
-IRAssign   :: struct { target: ^IRExpr, value: IRExpr }
-IRExprStmt :: struct { expr: IRExpr }
-IRReturn   :: struct { value: Maybe(IRExpr) }
-IRIf       :: struct { cond: IRExpr, then_body, else_body: []IRStmt }
+IRLet      :: struct { source: Span, local: IRLocalId, init: Maybe(IRExpr) }
+IRAssign   :: struct { source: Span, target: ^IRExpr, value: IRExpr }
+IRExprStmt :: struct { source: Span, expr: IRExpr }
+IRReturn   :: struct { source: Span, value: Maybe(IRExpr) }
+IRIf       :: struct { source: Span, cond: IRExpr, then_body, else_body: []IRStmt }
 // `continue` jumps to `step`. `cond` is nil for an infinite loop
-IRLoop     :: struct { id: IRLoopId, cond: Maybe(IRExpr), body, step: []IRStmt }
+IRLoop     :: struct { source: Span, id: IRLoopId, cond: Maybe(IRExpr), body, step: []IRStmt }
 // ASTRA-6.2 A non-loop break shares the backend exit-label namespace.
-IRBranchEnd :: struct { id: IRLoopId }
-IRBreak    :: struct { loop: IRLoopId }
-IRContinue :: struct { loop: IRLoopId }
+IRBranchEnd :: struct { source: Span, id: IRLoopId }
+IRBreak    :: struct { source: Span, loop: IRLoopId }
+IRContinue :: struct { source: Span, loop: IRLoopId }
 // OPUS-5.5: print `message` and a newline to stderr, then exit with status 1.
 // Needs nothing from core/, so the compiler can use it for its own runtime checks.
-IRPanic    :: struct { message: string }
+IRPanic    :: struct { source: Span, message: string }
 
 // ===========================================================================
 // IR items
@@ -161,6 +161,7 @@ IRLocal :: struct {
 }
 
 IRFunction :: struct {
+    source:    Span,
     name:      string,
     symbol:    string,
     mod:       ModId,
@@ -247,6 +248,7 @@ get_init_fn :: proc(l: ^Lowerer) -> IRFnId {
 // ASTRA-6.2 Each lowering pass maps checked statement IDs to function-local jump destinations.
 
 FnBuilder :: struct {
+    source:    Span, // enclosing statement, also used for its generated temporaries
     l:         ^Lowerer,
     fn:        IRFnId,
     mod:       ModId,
@@ -498,7 +500,7 @@ sequence_operands :: proc(fb: ^FnBuilder, ops: []Operand) {
 
 spill :: proc(fb: ^FnBuilder, e: IRExpr) -> IRExpr {
     tmp := new_local(fb, "$arg", e.type)
-    emit(fb, IRLet{local = tmp, init = e})
+    emit(fb, IRLet{source = fb.source, local = tmp, init = e})
     return IRExpr{e.type, IRLocalRef{tmp}}
 }
 
@@ -867,6 +869,7 @@ declare_item :: proc(l: ^Lowerer, mod: ModId, id: ItemId) {
 declare_fn :: proc(l: ^Lowerer, id: ItemId, mod: ModId, name, symbol: string,
                    fty: TypeId, linkage: Linkage, cc: CallConv) -> IRFnId {
     fn := IRFunction{
+        source = l.c.spans.items[id],
         name = name, symbol = symbol, mod = mod,
         type = lower_fn_type(l, fty, cc), call_conv = cc, linkage = linkage,
     }
@@ -928,7 +931,7 @@ lower_global_init :: proc(l: ^Lowerer, mod: ModId, id: ItemId, gid: IRGlobalId, 
     init_fn := get_init_fn(l)
     locals_before := len(l.prog.fns[init_fn].locals)
     scratch: [dynamic]IRStmt
-    fb := FnBuilder{l = l, fn = init_fn, mod = mod, out = &scratch, is_global = true}
+    fb := FnBuilder{l = l, fn = init_fn, mod = mod, out = &scratch, source = l.c.spans.items[id], is_global = true}
     init := lower_expr_to(&fb, it.value, vt)
 
     // no side statements and no temps: a plain static initialiser
@@ -945,7 +948,7 @@ lower_global_init :: proc(l: ^Lowerer, mod: ModId, id: ItemId, gid: IRGlobalId, 
     // otherwise run it at startup
     for s in scratch do append(&l.init_body, s)
     target := new_expr_from(IRExpr{l.prog.globals[gid].type, IRGlobalRef{gid}})
-    append(&l.init_body, IRAssign{target = target, value = init})
+    append(&l.init_body, IRAssign{source = fb.source, target = target, value = init})
 }
 
 item_fn_type_must :: proc(l: ^Lowerer, id: ItemId) -> TypeId {
@@ -997,6 +1000,9 @@ lower_expr_scoped :: proc(fb: ^FnBuilder, id: ExprId) -> IRExpr {
 }
 
 lower_stmt :: proc(fb: ^FnBuilder, id: StmtId) {
+    previous := fb.source
+    defer fb.source = previous
+    if span, ok := fb.l.c.spans.stmts[id]; ok do fb.source = span
     l := fb.l
     switch s in get_stmt(id) {
     case VarDec:
@@ -1007,7 +1013,7 @@ lower_stmt :: proc(fb: ^FnBuilder, id: StmtId) {
         init := lower_expr_to(fb, s.value, vt)
         loc := new_local(fb, s.name, lower_type(l, vt))
         fb.local_of[oid] = loc
-        emit(fb, IRLet{local = loc, init = init})
+        emit(fb, IRLet{source = fb.source, local = loc, init = init})
 
     case Assignment:
         // compound ops are already `a = a op b` in the AST: don't apply them again
@@ -1017,11 +1023,11 @@ lower_stmt :: proc(fb: ^FnBuilder, id: StmtId) {
         // ASTRA-6.2 FIX: Evaluate a compound assignment destination exactly once,
         if s.compound {
             address := new_local(fb, "$destination", l.t_ptr)
-            emit(fb, IRLet{local = address, init = IRExpr{l.t_ptr, IRAddrOf{target}}})
+            emit(fb, IRLet{source = fb.source, local = address, init = IRExpr{l.t_ptr, IRAddrOf{target}}})
             place := IRExpr{target.type, IRDeref{new_expr_from(IRExpr{l.t_ptr, IRLocalRef{address}})}}
             rhs := get_expr(s.value).(Binop).right
             value := lower_binary_rhs(fb, s.kind, place, rhs, target_gt)
-            emit(fb, IRAssign{target = new_expr_from(place), value = value})
+            emit(fb, IRAssign{source = fb.source, target = new_expr_from(place), value = value})
             return
         }
         // OPUS-5.6: `a[i] = f()`: a[i] is chosen before f runs, like `a[i] += f()`
@@ -1030,21 +1036,21 @@ lower_stmt :: proc(fb: ^FnBuilder, id: StmtId) {
         operand_end(fb, &op, lower_expr_to(fb, s.value, target_gt))
         if fb.n_calls != before do target = new_expr_from(pin_place(fb, target^))
         for st in op.stmts do emit(fb, st)
-        emit(fb, IRAssign{target = target, value = op.value})
+        emit(fb, IRAssign{source = fb.source, target = target, value = op.value})
 
     case Return:
-        if e, ok := s.expr.(ExprId); ok do emit(fb, IRReturn{value = lower_expr_to(fb, e, fb.ret_gt)})
-        else                           do emit(fb, IRReturn{})
+        if e, ok := s.expr.(ExprId); ok do emit(fb, IRReturn{source = fb.source, value = lower_expr_to(fb, e, fb.ret_gt)})
+        else                           do emit(fb, IRReturn{source = fb.source})
 
     case ExprId:
-        emit(fb, IRExprStmt{expr = lower_expr(fb, s)})
+        emit(fb, IRExprStmt{source = fb.source, expr = lower_expr(fb, s)})
 
     case IfElse:
         // ASTRA-6.2 Place the destination after the entire if or switch.
         if id in get_ctx().control_labels {
             target := register_target(fb, id)
             lower_if(fb, s)
-            emit(fb, IRBranchEnd{target})
+            emit(fb, IRBranchEnd{source = fb.source, id = target})
         } else {
             lower_if(fb, s)
         }
@@ -1053,17 +1059,17 @@ lower_stmt :: proc(fb: ^FnBuilder, id: StmtId) {
         lid := register_target(fb, id) // ASTRA-6.2 Register the checked loop destination.
         cond := lower_expr_scoped(fb, s.cond)
         body := lower_nested(fb, s.block)
-        emit(fb, IRLoop{id = lid, cond = cond, body = body})
+        emit(fb, IRLoop{source = fb.source, id = lid, cond = cond, body = body})
 
     case ForLoop:
         lower_for(fb, s, id)
 
     // ASTRA-6.2 Use the destination selected by the checker for both jumps.
     case BreakStmt:
-        emit(fb, IRBreak{loop = fb.targets[get_ctx().jump_targets[id]]})
+        emit(fb, IRBreak{source = fb.source, loop = fb.targets[get_ctx().jump_targets[id]]})
 
     case ContinueStmt:
-        emit(fb, IRContinue{loop = fb.targets[get_ctx().jump_targets[id]]})
+        emit(fb, IRContinue{source = fb.source, loop = fb.targets[get_ctx().jump_targets[id]]})
 
     // OPUS-5.5: the taken branch is emitted in place; the others never exist
     case ComptimeIf:
@@ -1085,13 +1091,13 @@ lower_ct_for :: proc(fb: ^FnBuilder, s: ComptimeForLoop) {
         init := lower_ct_value(fb, gt, value)
         loc := new_local(fb, first.name, init.type)
         fb.local_of[first.oid] = loc
-        emit(fb, IRLet{local = loc, init = init})
+        emit(fb, IRLet{source = fb.source, local = loc, init = init})
 
         if len(s.names) == 2 {
             index := s.names[1]
             idx := new_local(fb, index.name, fb.l.t_i64)
             fb.local_of[index.oid] = idx
-            emit(fb, IRLet{local = idx, init = int_lit(fb.l.t_i64, u64(i))})
+            emit(fb, IRLet{source = fb.source, local = idx, init = int_lit(fb.l.t_i64, u64(i))})
         }
         lower_block(fb, s.block)
     }
@@ -1146,7 +1152,7 @@ lower_ct_value :: proc(fb: ^FnBuilder, gt: TypeId, value: CtValue) -> IRExpr {
             fixed_size_array = {type = t.slice.type, size = v.count}})
         arr_ty := lower_type(l, arr)
         tmp := new_local(fb, "$ct_array", arr_ty)
-        emit(fb, IRLet{local = tmp, init = IRExpr{arr_ty, IRAggregate{items}}})
+        emit(fb, IRLet{source = fb.source, local = tmp, init = IRExpr{arr_ty, IRAggregate{items}}})
         place := IRExpr{arr_ty, IRLocalRef{tmp}}
         pair := make([]IRExpr, 2)
         pair[0] = IRExpr{l.t_ptr, IRAddrOf{new_expr_from(place)}}
@@ -1164,18 +1170,21 @@ lower_if :: proc(fb: ^FnBuilder, s: IfElse) {
 
     for i := len(s.alt) - 1; i >= 0; i -= 1 {
         alt := s.alt[i]
+        previous := fb.source
+        defer fb.source = previous
+        if span, ok := fb.l.c.spans.exprs[alt.cond]; ok do fb.source = span
         saved := fb.out
         list: [dynamic]IRStmt
         fb.out = &list
         cond := lower_expr(fb, alt.cond)
         then_body := lower_nested(fb, alt.block)
-        append(&list, IRIf{cond = cond, then_body = then_body, else_body = tail})
+        append(&list, IRIf{source = fb.source, cond = cond, then_body = then_body, else_body = tail})
         fb.out = saved
         tail = list[:]
     }
     cond := lower_expr(fb, s.base_cond)
     then_body := lower_nested(fb, s.base_block)
-    emit(fb, IRIf{cond = cond, then_body = then_body, else_body = tail})
+    emit(fb, IRIf{source = fb.source, cond = cond, then_body = then_body, else_body = tail})
 }
 
 // for a, b in iterable { body }   (arrays, slices, strings)
@@ -1193,12 +1202,12 @@ lower_for :: proc(fb: ^FnBuilder, s: ForLoop, id: StmtId) {
 
     iter_val := lower_expr(fb, s.expr)
     tmp := new_local(fb, "$iter", iter_val.type)
-    emit(fb, IRLet{local = tmp, init = iter_val})
+    emit(fb, IRLet{source = fb.source, local = tmp, init = iter_val})
     // ASTRA-6.2 FIX: Use the bound's width and signedness for counted loops,
     counted := is_integer(it_gt)
     counter_ty := iter_val.type if counted else l.t_i64
     idx := new_local(fb, "$i", counter_ty)
-    emit(fb, IRLet{local = idx, init = int_lit(counter_ty, 0)})
+    emit(fb, IRLet{source = fb.source, local = idx, init = int_lit(counter_ty, 0)})
     tmp_e := IRExpr{iter_val.type, IRLocalRef{tmp}}
     i_e := IRExpr{counter_ty, IRLocalRef{idx}}
 
@@ -1213,6 +1222,7 @@ lower_for :: proc(fb: ^FnBuilder, s: ForLoop, id: StmtId) {
     cond := IRExpr{l.t_bool, IRBinary{cmp, new_expr_from(i_e), new_expr_from(count_e)}}
     step := make([]IRStmt, 1)
     step[0] = IRAssign{
+        source = fb.source,
         target = new_expr_from(i_e),
         value  = IRExpr{counter_ty, IRBinary{.Add, new_expr_from(i_e), new_expr_from(int_lit(counter_ty, 1))}},
     }
@@ -1249,12 +1259,12 @@ lower_for :: proc(fb: ^FnBuilder, s: ForLoop, id: StmtId) {
         fb.local_of[s.names[0].oid] = elem_loc
         // the index is just the loop counter. loop vars are immutable, so no copy
         if len(s.names) == 2 do fb.local_of[s.names[1].oid] = idx
-        emit(fb, IRLet{local = elem_loc, init = elem_e})
+        emit(fb, IRLet{source = fb.source, local = elem_loc, init = elem_e})
     }
     lower_block(fb, s.block)
     fb.out = saved
 
-    emit(fb, IRLoop{id = lid, cond = cond, body = body[:], step = step})
+    emit(fb, IRLoop{source = fb.source, id = lid, cond = cond, body = body[:], step = step})
 }
 
 // ASTRA-6.2 A generic clone or a second lowering gets its own backend target IDs.
@@ -1438,7 +1448,7 @@ lower_expr :: proc(fb: ^FnBuilder, id: ExprId) -> IRExpr {
         return lower_slice_lit(fb, e, gt, ty)
 
     case FnLit:
-        return lower_fn_lit(fb, e, gt, ty)
+        return lower_fn_lit(fb, e, gt, ty, fb.l.c.spans.exprs[id])
     case GenericInst:
         // standalone `f::<A, B>`: a reference to the instance's cloned fn.
         // (as a call target, lower_call handles it through call_instances[call id])
@@ -1654,7 +1664,7 @@ union_field_ref :: proc(fb: ^FnBuilder, base: IRExpr, ty: IRTypeId) -> IRExpr {
     place := base
     if !ir_is_place(place) {
         tmp := new_local(fb, "$un", base.type)
-        emit(fb, IRLet{local = tmp, init = base})
+        emit(fb, IRLet{source = fb.source, local = tmp, init = base})
         place = IRExpr{base.type, IRLocalRef{tmp}}
     }
     addr := IRExpr{fb.l.t_ptr, IRAddrOf{new_expr_from(place)}}
@@ -1725,10 +1735,10 @@ lower_take_slice :: proc(fb: ^FnBuilder, e: TakeSlice, ty: IRTypeId) -> IRExpr {
             // ASTRA-6.2 FIX: Global slices of array temporaries need permanent backing storage,
             if fb.is_global {
                 place = global_backing(fb, base.type)
-                emit(fb, IRAssign{target = new_expr_from(place), value = base})
+                emit(fb, IRAssign{source = fb.source, target = new_expr_from(place), value = base})
             } else {
                 tmp := new_local(fb, "$arr", base.type)
-                emit(fb, IRLet{local = tmp, init = base})
+                emit(fb, IRLet{source = fb.source, local = tmp, init = base})
                 place = IRExpr{base.type, IRLocalRef{tmp}}
             }
         }
@@ -1736,7 +1746,7 @@ lower_take_slice :: proc(fb: ^FnBuilder, e: TakeSlice, ty: IRTypeId) -> IRExpr {
         length = int_lit(l.t_i64, u64(get_type(base_gt).fixed_size_array.size))
     } else {
         btmp := new_local(fb, "$sl", base.type)
-        emit(fb, IRLet{local = btmp, init = base})
+        emit(fb, IRLet{source = fb.source, local = btmp, init = base})
         base_e := IRExpr{base.type, IRLocalRef{btmp}}
         data   = IRExpr{l.t_ptr, IRField{new_expr_from(base_e), 0}}
         length = IRExpr{l.t_i64, IRField{new_expr_from(base_e), 1}}
@@ -1745,7 +1755,7 @@ lower_take_slice :: proc(fb: ^FnBuilder, e: TakeSlice, ty: IRTypeId) -> IRExpr {
     bound :: proc(fb: ^FnBuilder, name: string, empty: bool, ex: ExprId, dflt: IRExpr) -> IRExpr {
         v := dflt if empty else lower_expr(fb, ex)
         t := new_local(fb, name, fb.l.t_i64)
-        emit(fb, IRLet{local = t, init = v})
+        emit(fb, IRLet{source = fb.source, local = t, init = v})
         return IRExpr{fb.l.t_i64, IRLocalRef{t}}
     }
     start := bound(fb, "$lo", e.empty_start, e.start, int_lit(l.t_i64, 0))
@@ -1811,7 +1821,7 @@ lower_aggregate :: proc(fb: ^FnBuilder, id: ExprId, e: AggregateLit, gt: TypeId,
         for part, i in parts {
             init := lower_expr_to(fb, e.positional[i].expr, part)
             tmp := new_local(fb, "$result", init.type)
-            emit(fb, IRLet{local=tmp, init=init})
+            emit(fb, IRLet{source = fb.source, local=tmp, init=init})
             elems[i] = IRExpr{init.type, IRLocalRef{tmp}}
         }
         return IRExpr{ty, IRAggregate{elems}}
@@ -1886,10 +1896,10 @@ lower_slice_lit :: proc(fb: ^FnBuilder, e: SliceLit, gt: TypeId, ty: IRTypeId) -
     place: IRExpr
     if fb.is_global {
         place = global_backing(fb, arr_ty)
-        emit(fb, IRAssign{target = new_expr_from(place), value = backing})
+        emit(fb, IRAssign{source = fb.source, target = new_expr_from(place), value = backing})
     } else {
         tmp := new_local(fb, "$arr", arr_ty)
-        emit(fb, IRLet{local = tmp, init = backing})
+        emit(fb, IRLet{source = fb.source, local = tmp, init = backing})
         place = IRExpr{arr_ty, IRLocalRef{tmp}}
     }
 
@@ -1900,12 +1910,13 @@ lower_slice_lit :: proc(fb: ^FnBuilder, e: SliceLit, gt: TypeId, ty: IRTypeId) -
 }
 
 // lambdas are lifted to their own IRFunction (no captures yet)
-lower_fn_lit :: proc(fb: ^FnBuilder, e: FnLit, gt: TypeId, ty: IRTypeId) -> IRExpr {
+lower_fn_lit :: proc(fb: ^FnBuilder, e: FnLit, gt: TypeId, ty: IRTypeId, source: Span) -> IRExpr {
     l := fb.l
     name := fmt.aprintf("lambda%d", l.n_lambdas)
     l.n_lambdas += 1
 
     fn := IRFunction{
+        source = source,
         name = name, symbol = mangle(l, fb.mod, name), mod = fb.mod,
         type = lower_fn_type(l, gt, .Gala), call_conv = .Gala, linkage = .Internal,
     }
@@ -2102,7 +2113,7 @@ lower_tagged_projection :: proc(fb: ^FnBuilder, id: ExprId, base: IRExpr, gt: Ty
         span.file_name, line, col, tts(gt), e.field) // OPUS-5.5
     wrong := IRExpr{l.t_bool, IRBinary{.Ne, new_expr_from(tag), new_expr_from(expected)}} // OPUS-5.5
     fail := make([]IRStmt, 1) // OPUS-5.5
-    fail[0] = IRPanic{message} // OPUS-5.5
+    fail[0] = IRPanic{message = message} // OPUS-5.5
     steps := make([]IRStmt, 2) // OPUS-5.5
     steps[0] = IRLet{local=src, init=base}
     steps[1] = IRIf{cond=wrong, then_body=fail} // OPUS-5.5: no longer recorded for a gate here

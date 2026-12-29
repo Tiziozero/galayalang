@@ -2,6 +2,7 @@ import "core/core.gala"
 import "core/fmt.gala"
 import "core/mem.gala"
 import "core/json.gala"
+import "core/http.gala"
 
 struct JsonTarget {
     a: int,
@@ -17,7 +18,7 @@ struct JsonTarget {
 fn main(): cint {
     // @for i in 10 {
     @for f, i in @type_info(JsonTarget).fields {
-        println(i);
+        println(f.name, f.typeid, i);
     }
     println(@type_info(JsonTarget))
     println(type_info(@type_id(JsonTarget))) // runtype type info

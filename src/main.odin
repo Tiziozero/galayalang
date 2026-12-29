@@ -169,7 +169,7 @@ print_usage :: proc() {
     gala_infof("  -o:<path>            output path (default derived from the input file name)")
     gala_infof("  -release             optimise (-O2, no debug info unless -g)")
     gala_infof("  -O0 -O1 -O2 -O3 -Os  explicit optimisation level, overrides the default")
-    gala_infof("  -g                   emit debug info (always on in dev builds)")
+    gala_infof("  -g                   emit .gala source locations and debug info (default in dev builds)")
     gala_infof("  -fPIC                position independent code for -c (always on for -shared/-static)")
     gala_infof("  -target:<triple>     linux, windows, or a 64-bit Clang target triple")
     gala_infof("  -abi:sysv|win64      validate target ABI (sysv or win64)")
@@ -818,7 +818,7 @@ main :: proc() {
             cfile = fmt.aprintf("%s.gala.%d.c", build_base, n)
         }
     }
-    emit_c(program_ir, cfile)
+    emit_c(program_ir, cfile, opts.debug_info || !opts.release)
     // if get_ctx().debug do dump_program(program_ir)
 
     cc := "" // run_build supplies the selected driver

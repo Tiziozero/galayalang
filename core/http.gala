@@ -1,0 +1,910 @@
+// http.gala
+// HTTP/1.1 server: method+path routing, Response values, ctx pointer.
+//
+//     fn hello(r: ^Request): Response { return res_text("hi") }
+//
+//     s := http_server_make(8080, 0)
+//     http_get(&s, "/", hello)
+//     serve_http(&s)              // blocks until http_server_stop(&s)
+//     http_server_free(&s)
+//
+// OPUS-5.6: moved to the December core library (one import per module, no
+// @if(WINDOWS) lists) and reworked. What changed for handlers:
+//   - req_query decodes %XX and '+'. New: req_form, req_cookie, res_cookie.
+//   - r^.path is decoded too. An empty body is empty (it was one zero byte).
+//   - res_header refuses line breaks, so a value can't add headers of its own.
+//   - an empty static file is a 200, not a 404.
+// And for the server:
+//   - keep-alive, HEAD, OPTIONS, 405 with Allow, Expect: 100-continue.
+//   - headers are no longer cut off at 4096 bytes.
+//   - time limits and a connection limit, so idle clients can't pile up.
+//   - http_server_stop, which waits for the open connections to finish.
+// TLS is left out for now (core/tls.gala is gone). conn_recv, conn_send and
+// conn_close are the only functions that touch the socket: add it back there.
+
+import "./core.gala"
+forward import "./http_common.gala"
+import "./fmt.gala"
+import "./mem.gala"
+import "./strings.gala"
+import "./io.gala"
+import "./json.gala"
+import "./map.gala"
+import "./net.gala"
+import "./libc.gala"
+import "./threads.gala"
+
+// Set these before serve_http.
+MAX_HEADER_BYTES: i64 = 16384
+MAX_BODY_BYTES: i64 = 1048576
+HTTP_ARENA_BYTES: u64 = 16777216     // per connection; also bounds the biggest file served
+HTTP_MAX_CONNECTIONS: i64 = 128      // more than this get a 503
+HTTP_MAX_KEEP_ALIVE: i64 = 100       // requests answered on one connection
+HTTP_IDLE_SECONDS: i64 = 5           // silence allowed between bytes and requests
+HTTP_REQUEST_SECONDS: i64 = 30       // for one whole request to arrive
+
+// Responses up to this size go out in one send, together with their headers.
+HTTP_ONE_SEND_BYTES :: 65536
+
+alias Handler = fn(r: ^Request): Response
+
+struct Request {
+    method: string,
+    path: string,                      // percent-decoded
+    query: string,                     // raw, without the '?' (see req_query)
+    headers: ^Map::<string, string>,   // names are lowercased
+    body: []byte,
+    a: Allocator,                      // per-request arena
+    ctx: rawptr,                       // server-wide, from http_server_make
+    user: rawptr,                      // per-request slot for middleware/sessions
+    keep_alive: bool,                  // the client wants the connection kept open
+}
+
+struct Response {
+    status: i64,
+    content_type: string,
+    body: []byte,
+    extra: string,                     // pre-rendered "Name: value\r\n" lines
+}
+
+struct HttpServer {
+    port: u16,
+    routes: Map::<string, Handler>,     // "GET /path"
+    prefixes: Map::<string, Handler>,   // "GET /static/"
+    not_found: Handler,
+    ctx: rawptr,
+
+    // OPUS-5.6: guards the two fields below. Set up by serve_http, so the
+    // struct can still be returned by value from http_server_make.
+    lock: Mutex,
+    changed: Cond,
+    active: i64,                        // connections being served
+    stopping: bool,
+}
+
+
+// ---------------------------------------------------------------------------
+// Small helpers
+// ---------------------------------------------------------------------------
+
+fn http_no_bytes(): []byte {
+    return bytes_from(NULL, 0)
+}
+
+// -1 if s is empty, too long or not all digits.
+fn http_parse_uint(s: string): i64 {
+    if len(s) == 0 || len(s) > 18 { return -1 }
+    v: i64 = 0
+    for c in s {
+        if !is_digit(c) { return -1 }
+        v = v * 10 + cast(i64)(c - '0')
+    }
+    return v
+}
+
+fn http_hex_digit(c: byte): i64 {
+    if c >= '0' && c <= '9' { return cast(i64)(c - '0') }
+    if c >= 'a' && c <= 'f' { return cast(i64)(c - 'a') + 10 }
+    if c >= 'A' && c <= 'F' { return cast(i64)(c - 'A') + 10 }
+    return -1
+}
+
+// OPUS-5.6: undoes percent-encoding, and '+' for a space if `plus` is set
+// (query strings and forms, not paths). False on a bad escape or a zero byte.
+fn http_url_decode(s: string, plus: bool, a: Allocator, out: ^string): bool {
+    n := len(s)
+    if n == 0 {
+        out^ = ""
+        return true
+    }
+    buf := alloc_bytes(n, a)
+    if len(buf) == 0 { return false }
+    i := 0
+    used := 0
+    while i < n {
+        c := s[i]
+        if c == '%' {
+            if i + 2 >= n { return false }
+            hi := http_hex_digit(s[i + 1])
+            lo := http_hex_digit(s[i + 2])
+            if hi < 0 || lo < 0 || hi + lo == 0 { return false }
+            c = cast(byte)(hi * 16 + lo)
+            i += 2
+        } else if c == '+' && plus {
+            c = ' '
+        }
+        buf[used] = c
+        used += 1
+        i += 1
+    }
+    out^ = transmute(string)buf[0:used]
+    return true
+}
+
+// OPUS-5.6: finds `name` in "a=1&b=2" text and decodes its value into `out`.
+fn http_find_pair(pairs: string, name: string, a: Allocator, out: ^string): bool {
+    rest := pairs
+    while len(rest) > 0 {
+        pair := ""
+        key := ""
+        value := ""
+        after := ""
+        str_cut(rest, "&", &pair, &after)
+        rest = after
+        str_cut(pair, "=", &key, &value)
+        decoded := ""
+        if http_url_decode(key, true, a, &decoded) && str_eq(decoded, name) {
+            return http_url_decode(value, true, a, out)
+        }
+    }
+    return false
+}
+
+// OPUS-5.6: 32 hex digits from the operating system's secure random source,
+// for session ids. "" if it isn't available: never fall back to rand().
+@if(WINDOWS) {
+extern fn rand_s(value: ^u32): i32
+fn http_random_bytes(dst: []byte): bool {
+    value: u32 = 0
+    for i in cast(i64)len(dst) {
+        if rand_s(&value) != 0 { return false }
+        dst[i] = cast(byte)(value & 255)
+    }
+    return true
+}
+} else {
+extern fn getentropy(buf: rawptr, size: u64): i32
+fn http_random_bytes(dst: []byte): bool {
+    return getentropy(cast(rawptr)raw_data(dst), len(dst)) == 0
+}
+}
+
+fn http_random_token(a: Allocator): string {
+    raw := [16]byte{}
+    if !http_random_bytes(raw[0:16]) { return "" }
+    digits := "0123456789abcdef"
+    text := alloc_bytes(32, a)
+    if len(text) != 32 { return "" }
+    for i in 16 {
+        v := cast(i64)raw[i]
+        text[i * 2] = digits[v / 16]
+        text[i * 2 + 1] = digits[v % 16]
+    }
+    return transmute(string)text
+}
+
+
+// ---------------------------------------------------------------------------
+// Request accessors (for handlers)
+// ---------------------------------------------------------------------------
+
+// Case-insensitive.
+fn req_header(r: ^Request, name: string, out: ^string): bool {
+    return map_get(r^.headers, str_to_lower(name, r^.a), out)
+}
+
+// Value from the query string, decoded.
+fn req_query(r: ^Request, name: string, out: ^string): bool {
+    return http_find_pair(r^.query, name, r^.a, out)
+}
+
+// OPUS-5.6: value from a submitted <form method="post">, decoded.
+fn req_form(r: ^Request, name: string, out: ^string): bool {
+    kind := ""
+    if !req_header(r, "content-type", &kind) { return false }
+    if !str_starts_with(str_to_lower(kind, r^.a), "application/x-www-form-urlencoded") { return false }
+    return http_find_pair(transmute(string)r^.body, name, r^.a, out)
+}
+
+// OPUS-5.6: value of a cookie, as sent.
+fn req_cookie(r: ^Request, name: string, out: ^string): bool {
+    rest := ""
+    if !req_header(r, "cookie", &rest) { return false }
+    while len(rest) > 0 {
+        pair := ""
+        key := ""
+        value := ""
+        after := ""
+        str_cut(rest, ";", &pair, &after)
+        rest = after
+        if str_cut(pair, "=", &key, &value) && str_eq(str_trim(key), name) {
+            out^ = str_trim(value)
+            return true
+        }
+    }
+    return false
+}
+
+fn req_json(r: ^Request, out: ^JsonValue): bool {
+    return json_parse(transmute(string)(r^.body), out, r^.a)
+}
+
+
+// ---------------------------------------------------------------------------
+// Responses
+// ---------------------------------------------------------------------------
+
+fn res_text(body: string, status: i64 = 200): Response {
+    return Response{ status = status, content_type = "text/plain; charset=utf-8",
+                     body = transmute([]byte)(body), extra = "" }
+}
+
+fn res_html(body: string, status: i64 = 200): Response {
+    return Response{ status = status, content_type = "text/html; charset=utf-8",
+                     body = transmute([]byte)(body), extra = "" }
+}
+
+// body must already be serialized JSON.
+fn res_json(body: string, status: i64 = 200): Response {
+    return Response{ status = status, content_type = "application/json",
+                     body = transmute([]byte)(body), extra = "" }
+}
+
+// OPUS-5.6: false for text that would break out of its header line.
+fn res_header(r: ^Request, res: ^Response, name: string, value: string) {
+    if !http_token(name) || !http_header_safe(value) || http_managed_header(name) || str_eq_nocase(name, "Content-Type") {
+        println("http: dropped invalid or managed response header")
+        return
+    }
+    lines := str_join([]string{ res^.extra, name, ": ", value, "\r\n" }, "", r^.a)
+    if len(lines) > 0 { res^.extra = lines }
+}
+
+// OPUS-5.6: a cookie scripts can't read and other sites can't send along with
+// a form post. It lasts until the browser closes unless max_age (seconds) is
+// given; 0 deletes it. `value` must be plain: letters, digits, '-', '_'.
+fn res_cookie(r: ^Request, res: ^Response, name: string, value: string, max_age: i64 = -1) {
+    if !http_token(name) { return }
+    for c in value {
+        if !is_alnum(c) && c != '-' && c != '_' { return }
+    }
+    line := str_join([]string{ name, "=", value, "; Path=/; HttpOnly; SameSite=Lax" }, "", r^.a)
+    if max_age >= 0 { line = tprintfmt(r^.a, "{}; Max-Age={}", line, max_age) }
+    res_header(r, res, "Set-Cookie", line)
+}
+
+// Use status 303 to answer a form post: the browser follows with a GET.
+fn res_redirect(r: ^Request, location: string, status: i64 = 302): Response {
+    res := res_text("", status)
+    res_header(r, &res, "Location", location)
+    return res
+}
+
+fn http_mime(path: string): string {
+    if str_ends_with(path, ".html") { return "text/html; charset=utf-8" }
+    if str_ends_with(path, ".css") { return "text/css; charset=utf-8" }
+    if str_ends_with(path, ".js") { return "text/javascript; charset=utf-8" }
+    if str_ends_with(path, ".json") { return "application/json" }
+    if str_ends_with(path, ".txt") { return "text/plain; charset=utf-8" }
+    if str_ends_with(path, ".png") { return "image/png" }
+    if str_ends_with(path, ".jpg") || str_ends_with(path, ".jpeg") { return "image/jpeg" }
+    if str_ends_with(path, ".gif") { return "image/gif" }
+    if str_ends_with(path, ".webp") { return "image/webp" }
+    if str_ends_with(path, ".svg") { return "image/svg+xml" }
+    if str_ends_with(path, ".ico") { return "image/x-icon" }
+    if str_ends_with(path, ".woff2") { return "font/woff2" }
+    return "application/octet-stream"
+}
+
+// Empty content_type = guess from the extension.
+// OPUS-5.6: tells a missing file (404) from an empty one (200) and from one
+// that couldn't be read or doesn't fit HTTP_ARENA_BYTES (500).
+fn res_file(r: ^Request, path: string, content_type: string = ""): Response {
+    cpath := clone_cstring(path, r^.a)
+    if cpath == 0 { return res_text("Internal Server Error", 500) }
+    f := os_file_open(cpath)
+    if f == 0 { return res_text("Not Found", 404) }
+    size := os_file_size(f)
+    os_file_close(f)
+    // Linux lets you open a folder, and reports this as its size.
+    if size == MAX_I64 { return res_text("Not Found", 404) }
+
+    ct := content_type
+    if len(ct) == 0 { ct = http_mime(path) }
+    file := http_no_bytes()
+    if size != 0 {
+        file = open_file(path, r^.a)
+        if len(file) == 0 {
+            println("http: couldn't read", path)
+            return res_text("Internal Server Error", 500)
+        }
+    }
+    return Response{ status = 200, content_type = ct, body = file, extra = "" }
+}
+
+// ':' would reach other drives and hidden streams on Windows.
+fn http_path_unsafe(s: string): bool {
+    for c in s {
+        if c == '\\' || c == ':' || c == 0 { return true }
+    }
+    return str_contains(s, "..") || str_starts_with(s, "/")
+}
+
+// Serves root/<rest of path after prefix>. Use from a prefix route.
+fn res_static(r: ^Request, root: string, prefix: string): Response {
+    path := r^.path
+    if !str_starts_with(path, prefix) || len(path) <= len(prefix) || str_ends_with(path, "/") { return res_text("Not Found", 404) }
+    rest := str_drop(path, len(prefix))
+    if http_path_unsafe(rest) { return res_text("Forbidden", 403) }
+    return res_file(r, str_join([]string{ root, rest }, "/", r^.a))
+}
+
+fn http_reason(status: i64): string {
+    switch status {
+    case 200: return "OK"
+    case 201: return "Created"
+    case 202: return "Accepted"
+    case 204: return "No Content"
+    case 205: return "Reset Content"
+    case 301: return "Moved Permanently"
+    case 302: return "Found"
+    case 303: return "See Other"
+    case 304: return "Not Modified"
+    case 307: return "Temporary Redirect"
+    case 308: return "Permanent Redirect"
+    case 400: return "Bad Request"
+    case 401: return "Unauthorized"
+    case 403: return "Forbidden"
+    case 404: return "Not Found"
+    case 405: return "Method Not Allowed"
+    case 408: return "Request Timeout"
+    case 409: return "Conflict"
+    case 413: return "Payload Too Large"
+    case 415: return "Unsupported Media Type"
+    case 417: return "Expectation Failed"
+    case 422: return "Unprocessable Content"
+    case 429: return "Too Many Requests"
+    case 431: return "Request Header Fields Too Large"
+    case 500: return "Internal Server Error"
+    case 501: return "Not Implemented"
+    case 503: return "Service Unavailable"
+    case 505: return "HTTP Version Not Supported"
+    }
+    return "Unknown"
+}
+
+// Status line, headers and the blank line.
+// OPUS-5.6: built in a StringBuilder. It was one aprint call, which silently
+// stops at 4096 bytes and would have sent a broken response.
+fn http_head(a: Allocator, res: Response, keep_alive: bool): StringBuilder {
+    sb := sb_make(a)
+    if !sb_reserve(&sb, 256 + len(res.extra) + len(res.content_type)) { return sb }
+    sb_append(&sb, "HTTP/1.1 ")
+    sb_append_i64(&sb, res.status)
+    sb_append(&sb, " ")
+    sb_append(&sb, http_reason(res.status))
+    sb_append(&sb, "\r\n")
+    // 204 and 304 never have a body, and 204 may not announce one.
+    if res.status != 204 && res.status != 304 {
+        sb_append(&sb, "Content-Type: ")
+        sb_append(&sb, res.content_type)
+        sb_append(&sb, "\r\nContent-Length: ")
+        sb_append_i64(&sb, res.status == 205 ? 0 : cast(i64)len(res.body))
+        sb_append(&sb, "\r\n")
+    }
+    sb_append(&sb, keep_alive ? "Connection: keep-alive\r\n" : "Connection: close\r\n")
+    sb_append(&sb, res.extra)
+    sb_append(&sb, "\r\n")
+    return sb
+}
+
+
+// ---------------------------------------------------------------------------
+// Request parsing
+// ---------------------------------------------------------------------------
+
+// Parses the request line and headers. `head` ends at the blank line.
+// OPUS-5.6: returns 0, or the HTTP status to refuse the request with.
+fn http_parse_head(head: string, r: ^Request, a: Allocator): i64 {
+    request_line := ""
+    rest := ""
+    if !str_cut(head, "\r\n", &request_line, &rest) { return 400 }
+
+    method := ""
+    target := ""
+    version := ""
+    tail := ""
+    if !str_cut(request_line, " ", &method, &tail) { return 400 }
+    if !str_cut(tail, " ", &target, &version) { return 400 }
+    if !http_token(method) || !http_target_safe(target) || !str_starts_with(target, "/") { return 400 }
+    if !str_starts_with(version, "HTTP/") { return 400 }
+    if version != "HTTP/1.1" && version != "HTTP/1.0" { return 505 }
+
+    raw_path := ""
+    query := ""
+    path := ""
+    str_cut(target, "?", &raw_path, &query)
+    if !http_url_decode(raw_path, false, a, &path) { return 400 }
+
+    for c in path {
+        if c < 32 || c == 127 { return 400 }
+    }
+    headers := new::<Map::<string, string>>(a)
+    if headers == 0 { return 500 }
+    headers^ = map_make::<string, string>(32, a)
+
+    fields := 0
+    while len(rest) > 0 {
+        line := ""
+        after := ""
+        str_cut(rest, "\r\n", &line, &after)
+        rest = after
+        if len(line) == 0 { break }
+
+        fields += 1
+        if fields > 128 { return 431 }
+        name := ""
+        value := ""
+        if !str_cut(line, ":", &name, &value) || len(name) == 0 { return 400 }
+        if !http_token(name) || !http_header_safe(value) { return 400 }
+        key := str_to_lower(name, a)
+        if len(key) == 0 { return 500 }
+        value = str_trim(value)
+
+        if key == "host" {
+            if !http_target_safe(value) || str_contains(value, ",") || str_contains(value, "/") || str_contains(value, "@") || str_contains(value, "?") { return 400 }
+        }
+        // OPUS-5.6: a repeated header used to replace the first one. Lists
+        // are joined. Two lengths or hosts make the request ambiguous.
+        earlier := ""
+        if map_get(headers, key, &earlier) {
+            if key == "content-length" || key == "host" { return 400 }
+            value = str_join([]string{ earlier, value }, key == "cookie" ? "; " : ", ", a)
+            if len(value) == 0 { return 500 }
+        }
+        if !map_put(headers, key, value) { return 500 }
+    }
+
+    if version == "HTTP/1.1" && !map_has(headers, "host") { return 400 }
+
+    // 1.1 keeps the connection open unless told otherwise, 1.0 the reverse.
+    wish := ""
+    map_get(headers, "connection", &wish)
+    keep := !http_list_has(wish, "close") && (version == "HTTP/1.1" || http_list_has(wish, "keep-alive"))
+
+    r^ = Request{ method = method, path = path, query = query, headers = headers,
+                  body = http_no_bytes(), a = a, ctx = 0, user = 0, keep_alive = keep }
+    return 0
+}
+
+// Index of the "\r\n\r\n" that ends the headers, or -1.
+fn http_find_header_end(b: []byte, start: i64, limit: i64): i64 {
+    i := start
+    while i + 3 < limit {
+        if b[i] == '\r' && b[i + 1] == '\n' && b[i + 2] == '\r' && b[i + 3] == '\n' {
+            return i
+        }
+        i += 1
+    }
+    return -1
+}
+
+
+// ---------------------------------------------------------------------------
+// Connection: the only code that touches the socket (TLS would go here).
+// ---------------------------------------------------------------------------
+
+struct ConnData {
+    s: ^HttpServer,
+    client: TcpSocket,
+    // OPUS-5.6: `buf` outlives a single request, because a client may send the
+    // next one early. used = bytes the last request took, got = bytes received.
+    buf: []byte,
+    used: i64,
+    got: i64,
+    deadline: i64,      // when the current request must be complete, 0 = not started
+}
+
+// Bytes read. 0 = the client closed, -1 = error, -2 = timed out.
+fn conn_recv(c: ^ConnData, dst: []byte): i64 {
+    if c^.deadline != 0 && time(0) > c^.deadline { return -2 }
+    r := tcp_recv(c^.client, dst)
+    if net_ok(r.err) { return r.n }
+    return net_is_timeout(r.err) ? -2 : -1
+}
+
+fn conn_send(c: ^ConnData, data: []byte): bool {
+    return net_ok(tcp_send_all(c^.client, data))
+}
+
+// OPUS-5.6: with `drain`, first reads what the client is still sending (up to
+// a second of silence or 4 MB). Closing on unread data resets the connection,
+// and the client would never see the error it was sent.
+fn conn_close(c: ^ConnData, drain: bool) {
+    if drain {
+        tcp_shutdown(c^.client, SHUT_WR)
+        tcp_set_recv_timeout(c^.client, 1, 0)
+        c^.deadline = time(0) + 5
+        left := 4194304
+        while left > 0 {
+            n := conn_recv(c, c^.buf)
+            if n <= 0 { break }
+            left -= n
+        }
+    }
+    tcp_shutdown(c^.client, SHUT_RDWR)
+    tcp_close(c^.client)
+}
+
+// Sends a response. OPUS-5.6: a small body travels with its headers, since two
+// small sends in a row can stall for tens of milliseconds. A big one is sent
+// from where it is instead of being copied.
+fn http_send(c: ^ConnData, a: Allocator, res: Response, keep_alive: bool, head_only: bool): bool {
+    if !http_header_safe(res.content_type) || res.status < 200 || res.status > 599 { return false }
+    head := http_head(a, res, keep_alive)
+    if sb_len(&head) == 0 { return false }
+    skip_body := head_only || len(res.body) == 0 || res.status == 204 || res.status == 205 || res.status == 304
+    if skip_body { return conn_send(c, sb_bytes(&head)) }
+    if len(res.body) <= HTTP_ONE_SEND_BYTES && sb_append_bytes(&head, res.body) {
+        return conn_send(c, sb_bytes(&head))
+    }
+    return conn_send(c, sb_bytes(&head)) && conn_send(c, res.body)
+}
+
+// Reads one whole request (headers + Content-Length body) into `req`.
+// Returns 0 on success, -1 to just close, or an HTTP status to reply with.
+// The strings in `req` point into c^.buf: they are valid until the next call.
+fn http_read_request(c: ^ConnData, a: Allocator, req: ^Request): i64 {
+    // Move the start of the next request, if any, to the front.
+    left := c^.got - c^.used
+    if left > 0 && c^.used > 0 {
+        mem_copy(cast(rawptr)&c^.buf[0], cast(rawptr)&c^.buf[c^.used], cast(u64)left)
+    }
+    c^.got = left
+    c^.used = 0
+    c^.deadline = left > 0 ? time(0) + HTTP_REQUEST_SECONDS : 0
+
+    limit := cast(i64)len(c^.buf)
+    head_end := http_find_header_end(c^.buf, 0, c^.got)
+    while head_end < 0 {
+        if c^.got >= limit { return 431 }
+        n := conn_recv(c, c^.buf[c^.got:limit])
+        if n == -2 && c^.got > 0 { return 408 }
+        if n <= 0 { return -1 }
+        if c^.got == 0 { c^.deadline = time(0) + HTTP_REQUEST_SECONDS }
+        start := c^.got > 3 ? c^.got - 3 : 0
+        c^.got += n
+        head_end = http_find_header_end(c^.buf, start, c^.got)
+    }
+
+    head_len := head_end + 4
+    refused := http_parse_head(transmute(string)c^.buf[0:head_len], req, a)
+    if refused != 0 { return refused }
+
+    if map_has(req^.headers, "transfer-encoding") {
+        if map_has(req^.headers, "content-length") { return 400 }
+        return 501
+    }
+    expect := ""
+    if map_get(req^.headers, "expect", &expect) && !str_eq_nocase(expect, "100-continue") { return 417 }
+
+    want: i64 = 0
+    length_text := ""
+    if map_get(req^.headers, "content-length", &length_text) {
+        want = http_parse_uint(length_text)
+        if want < 0 { return 400 }
+        if want > MAX_BODY_BYTES { return 413 }
+    }
+    c^.used = head_len
+    if want == 0 { return 0 }
+
+    body := alloc_bytes(want, a)
+    if len(body) == 0 { return 500 }
+    have := c^.got - head_len
+    if have > want { have = want }
+    if have > 0 {
+        mem_copy(cast(rawptr)&body[0], cast(rawptr)&c^.buf[head_len], cast(u64)have)
+        c^.used += have
+    }
+
+    // OPUS-5.6: curl waits for this go-ahead before it sends a big body.
+    if have < want && len(expect) > 0 {
+        go_ahead := "HTTP/1.1 100 Continue\r\n\r\n"
+        if !conn_send(c, transmute([]byte)go_ahead) { return -1 }
+    }
+    while have < want {
+        n := conn_recv(c, body[have:want])
+        if n == -2 { return 408 }
+        if n <= 0 { return -1 }
+        have += n
+    }
+    req^.body = body
+    return 0
+}
+
+
+// ---------------------------------------------------------------------------
+// Server / routing
+// ---------------------------------------------------------------------------
+
+fn http_default_not_found(r: ^Request): Response {
+    return res_text("Not Found", 404)
+}
+
+fn http_server_make(port: u16, ctx: rawptr): HttpServer {
+    return HttpServer{
+        port = port,
+        routes = map_make::<string, Handler>(64, heap_allocator()),
+        prefixes = map_make::<string, Handler>(16, heap_allocator()),
+        not_found = http_default_not_found,
+        ctx = ctx,
+        lock = MUTEX_ZERO,
+        changed = COND_ZERO,
+        active = 0,
+        stopping = false,
+    }
+}
+
+// Frees the heap-allocated "METHOD /path" key strings of a route map.
+fn http_free_keys(m: ^Map::<string, Handler>) {
+    for i in map_slots(m) {
+        if map_slot_full(m, i) { string_del(m^.keys[i], heap_allocator()) }
+    }
+}
+
+// Call after serve_http has returned.
+fn http_server_free(s: ^HttpServer) {
+    http_free_keys(&s^.routes)
+    http_free_keys(&s^.prefixes)
+    map_del(&s^.routes)
+    map_del(&s^.prefixes)
+}
+
+fn http_route_key(method: string, path: string, a: Allocator): string {
+    return str_join([]string{ method, path }, " ", a)
+}
+
+// Keys are heap strings; http_server_free releases them.
+// OPUS-5.6: registering a route twice replaces the handler without leaking.
+fn http_add_route(m: ^Map::<string, Handler>, method: string, path: string, h: Handler) {
+    key := http_route_key(method, path, heap_allocator())
+    slot := map_get_ptr(m, key)
+    if slot != 0 {
+        slot^ = h
+        string_del(key, heap_allocator())
+        return
+    }
+    if !map_put(m, key, h) { string_del(key, heap_allocator()) }
+}
+
+fn http_route(s: ^HttpServer, method: string, path: string, h: Handler) {
+    http_add_route(&s^.routes, method, path, h)
+}
+
+fn http_get(s: ^HttpServer, path: string, h: Handler) {
+    http_route(s, "GET", path, h)
+}
+
+fn http_post(s: ^HttpServer, path: string, h: Handler) {
+    http_route(s, "POST", path, h)
+}
+
+// Matches any path starting with `prefix` (which should end in '/').
+fn http_route_prefix(s: ^HttpServer, method: string, prefix: string, h: Handler) {
+    http_add_route(&s^.prefixes, method, prefix, h)
+}
+
+// Exact route first, then the longest matching prefix. Leaves *out alone if none.
+fn http_find_handler(s: ^HttpServer, method: string, path: string, a: Allocator, out: ^Handler): bool {
+    key := http_route_key(method, path, a)
+    if map_get(&s^.routes, key, out) { return true }
+    // Scan registered prefixes once, without allocating a key for each slash.
+    best := 0
+    for i in map_slots(&s^.prefixes) {
+        if !map_slot_full(&s^.prefixes, i) continue
+        prefix := s^.prefixes.keys[i]
+        if len(prefix) > best && str_starts_with(key, prefix) {
+            best = len(prefix)
+            out^ = s^.prefixes.vals[i]
+        }
+    }
+    return best > 0
+}
+
+fn http_allowed(routes: ^Map::<string, Handler>, r: ^Request, prefix: bool, previous: string): string {
+    allowed := previous
+    for i in map_slots(routes) {
+        if !map_slot_full(routes, i) continue
+        method := ""
+        path := ""
+        str_cut(routes^.keys[i], " ", &method, &path)
+        if prefix && !str_starts_with(r^.path, path) continue
+        if !prefix && path != r^.path continue
+        if http_list_has(allowed, method) continue
+        allowed = len(allowed) == 0 ? method : str_join([]string{ allowed, method }, ", ", r^.a)
+    }
+    return allowed
+}
+
+// OPUS-5.6: picks and runs the handler. HEAD runs the GET handler (http_send
+// leaves the body out). A path that only exists under other methods is a 405
+// naming them, and OPTIONS gets the same list.
+fn http_dispatch(s: ^HttpServer, r: ^Request): Response {
+    h: Handler = s^.not_found
+    if http_find_handler(s, r^.method, r^.path, r^.a, &h) { return h(r) }
+    if r^.method == "HEAD" && http_find_handler(s, "GET", r^.path, r^.a, &h) { return h(r) }
+
+    allowed := http_allowed(&s^.routes, r, false, "")
+    allowed = http_allowed(&s^.prefixes, r, true, allowed)
+    if len(allowed) == 0 {
+        missing := s^.not_found
+        return missing(r)
+    }
+    if http_list_has(allowed, "GET") && !http_list_has(allowed, "HEAD") {
+        allowed = str_join([]string{ allowed, "HEAD" }, ", ", r^.a)
+    }
+    if !http_list_has(allowed, "OPTIONS") { allowed = str_join([]string{ allowed, "OPTIONS" }, ", ", r^.a) }
+    res := r^.method == "OPTIONS" ? res_text("", 204) : res_text("Method Not Allowed", 405)
+    res_header(r, &res, "Allow", allowed)
+    return res
+}
+
+fn http_is_stopping(s: ^HttpServer): bool {
+    mutex_lock(&s^.lock)
+    stopping := s^.stopping
+    mutex_unlock(&s^.lock)
+    return stopping
+}
+
+// OPUS-5.6: answers requests until the client leaves, asks to close, or runs
+// into a limit. One arena serves the whole connection, emptied in between.
+fn http_serve_requests(c: ^ConnData, arena: ^Arena) {
+    s := c^.s
+    a := arena_allocator(arena)
+    answered := 0
+    while true {
+        arena_reset(arena)
+        req := Request{ method = "", path = "", query = "", headers = 0, body = http_no_bytes(),
+                        a = a, ctx = 0, user = 0, keep_alive = false }
+        status := http_read_request(c, a, &req)
+        if status < 0 {
+            conn_close(c, false)
+            return
+        }
+        if status > 0 {
+            http_send(c, a, res_text(http_reason(status), status), false, req.method == "HEAD")
+            conn_close(c, true)
+            return
+        }
+        req.ctx = s^.ctx
+        res := http_dispatch(s, &req)
+        println("{} {} {}", req.method, req.path, res.status)
+
+        answered += 1
+        keep := req.keep_alive && answered < HTTP_MAX_KEEP_ALIVE && !http_is_stopping(s)
+        if !http_send(c, a, res, keep, req.method == "HEAD") || !keep {
+            conn_close(c, false)
+            return
+        }
+    }
+}
+
+// The body of a connection's thread.
+fn handle_connection(c: ^ConnData) {
+    s := c^.s
+    arena := arena_make(HTTP_ARENA_BYTES, heap_allocator())
+    c^.buf = alloc_bytes(MAX_HEADER_BYTES, heap_allocator())
+    if arena_remaining(&arena) > 0 && len(c^.buf) > 0 {
+        if net_ok(tcp_set_recv_timeout(c^.client, HTTP_IDLE_SECONDS, 0)) && net_ok(tcp_set_send_timeout(c^.client, HTTP_IDLE_SECONDS, 0)) {
+            http_serve_requests(c, &arena)
+        } else {
+            conn_close(c, false)
+        }
+    } else {
+        conn_close(c, false)
+    }
+    slice_del(c^.buf, heap_allocator())
+    arena_del(&arena)
+    ptr_del(c, heap_allocator())
+
+    // Last: once `active` reaches 0 the server may be freed.
+    mutex_lock(&s^.lock)
+    s^.active -= 1
+    cond_broadcast(&s^.changed)
+    mutex_unlock(&s^.lock)
+}
+
+// Gives the client a thread of its own.
+// OPUS-5.6: answers 503 when the server is full, or when out of memory or
+// threads (those used to leave the client waiting).
+fn http_spawn_connection(s: ^HttpServer, client: TcpSocket) {
+    mutex_lock(&s^.lock)
+    room := s^.active < HTTP_MAX_CONNECTIONS
+    if room { s^.active += 1 }
+    mutex_unlock(&s^.lock)
+
+    if room {
+        c := new::<ConnData>(heap_allocator())
+        if c != 0 {
+            c^.used = 0
+            c^.got = 0
+            c^.deadline = 0
+            c^.s = s
+            c^.client = client
+            th := thread_spawn(handle_connection, c)
+            if th.started {
+                thread_detach(th)
+                return
+            }
+            ptr_del(c, heap_allocator())
+        }
+        mutex_lock(&s^.lock)
+        s^.active -= 1
+        mutex_unlock(&s^.lock)
+    }
+    busy := "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nRetry-After: 1\r\nConnection: close\r\n\r\n"
+    tcp_send_all(client, transmute([]byte)busy)
+    tcp_shutdown(client, SHUT_RDWR)
+    tcp_close(client)
+}
+
+// Plain HTTP server. Returns 0 after http_server_stop, -1 if it can't listen.
+fn serve_http(s: ^HttpServer): i32 {
+    listener_r := tcp_listen(s^.port, 64)
+    if !net_ok(listener_r.err) {
+        println("Failed to listen on port {}: {}", s^.port, net_error_message(listener_r.err.kind))
+        return -1
+    }
+    listener := listener_r.sock
+    mutex_init(&s^.lock)
+    cond_init(&s^.changed)
+
+    println("Listening on http://localhost:{}", s^.port)
+    while !http_is_stopping(s) {
+        client_r := tcp_accept(listener)
+        if !net_ok(client_r.err) {
+            // Most likely out of sockets: give the others time to finish.
+            println("Failed to accept a client:", net_error_message(client_r.err.kind))
+            sleep_ms(50)
+            continue
+        }
+        // http_server_stop was called while we were blocked in accept.
+        if http_is_stopping(s) {
+            tcp_close(client_r.sock)
+            break
+        }
+        http_spawn_connection(s, client_r.sock)
+    }
+
+    println("Shutting down.")
+    tcp_close(listener)
+    // OPUS-5.6: the connection threads use `s`, so wait for them.
+    mutex_lock(&s^.lock)
+    while s^.active > 0 { cond_wait(&s^.changed, &s^.lock) }
+    mutex_unlock(&s^.lock)
+    cond_del(&s^.changed)
+    mutex_del(&s^.lock)
+    return 0
+}
+
+// OPUS-5.6: makes serve_http return once the open connections are done. Call
+// it from a handler or another thread. It replaces the `running` global, which
+// only took effect when the next client happened to connect.
+fn http_server_stop(s: ^HttpServer) {
+    mutex_lock(&s^.lock)
+    s^.stopping = true
+    mutex_unlock(&s^.lock)
+    // Connecting to ourselves is the portable way to wake up accept.
+    wake := tcp_connect("127.0.0.1", s^.port)
+    if net_ok(wake.err) { tcp_close(wake.sock) }
+}

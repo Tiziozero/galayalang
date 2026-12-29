@@ -1,0 +1,708 @@
+// Buffered HTTP/1.1 client. Use one arena per operation, including redirects.
+// The response and its header views live until the arena is reset.
+import "./core.gala"
+import "./net.gala"
+import "./mem.gala"
+import "./map.gala"
+import "./strings.gala"
+import "./http_common.gala"
+
+hc_max_head :: 65536
+hc_timeout_seconds: i64 = 30
+
+// Responses bigger than this are rejected (64 MB).
+hc_max_response: i64 = 67108864
+
+struct Url {
+    https: bool,
+    host: string,
+    port: u16,
+    path: string,
+}
+
+struct ClientHeader {
+    k, v: string,
+}
+
+struct HttpClientResponse {
+    ok: bool,
+    err: string,
+    status: i64,
+    reason: string,
+    headers: ^Map::<string, string>, // keys are lowercased
+    body: []byte,
+}
+
+struct HttpConn {
+    sock: TcpSocket,
+}
+
+// Growable byte buffer. Old blocks are never freed, so use an arena.
+struct ByteBuf {
+    data: []byte,
+    n: i64,
+    a: Allocator,
+    failed: bool,
+}
+
+
+// ---------------------------------------------------------------- ByteBuf
+
+fn bb_make(a: Allocator, capacity: i64): ByteBuf {
+    return ByteBuf{ data = alloc_bytes(capacity, a), n = 0, a = a, failed = false }
+}
+
+fn bb_reserve(b: ^ByteBuf, extra: i64): bool {
+    if b^.failed { return false }
+
+    if extra < 0 || b^.n > MAX_I64 - extra {
+        b^.failed = true
+        return false
+    }
+    need := b^.n + extra
+    capacity := cast(i64)len(b^.data)
+    if need <= capacity { return true }
+
+    if need > MAX_I64 / 2 {
+        b^.failed = true
+        return false
+    }
+    newcap := capacity * 2
+    if newcap < 4096 { newcap = 4096 }
+    while newcap < need { newcap = newcap * 2 }
+
+    bigger := alloc_bytes(newcap, b^.a)
+    if len(bigger) == 0 {
+        b^.failed = true
+        return false
+    }
+
+    if b^.n > 0 {
+        old := b^.data
+        mem_copy(transmute(rawptr)&bigger[0], transmute(rawptr)&old[0], cast(u64)(b^.n))
+    }
+    b^.data = bigger
+    return true
+}
+
+fn bb_put_byte(b: ^ByteBuf, v: byte) {
+    if !bb_reserve(b, 1) { return }
+    d := b^.data
+    d[b^.n] = v
+    b^.n += 1
+}
+
+fn bb_crlf(b: ^ByteBuf) {
+    bb_put_byte(b, 13)
+    bb_put_byte(b, 10)
+}
+
+fn bb_put_str(b: ^ByteBuf, s: string) {
+    count := len(s)
+    if count == 0 { return }
+    if !bb_reserve(b, count) { return }
+    d := b^.data
+    mem_copy(transmute(rawptr)&d[b^.n], transmute(rawptr)&s[0], cast(u64)count)
+    b^.n += count
+}
+
+fn bb_put_bytes(b: ^ByteBuf, src: []byte) {
+    count := cast(i64)len(src)
+    if count == 0 { return }
+    if !bb_reserve(b, count) { return }
+    d := b^.data
+    mem_copy(transmute(rawptr)&d[b^.n], transmute(rawptr)&src[0], cast(u64)count)
+    b^.n += count
+}
+
+fn hc_digits(v: i64): i64 {
+    x := v
+    count := 1
+    while x >= 10 {
+        x = x / 10
+        count += 1
+    }
+    return count
+}
+
+fn bb_put_int(b: ^ByteBuf, v: i64) {
+    digits := hc_digits(v)
+    if !bb_reserve(b, digits) { return }
+    d := b^.data
+    x := v
+    i := digits - 1
+    while i >= 0 {
+        d[b^.n + i] = cast(byte)(48 + x % 10)
+        x = x / 10
+        i -= 1
+    }
+    b^.n += digits
+}
+
+// The filled part of the buffer.
+fn bb_bytes(b: ^ByteBuf): []byte {
+    d := b^.data
+    return d[:b^.n]
+}
+
+
+// ---------------------------------------------------------------- strings
+
+fn hc_digit(c: byte): i64 {
+    if c >= 48 && c <= 57 { return cast(i64)(c) - 48 }
+    if c >= 97 && c <= 102 { return cast(i64)(c) - 87 }
+    if c >= 65 && c <= 70 { return cast(i64)(c) - 55 }
+    return -1
+}
+
+// Returns -1 on empty or invalid input.
+fn hc_parse_int(s: string, base: i64): i64 {
+    if len(s) == 0 { return -1 }
+    v := 0
+    i := 0
+    while i < len(s) {
+        d := hc_digit(s[i])
+        if d < 0 || d >= base { return -1 }
+        // OPUS-5.6: a number too long for i64 used to wrap around.
+        if v > (MAX_I64 - d) / base { return -1 }
+        v = v * base + d
+        i += 1
+    }
+    return v
+}
+
+// Everything before the first sep; advances the string past it.
+fn hc_take_until(s: ^string, sep: byte): string {
+    i := 0
+    while i < len(s^) {
+        if s^[i] == sep {
+            result := transmute(string)(s^[:i])
+            s^ = transmute(string)(s^[i + 1:])
+            return result
+        }
+        i += 1
+    }
+    result_all := transmute(string)(s^[:i])
+    s^ = transmute(string)(s^[i:])
+    return result_all
+}
+
+// Next CRLF-terminated line, or "" if none is left.
+fn hc_next_line(s: ^string): string {
+    i := 0
+    while i + 1 < len(s^) {
+        if s^[i] == 13 && s^[i + 1] == 10 {
+            result := transmute(string)(s^[:i])
+            s^ = transmute(string)(s^[i + 2:])
+            return result
+        }
+        i += 1
+    }
+    return ""
+}
+
+
+// ---------------------------------------------------------------- bytes
+
+// Index of the CRLF at or after start, or -1.
+fn hc_find_crlf(hay: []byte, start: i64): i64 {
+    i := start
+    while i + 1 < cast(i64)len(hay) {
+        if hay[i] == 13 && hay[i + 1] == 10 { return i }
+        i += 1
+    }
+    return -1
+}
+
+// Index of the CRLFCRLF that ends the header block, or -1.
+fn hc_find_head_end(hay: []byte, start: i64): i64 {
+    i := start
+    while i + 3 < cast(i64)len(hay) {
+        if hay[i] == 13 && hay[i + 1] == 10 && hay[i + 2] == 13 && hay[i + 3] == 10 {
+            return i
+        }
+        i += 1
+    }
+    return -1
+}
+
+
+// ---------------------------------------------------------------- url
+
+// Parses http(s)://host[:port][/path?query]. No IPv6 literals.
+fn hc_strip_fragment(raw: string): string {
+    hash := str_index_byte(raw, 35)
+    return hash < 0 ? raw : str_take(raw, hash)
+}
+
+fn hc_scheme(s: string, prefix: string): bool {
+    return len(s) >= len(prefix) && str_eq_nocase(str_take(s, len(prefix)), prefix)
+}
+
+fn url_parse(raw: string, out: ^Url): bool {
+    rest := hc_strip_fragment(raw)
+    if !http_target_safe(rest) { return false }
+    https := false
+    port := 80
+
+    if hc_scheme(rest, "https://") {
+        https = true
+        port = 443
+        rest = transmute(string)(rest[8:])
+    } else if hc_scheme(rest, "http://") {
+        rest = transmute(string)(rest[7:])
+    }
+
+    slash := 0
+    while slash < len(rest) && rest[slash] != 47 && rest[slash] != 63 { slash += 1 }
+
+    authority := transmute(string)(rest[:slash])
+    path := "/"
+    if slash < len(rest) { path = transmute(string)(rest[slash:]) }
+
+    host := authority
+    colon := str_index_byte(authority, 58)
+    if colon >= 0 {
+        host = transmute(string)(authority[:colon])
+        port_str := transmute(string)(authority[colon + 1:])
+        port = hc_parse_int(port_str, 10)
+        if port <= 0 || port > 65535 { return false }
+    }
+    if len(host) == 0 || len(host) > 253 { return false }
+    for ch in host {
+        if !is_alnum(ch) && ch != 45 && ch != 46 && ch != 95 { return false }
+    }
+
+    out^ = Url{ https = https, host = host, port = cast(u16)port, path = path }
+    return true
+}
+
+
+// ---------------------------------------------------------------- connection
+
+fn hc_connect(u: Url, c: ^HttpConn): string {
+    // OPUS-5.6: say why, and never send an https request in the clear.
+    if u.https { return "https isn't supported yet" }
+    r := tcp_connect(u.host, u.port)
+    if r.err.kind != .ok { return net_error_message(r.err.kind) }
+
+    // Don't hang forever on a dead server.
+    if !net_ok(tcp_set_recv_timeout(r.sock, hc_timeout_seconds, 0)) || !net_ok(tcp_set_send_timeout(r.sock, hc_timeout_seconds, 0)) {
+        tcp_close(r.sock)
+        return "cannot set socket timeouts"
+    }
+    c^.sock = r.sock
+    return ""
+}
+
+// Sends everything or returns false.
+fn hc_send(c: ^HttpConn, data: []byte): bool {
+    if len(data) == 0 { return true }
+    return net_ok(tcp_send_all(c^.sock, data))
+}
+
+// Bytes read; <= 0 on close or error.
+fn hc_recv(c: ^HttpConn, buf: []byte): i64 {
+    r := tcp_recv(c^.sock, buf)
+    if !net_ok(r.err) { return -1 }
+    return r.n
+}
+
+fn hc_close(c: ^HttpConn) {
+    tcp_shutdown(c^.sock, SHUT_RDWR)
+    tcp_close(c^.sock)
+}
+
+// 1 = progress, 0 = clean EOF, -1 = limit, -2 = socket error, -3 = allocation.
+fn hc_fill(c: ^HttpConn, rb: ^ByteBuf): i64 {
+    room := hc_max_response - rb^.n
+    if room <= 0 {
+        probe := [1]byte{}
+        n := hc_recv(c, probe[:])
+        if n < 0 { return -2 }
+        return n == 0 ? 0 : -1
+    }
+    if room > 16384 { room = 16384 }
+    available := cast(i64)len(rb^.data) - rb^.n
+    if available > 0 && available < room { room = available }
+    if !bb_reserve(rb, room) { return -3 }
+    d := rb^.data
+    got := hc_recv(c, d[rb^.n:rb^.n + room])
+    if got < 0 { return -2 }
+    if got == 0 { return 0 }
+    rb^.n += got
+    return 1
+}
+
+fn hc_read_error(st: i64): string {
+    if st == -3 { return "out of memory reading response" }
+    if st == -2 { return "receive failed or timed out" }
+    if st == -1 { return "response too large" }
+    return "unexpected end of response"
+}
+
+// ---------------------------------------------------------------- request
+
+fn hc_fail(msg: string): HttpClientResponse {
+    return HttpClientResponse{
+        ok = false, err = msg, status = 0, reason = "",
+        headers = 0, body = bytes_from(NULL, 0),
+    }
+}
+
+fn hc_has_header(headers: []ClientHeader, name: string): bool {
+    for h in headers {
+        if str_eq_nocase(h.k, name) { return true }
+    }
+    return false
+}
+
+fn hc_build_request(a: Allocator, method: string, u: Url, headers: []ClientHeader, body: []byte): ByteBuf {
+    b := bb_make(a, 1024)
+
+    bb_put_str(&b, method)
+    bb_put_str(&b, " ")
+    if str_starts_with(u.path, "?") { bb_put_str(&b, "/") }
+    bb_put_str(&b, u.path)
+    bb_put_str(&b, " HTTP/1.1")
+    bb_crlf(&b)
+
+    bb_put_str(&b, "Host: ")
+    bb_put_str(&b, u.host)
+    port := cast(i64)(u.port)
+    if (u.https && port != 443) || (!u.https && port != 80) {
+        bb_put_str(&b, ":")
+        bb_put_int(&b, port)
+    }
+    bb_crlf(&b)
+
+    if !hc_has_header(headers, "User-Agent") {
+        bb_put_str(&b, "User-Agent: gala-http/0.1")
+        bb_crlf(&b)
+    }
+    if !hc_has_header(headers, "Accept") {
+        bb_put_str(&b, "Accept: */*")
+        bb_crlf(&b)
+    }
+    bb_put_str(&b, "Connection: close")
+    bb_crlf(&b)
+
+    // OPUS-5.6: a POST without a body says so, some servers insist on it.
+    if len(body) > 0 || str_eq_nocase(method, "POST") || str_eq_nocase(method, "PUT") || str_eq_nocase(method, "PATCH") {
+        bb_put_str(&b, "Content-Length: ")
+        bb_put_int(&b, cast(i64)len(body))
+        bb_crlf(&b)
+    }
+
+    for h in headers {
+        bb_put_str(&b, h.k)
+        bb_put_str(&b, ": ")
+        bb_put_str(&b, h.v)
+        bb_crlf(&b)
+    }
+
+    bb_crlf(&b)
+    // Larger bodies are sent directly from the caller’s slice.
+    if len(body) <= 16384 { bb_put_bytes(&b, body) }
+    return b
+}
+
+
+// ---------------------------------------------------------------- response
+
+// Decode in place. The write cursor always trails the next unread chunk.
+// Only offsets survive hc_fill, which can move the backing allocation.
+fn hc_read_chunked(c: ^HttpConn, rb: ^ByteBuf, start: i64, written: ^i64): string {
+    pos := start
+    written^ = 0
+    trailers := false
+    trailer_start := 0
+    while true {
+        eol := hc_find_crlf(bb_bytes(rb), pos)
+        while eol < 0 {
+            if rb^.n - pos > 8192 { return "chunk line too long" }
+            scan := rb^.n > pos ? rb^.n - 1 : pos
+            st := hc_fill(c, rb)
+            if st <= 0 { return hc_read_error(st) }
+            eol = hc_find_crlf(bb_bytes(rb), scan)
+        }
+        if eol - pos > 8192 { return "chunk line too long" }
+        data := bb_bytes(rb)
+        line := transmute(string)data[pos:eol]
+        pos = eol + 2
+        if !http_header_safe(line) { return "invalid chunk line" }
+        if trailers {
+            if pos - trailer_start > hc_max_head { return "trailers too large" }
+            if len(line) == 0 { return "" }
+            name := ""
+            value := ""
+            if !str_cut(line, ":", &name, &value) || !http_token(name) || http_managed_header(name) { return "invalid trailer" }
+            continue
+        }
+        semi := str_index_byte(line, 59)
+        if semi >= 0 { line = str_trim(str_take(line, semi)) }
+        size := hc_parse_int(line, 16)
+        if size < 0 || size > hc_max_response - pos - 2 { return "invalid or oversized chunk" }
+        if size == 0 {
+            trailers = true
+            trailer_start = pos
+            continue
+        }
+        while rb^.n < pos + size + 2 {
+            status := hc_fill(c, rb)
+            if status <= 0 { return hc_read_error(status) }
+        }
+        buf := bb_bytes(rb)
+        if buf[pos + size] != 13 || buf[pos + size + 1] != 10 { return "missing chunk terminator" }
+        mem_copy(cast(rawptr)&buf[start + written^], cast(rawptr)&buf[pos], cast(u64)size)
+        written^ = written^ + size
+        pos += size + 2
+    }
+    return "incomplete chunked response"
+}
+
+fn hc_request_valid(method: string, u: Url, headers: []ClientHeader): bool {
+    if !http_token(method) || !http_target_safe(u.path) || !http_target_safe(u.host) { return false }
+    if !str_starts_with(u.path, "/") && !str_starts_with(u.path, "?") { return false }
+    for h in headers {
+        if !http_token(h.k) || !http_header_safe(h.v) || http_managed_header(h.k) || str_eq_nocase(h.k, "Host") { return false }
+    }
+    return true
+}
+
+fn http_do_once(a: Allocator, method: string, u: Url, headers: []ClientHeader, body: []byte): HttpClientResponse {
+    if !hc_request_valid(method, u, headers) { return hc_fail("invalid request or reserved header") }
+    req := hc_build_request(a, method, u, headers, body)
+    if req.failed { return hc_fail("out of memory building request") }
+
+    conn := HttpConn{ sock = net_invalid_socket() }
+    c := &conn
+    cerr := hc_connect(u, c)
+    if len(cerr) != 0 { return hc_fail(cerr) }
+
+    if !hc_send(c, bb_bytes(&req)) || (len(body) > 16384 && !hc_send(c, body)) {
+        hc_close(c)
+        return hc_fail("failed to send request")
+    }
+
+    // Read until the header block is complete.
+    rb := bb_make(a, 16384)
+    status: i64 = 0
+    reason := ""
+    head_start := 0
+    head_end := -1
+    scan := 0
+    while true {
+        head_end = hc_find_head_end(bb_bytes(&rb), scan)
+        if (head_end < 0 && rb.n >= hc_max_head) || head_end + 4 > hc_max_head {
+            hc_close(c)
+            return hc_fail("response headers too large")
+        }
+        if head_end >= 0 {
+            so_far := bb_bytes(&rb)
+            first := transmute(string)(so_far[head_start:head_end + 2])
+            interim := hc_next_line(&first)
+            proto := hc_take_until(&interim, 32)
+            digits := hc_take_until(&interim, 32)
+            code := hc_parse_int(digits, 10)
+            if (proto != "HTTP/1.1" && proto != "HTTP/1.0") || len(digits) != 3 || code < 100 || code > 599 || !http_header_safe(interim) {
+                hc_close(c)
+                return hc_fail("malformed status line")
+            }
+            if code >= 200 {
+                status = code
+                reason = interim
+                break
+            }
+            if code == 101 {
+                hc_close(c)
+                return hc_fail("protocol upgrades unsupported")
+            }
+            head_start = head_end + 4
+            scan = head_start
+            continue
+        }
+        if rb.n > scan + 3 { scan = rb.n - 3 }
+        st_head := hc_fill(c, &rb)
+        if st_head <= 0 {
+            hc_close(c)
+            return hc_fail(hc_read_error(st_head))
+        }
+    }
+    body_start := head_end + 4
+
+    // +2 so the last header line also ends in CRLF.
+    all_head := bb_bytes(&rb)
+    head := transmute(string)(all_head[head_start:head_end + 2])
+
+    hc_next_line(&head) // status was parsed above
+
+    // Framing and redirect fields must be unique. Other duplicates keep the last value.
+    hdrs := new::<Map::<string, string>>(a)
+    if hdrs == 0 { hc_close(c); return hc_fail("out of memory") }
+    hdrs^ = map_make::<string, string>(64, a)
+    while true {
+        line := hc_next_line(&head)
+        if len(line) == 0 { break }
+        colon := str_index_byte(line, 58)
+        if colon <= 0 || !http_token(str_take(line, colon)) || !http_header_safe(line) {
+            hc_close(c)
+            return hc_fail("invalid response header")
+        }
+        key := str_to_lower(str_take(line, colon), a)
+        val := str_trim(str_drop(line, colon + 1))
+        if (key == "content-length" || key == "transfer-encoding" || key == "location") && map_has(hdrs, key) {
+            hc_close(c)
+            return hc_fail("duplicate response header")
+        }
+        if len(key) == 0 || !map_put(hdrs, key, val) {
+            hc_close(c)
+            return hc_fail("out of memory reading headers")
+        }
+    }
+
+    result_body := bytes_from(NULL, 0)
+
+    no_body := str_eq_nocase(method, "HEAD") || status == 204 || status == 205 || status == 304
+
+    te := ""
+    clen_str := ""
+    is_chunked := map_get(hdrs, "transfer-encoding", &te)
+    has_len := map_get(hdrs, "content-length", &clen_str)
+    if is_chunked && (has_len || !str_eq_nocase(te, "chunked")) {
+        hc_close(c)
+        return hc_fail("ambiguous or unsupported response framing")
+    }
+    clen := has_len ? hc_parse_int(clen_str, 10) : 0
+    if clen < 0 {
+        hc_close(c)
+        return hc_fail("invalid content-length")
+    }
+    if !no_body && is_chunked {
+        decoded: i64 = 0
+        merr := hc_read_chunked(c, &rb, body_start, &decoded)
+        if len(merr) != 0 {
+            hc_close(c)
+            return hc_fail(merr)
+        }
+        decoded_buf := bb_bytes(&rb)
+        result_body = decoded_buf[body_start:body_start + decoded]
+    }
+    if !no_body && !is_chunked && has_len {
+        if clen > hc_max_response - body_start {
+            hc_close(c)
+            return hc_fail("bad content-length")
+        }
+        while rb.n < body_start + clen {
+            st_body := hc_fill(c, &rb)
+            if st_body <= 0 {
+                hc_close(c)
+                return hc_fail(hc_read_error(st_body))
+            }
+        }
+        all_len := bb_bytes(&rb)
+        len_tail := all_len[body_start:]
+        result_body = len_tail[:clen]
+    }
+    if !no_body && !is_chunked && !has_len {
+        // No framing: the body runs until the server closes the connection.
+        while true {
+            st_close := hc_fill(c, &rb)
+            if st_close < 0 {
+                hc_close(c)
+                return hc_fail(hc_read_error(st_close))
+            }
+            if st_close == 0 { break }
+        }
+        all_eof := bb_bytes(&rb)
+        eof_tail := all_eof[body_start:]
+        result_body = eof_tail[:]
+    }
+
+    hc_close(c)
+    return HttpClientResponse{
+        ok = true, err = "", status = status, reason = reason,
+        headers = hdrs, body = result_body,
+    }
+}
+
+fn hc_is_redirect(status: i64): bool {
+    return status == 301 || status == 302 || status == 303 || status == 307 || status == 308
+}
+
+// Performs a request. Follows up to max_redirects redirects (0 = none, like plain curl).
+fn http_request(
+    a: Allocator,
+    method: string,
+    url: string,
+    headers: []ClientHeader,
+    body: []byte,
+    max_redirects: i64 = 0,
+): HttpClientResponse {
+    u := Url{ https = false, host = "", port = 0, path = "" }
+    if !url_parse(url, &u) { return hc_fail("invalid url") }
+
+    active := headers
+    m := method
+    payload := body
+    hops := 0
+
+    while true {
+        resp := http_do_once(a, m, u, active, payload)
+        if !resp.ok { return resp }
+        if hops >= max_redirects || !hc_is_redirect(resp.status) { return resp }
+
+        loc := ""
+        if !map_get(resp.headers, "location", &loc) { return resp }
+
+        loc = hc_strip_fragment(loc)
+        if len(loc) == 0 { return resp }
+        next := u
+        if hc_scheme(loc, "http://") || hc_scheme(loc, "https://") {
+            if !url_parse(loc, &next) { return hc_fail("bad redirect url") }
+        } else if str_starts_with(loc, "//") {
+            if !url_parse(str_join([]string{ "http:", loc }, "", a), &next) { return hc_fail("bad redirect authority") }
+        } else if str_starts_with(loc, "/") {
+            next.path = loc
+        } else if str_starts_with(loc, "?") {
+            base := ""
+            query := ""
+            str_cut(u.path, "?", &base, &query)
+            if len(base) == 0 { base = "/" }
+            next.path = str_join([]string{ base, loc }, "", a)
+        } else {
+            return hc_fail("unsupported relative redirect")
+        }
+        if u.https != next.https || u.port != next.port || !str_eq_nocase(u.host, next.host) {
+            return hc_fail("cross-origin redirect refused")
+        }
+        u = next
+        if (resp.status == 303 && m != "HEAD") || ((resp.status == 301 || resp.status == 302) && m == "POST") {
+            m = "GET"
+            payload = bytes_from(NULL, 0)
+            filtered := make_slice::<ClientHeader>(cast(i64)len(active), a)
+            if len(filtered) != len(active) { return hc_fail("out of memory") }
+            count := 0
+            for h in active {
+                if str_eq_nocase(h.k, "Content-Type") || str_eq_nocase(h.k, "Content-Encoding") || str_eq_nocase(h.k, "Expect") continue
+                filtered[count] = h
+                count += 1
+            }
+            active = filtered[:count]
+        }
+        hops += 1
+    }
+
+    return hc_fail("unreachable")
+}
+
+fn http_client_get(a: Allocator, url: string, max_redirects: i64 = 0): HttpClientResponse {
+    return http_request(a, "GET", url, make_slice::<ClientHeader>(0, a), bytes_from(NULL, 0), max_redirects)
+}
+
+fn http_client_post(a: Allocator, url: string, body: string, content_type: string): HttpClientResponse {
+    hs := [1]ClientHeader{}
+    hs[0] = ClientHeader{ k = "Content-Type", v = content_type }
+    return http_request(a, "POST", url, hs[:], transmute([]byte)(body), 0)
+}
+

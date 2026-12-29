@@ -653,6 +653,12 @@ fn format_into(b: ^Builder, fmt_str: string, args: []any) {
         if c == CHAR_LBRACE { spec = fmt_placeholder(fmt_str, i) }
         if spec.span > 0 {
             if arg_index < len(args) {
+                // For floats, {:N} means N decimal places. Use {:>N} for width.
+                if spec.span >= 4 && fmt_str[i+1] == 58 && spec.align == 0 &&
+                   spec.places < 0 && len(spec.style) == 0 && type_info(args[arg_index].id)^.kind == .Float {
+                    spec.places = spec.width
+                    spec.width = 0
+                }
                 fmt_spec_into(b, args[arg_index], spec)
             } else {
                 builder_push_string(b, "<missing>")

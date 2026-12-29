@@ -1,0 +1,41 @@
+// Wire syntax shared by the HTTP server and client.
+import "./strings.gala"
+
+fn http_token(s: string): bool {
+    if len(s) == 0 { return false }
+    for c in s {
+        if !is_alnum(c) && str_index_byte("!#$%&'*+-.^_`|~", c) < 0 { return false }
+    }
+    return true
+}
+
+fn http_header_safe(s: string): bool {
+    for c in s {
+        if (c < 32 && c != 9) || c == 127 { return false }
+    }
+    return true
+}
+
+fn http_target_safe(s: string): bool {
+    for c in s {
+        if c <= 32 || c == 127 || c == 35 || c == 92 { return false }
+    }
+    return len(s) > 0
+}
+
+fn http_list_has(s: string, item: string): bool {
+    rest := s
+    while len(rest) > 0 {
+        part := ""
+        tail := ""
+        str_cut(rest, ",", &part, &tail)
+        if str_eq_nocase(str_trim(part), item) { return true }
+        rest = tail
+    }
+    return false
+}
+
+fn http_managed_header(name: string): bool {
+    return str_eq_nocase(name, "Content-Length") || str_eq_nocase(name, "Transfer-Encoding") ||
+           str_eq_nocase(name, "Connection") || str_eq_nocase(name, "Trailer") || str_eq_nocase(name, "Upgrade")
+}

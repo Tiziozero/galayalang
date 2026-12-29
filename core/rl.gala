@@ -1,16 +1,9 @@
-// ASTRA-6.2 Use the bundled Raylib under src/lib.
-// CLAUDE OPUS 5.5: removed the semicolons that end statements, to match tour.gala.
-// CLAUDE OPUS 5.5: this was rl_posix.gala, now shared by Linux and Windows;
-// rl_posix.gala and rl_windows.gala forward it. The Windows system
-// libraries come from the @link below (core_old/rl_windows.gala used
-// /DEFAULTLIB lines). Link raylib itself as before, e.g.
-// -l:src/lib/libraylib.so.620 on Linux or -l:src/lib/raylib.lib on Windows.
-// rl.gala
+// Desktop Raylib 6.2. Link the bundled libraylib.so.620 or raylib.lib.
+// Optional modules and raymath functions require matching library exports.
 import "./core.gala"
 import "./fmt.gala"
 
-// @link("./libraylib.so.600")
-@link(WINDOWS, "opengl32", "gdi32", "winmm", "user32", "shell32") // CLAUDE OPUS 5.5:
+@link(WINDOWS, "opengl32", "gdi32", "winmm", "user32", "shell32")
 
 // ============================================================
 // Types
@@ -232,246 +225,709 @@ struct Music {
 }
 
 
+alias TextureCubemap = Texture
+
+struct NPatchInfo {
+    source: Rectangle,
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+    layout: i32,
+}
+
+struct Wave {
+    frameCount: u32,
+    sampleRate: u32,
+    sampleSize: u32,
+    channels: u32,
+    data: rawptr,
+}
+
+struct VrDeviceInfo {
+    hResolution: i32,
+    vResolution: i32,
+    hScreenSize: f32,
+    vScreenSize: f32,
+    eyeToScreenDistance: f32,
+    lensSeparationDistance: f32,
+    interpupillaryDistance: f32,
+    lensDistortionValues: [4]f32,
+    chromaAbCorrection: [4]f32,
+}
+
+struct VrStereoConfig {
+    projection: [2]Matrix,
+    viewOffset: [2]Matrix,
+    leftLensCenter: [2]f32,
+    rightLensCenter: [2]f32,
+    leftScreenCenter: [2]f32,
+    rightScreenCenter: [2]f32,
+    scale: [2]f32,
+    scaleIn: [2]f32,
+}
+
+struct FilePathList {
+    count: u32,
+    paths: ^^byte,
+}
+
+struct AutomationEvent {
+    frame: u32,
+    kind: u32,
+    params: [4]i32,
+}
+
+struct AutomationEventList {
+    capacity: u32,
+    count: u32,
+    events: ^AutomationEvent,
+}
+
+struct rlVertexBuffer {
+    elementCount: i32,
+    vertices: ^f32,
+    texcoords: ^f32,
+    normals: ^f32,
+    colors: ^u8,
+    indices: ^u32,
+    vaoId: u32,
+    vboId: [5]u32,
+}
+
+struct rlDrawCall {
+    mode: i32,
+    vertexCount: i32,
+    vertexAlignment: i32,
+    textureId: u32,
+}
+
+struct rlRenderBatch {
+    bufferCount: i32,
+    currentBuffer: i32,
+    vertexBuffer: ^rlVertexBuffer,
+    draws: ^rlDrawCall,
+    drawCounter: i32,
+    currentDepth: f32,
+}
+
+struct Float3 {
+    v: [3]f32,
+}
+
+struct Float16 {
+    v: [16]f32,
+}
+
 // ============================================================
-// Constants
+// Raylib constants
 // ============================================================
 
-// ---- config flags (SetConfigFlags, call BEFORE InitWindow) ----
-FLAG_VSYNC_HINT         :: 0x00000040
-FLAG_FULLSCREEN_MODE    :: 0x00000002
-FLAG_WINDOW_RESIZABLE   :: 0x00000004
+
+// ConfigFlags
+FLAG_VSYNC_HINT :: 0x00000040
+FLAG_FULLSCREEN_MODE :: 0x00000002
+FLAG_WINDOW_RESIZABLE :: 0x00000004
 FLAG_WINDOW_UNDECORATED :: 0x00000008
-FLAG_WINDOW_HIDDEN      :: 0x00000080
-FLAG_WINDOW_ALWAYS_RUN  :: 0x00000100
-FLAG_MSAA_4X_HINT       :: 0x00000020   // smooths geometry edges, big visual win for cheap
-FLAG_INTERLACED_HINT    :: 0x00010000
+FLAG_WINDOW_HIDDEN :: 0x00000080
+FLAG_WINDOW_MINIMIZED :: 0x00000200
+FLAG_WINDOW_MAXIMIZED :: 0x00000400
+FLAG_WINDOW_UNFOCUSED :: 0x00000800
+FLAG_WINDOW_TOPMOST :: 0x00001000
+FLAG_WINDOW_ALWAYS_RUN :: 0x00000100
+FLAG_WINDOW_TRANSPARENT :: 0x00000010
+FLAG_WINDOW_HIGHDPI :: 0x00002000
+FLAG_WINDOW_MOUSE_PASSTHROUGH :: 0x00004000
+FLAG_BORDERLESS_WINDOWED_MODE :: 0x00008000
+FLAG_MSAA_4X_HINT :: 0x00000020
+FLAG_INTERLACED_HINT :: 0x00010000
 
-// ---- keys ----
-KEY_NULL          : i32 = 0
-KEY_SPACE         : i32 = 32
-KEY_ESCAPE        : i32 = 256
-KEY_ENTER         : i32 = 257
-KEY_TAB           : i32 = 258
-KEY_BACKSPACE     : i32 = 259
-KEY_INSERT        : i32 = 260
-KEY_DELETE        : i32 = 261
-KEY_RIGHT         : i32 = 262
-KEY_LEFT          : i32 = 263
-KEY_DOWN          : i32 = 264
-KEY_UP            : i32 = 265
-KEY_PAGE_UP       : i32 = 266
-KEY_PAGE_DOWN     : i32 = 267
-KEY_HOME          : i32 = 268
-KEY_END           : i32 = 269
+// TraceLogLevel
+LOG_ALL :: 0
+LOG_TRACE :: 1
+LOG_DEBUG :: 2
+LOG_INFO :: 3
+LOG_WARNING :: 4
+LOG_ERROR :: 5
+LOG_FATAL :: 6
+LOG_NONE :: 7
 
-KEY_F1            : i32 = 290
-KEY_F2            : i32 = 291
-KEY_F3            : i32 = 292
-KEY_F4            : i32 = 293
-KEY_F5            : i32 = 294
-KEY_F6            : i32 = 295
-KEY_F7            : i32 = 296
-KEY_F8            : i32 = 297
-KEY_F9            : i32 = 298
-KEY_F10           : i32 = 299
-KEY_F11           : i32 = 300
-KEY_F12           : i32 = 301
+// KeyboardKey
+KEY_NULL :: 0
+KEY_APOSTROPHE :: 39
+KEY_COMMA :: 44
+KEY_MINUS :: 45
+KEY_PERIOD :: 46
+KEY_SLASH :: 47
+KEY_ZERO :: 48
+KEY_ONE :: 49
+KEY_TWO :: 50
+KEY_THREE :: 51
+KEY_FOUR :: 52
+KEY_FIVE :: 53
+KEY_SIX :: 54
+KEY_SEVEN :: 55
+KEY_EIGHT :: 56
+KEY_NINE :: 57
+KEY_SEMICOLON :: 59
+KEY_EQUAL :: 61
+KEY_A :: 65
+KEY_B :: 66
+KEY_C :: 67
+KEY_D :: 68
+KEY_E :: 69
+KEY_F :: 70
+KEY_G :: 71
+KEY_H :: 72
+KEY_I :: 73
+KEY_J :: 74
+KEY_K :: 75
+KEY_L :: 76
+KEY_M :: 77
+KEY_N :: 78
+KEY_O :: 79
+KEY_P :: 80
+KEY_Q :: 81
+KEY_R :: 82
+KEY_S :: 83
+KEY_T :: 84
+KEY_U :: 85
+KEY_V :: 86
+KEY_W :: 87
+KEY_X :: 88
+KEY_Y :: 89
+KEY_Z :: 90
+KEY_LEFT_BRACKET :: 91
+KEY_BACKSLASH :: 92
+KEY_RIGHT_BRACKET :: 93
+KEY_GRAVE :: 96
+KEY_SPACE :: 32
+KEY_ESCAPE :: 256
+KEY_ENTER :: 257
+KEY_TAB :: 258
+KEY_BACKSPACE :: 259
+KEY_INSERT :: 260
+KEY_DELETE :: 261
+KEY_RIGHT :: 262
+KEY_LEFT :: 263
+KEY_DOWN :: 264
+KEY_UP :: 265
+KEY_PAGE_UP :: 266
+KEY_PAGE_DOWN :: 267
+KEY_HOME :: 268
+KEY_END :: 269
+KEY_CAPS_LOCK :: 280
+KEY_SCROLL_LOCK :: 281
+KEY_NUM_LOCK :: 282
+KEY_PRINT_SCREEN :: 283
+KEY_PAUSE :: 284
+KEY_F1 :: 290
+KEY_F2 :: 291
+KEY_F3 :: 292
+KEY_F4 :: 293
+KEY_F5 :: 294
+KEY_F6 :: 295
+KEY_F7 :: 296
+KEY_F8 :: 297
+KEY_F9 :: 298
+KEY_F10 :: 299
+KEY_F11 :: 300
+KEY_F12 :: 301
+KEY_LEFT_SHIFT :: 340
+KEY_LEFT_CONTROL :: 341
+KEY_LEFT_ALT :: 342
+KEY_LEFT_SUPER :: 343
+KEY_RIGHT_SHIFT :: 344
+KEY_RIGHT_CONTROL :: 345
+KEY_RIGHT_ALT :: 346
+KEY_RIGHT_SUPER :: 347
+KEY_KB_MENU :: 348
+KEY_KP_0 :: 320
+KEY_KP_1 :: 321
+KEY_KP_2 :: 322
+KEY_KP_3 :: 323
+KEY_KP_4 :: 324
+KEY_KP_5 :: 325
+KEY_KP_6 :: 326
+KEY_KP_7 :: 327
+KEY_KP_8 :: 328
+KEY_KP_9 :: 329
+KEY_KP_DECIMAL :: 330
+KEY_KP_DIVIDE :: 331
+KEY_KP_MULTIPLY :: 332
+KEY_KP_SUBTRACT :: 333
+KEY_KP_ADD :: 334
+KEY_KP_ENTER :: 335
+KEY_KP_EQUAL :: 336
+KEY_BACK :: 4
+KEY_MENU :: 5
+KEY_VOLUME_UP :: 24
+KEY_VOLUME_DOWN :: 25
 
-KEY_LEFT_SHIFT    : i32 = 340
-KEY_LEFT_CONTROL  : i32 = 341
-KEY_LEFT_ALT      : i32 = 342
-KEY_LEFT_SUPER    : i32 = 343
-KEY_RIGHT_SHIFT   : i32 = 344
-KEY_RIGHT_CONTROL : i32 = 345
-KEY_RIGHT_ALT     : i32 = 346
-KEY_RIGHT_SUPER   : i32 = 347
+// MouseButton
+MOUSE_BUTTON_LEFT :: 0
+MOUSE_BUTTON_RIGHT :: 1
+MOUSE_BUTTON_MIDDLE :: 2
+MOUSE_BUTTON_SIDE :: 3
+MOUSE_BUTTON_EXTRA :: 4
+MOUSE_BUTTON_FORWARD :: 5
+MOUSE_BUTTON_BACK :: 6
 
-KEY_ZERO  : i32 = 48
-KEY_ONE   : i32 = 49
-KEY_TWO   : i32 = 50
-KEY_THREE : i32 = 51
-KEY_FOUR  : i32 = 52
-KEY_FIVE  : i32 = 53
-KEY_SIX   : i32 = 54
-KEY_SEVEN : i32 = 55
-KEY_EIGHT : i32 = 56
-KEY_NINE  : i32 = 57
+// MouseCursor
+MOUSE_CURSOR_DEFAULT :: 0
+MOUSE_CURSOR_ARROW :: 1
+MOUSE_CURSOR_IBEAM :: 2
+MOUSE_CURSOR_CROSSHAIR :: 3
+MOUSE_CURSOR_POINTING_HAND :: 4
+MOUSE_CURSOR_RESIZE_EW :: 5
+MOUSE_CURSOR_RESIZE_NS :: 6
+MOUSE_CURSOR_RESIZE_NWSE :: 7
+MOUSE_CURSOR_RESIZE_NESW :: 8
+MOUSE_CURSOR_RESIZE_ALL :: 9
+MOUSE_CURSOR_NOT_ALLOWED :: 10
 
-KEY_A : i32 = 65
-KEY_B : i32 = 66
-KEY_C : i32 = 67
-KEY_D : i32 = 68
-KEY_E : i32 = 69
-KEY_F : i32 = 70
-KEY_G : i32 = 71
-KEY_H : i32 = 72
-KEY_I : i32 = 73
-KEY_J : i32 = 74
-KEY_K : i32 = 75
-KEY_L : i32 = 76
-KEY_M : i32 = 77
-KEY_N : i32 = 78
-KEY_O : i32 = 79
-KEY_P : i32 = 80
-KEY_Q : i32 = 81
-KEY_R : i32 = 82
-KEY_S : i32 = 83
-KEY_T : i32 = 84
-KEY_U : i32 = 85
-KEY_V : i32 = 86
-KEY_W : i32 = 87
-KEY_X : i32 = 88
-KEY_Y : i32 = 89
-KEY_Z : i32 = 90
+// GamepadButton
+GAMEPAD_BUTTON_UNKNOWN :: 0
+GAMEPAD_BUTTON_LEFT_FACE_UP :: 1
+GAMEPAD_BUTTON_LEFT_FACE_RIGHT :: 2
+GAMEPAD_BUTTON_LEFT_FACE_DOWN :: 3
+GAMEPAD_BUTTON_LEFT_FACE_LEFT :: 4
+GAMEPAD_BUTTON_RIGHT_FACE_UP :: 5
+GAMEPAD_BUTTON_RIGHT_FACE_RIGHT :: 6
+GAMEPAD_BUTTON_RIGHT_FACE_DOWN :: 7
+GAMEPAD_BUTTON_RIGHT_FACE_LEFT :: 8
+GAMEPAD_BUTTON_LEFT_TRIGGER_1 :: 9
+GAMEPAD_BUTTON_LEFT_TRIGGER_2 :: 10
+GAMEPAD_BUTTON_RIGHT_TRIGGER_1 :: 11
+GAMEPAD_BUTTON_RIGHT_TRIGGER_2 :: 12
+GAMEPAD_BUTTON_MIDDLE_LEFT :: 13
+GAMEPAD_BUTTON_MIDDLE :: 14
+GAMEPAD_BUTTON_MIDDLE_RIGHT :: 15
+GAMEPAD_BUTTON_LEFT_THUMB :: 16
+GAMEPAD_BUTTON_RIGHT_THUMB :: 17
 
-// ---- mouse ----
-MOUSE_BUTTON_LEFT   : i32 = 0
-MOUSE_BUTTON_RIGHT  : i32 = 1
-MOUSE_BUTTON_MIDDLE : i32 = 2
-MOUSE_BUTTON_SIDE   : i32 = 3
-MOUSE_BUTTON_EXTRA  : i32 = 4
+// GamepadAxis
+GAMEPAD_AXIS_LEFT_X :: 0
+GAMEPAD_AXIS_LEFT_Y :: 1
+GAMEPAD_AXIS_RIGHT_X :: 2
+GAMEPAD_AXIS_RIGHT_Y :: 3
+GAMEPAD_AXIS_LEFT_TRIGGER :: 4
+GAMEPAD_AXIS_RIGHT_TRIGGER :: 5
 
-// ---- camera ----
-CAMERA_PERSPECTIVE  :: 0
-CAMERA_ORTHOGRAPHIC :: 1
+// MaterialMapIndex
+MATERIAL_MAP_ALBEDO :: 0
+MATERIAL_MAP_METALNESS :: 1
+MATERIAL_MAP_NORMAL :: 2
+MATERIAL_MAP_ROUGHNESS :: 3
+MATERIAL_MAP_OCCLUSION :: 4
+MATERIAL_MAP_EMISSION :: 5
+MATERIAL_MAP_HEIGHT :: 6
+MATERIAL_MAP_CUBEMAP :: 7
+MATERIAL_MAP_IRRADIANCE :: 8
+MATERIAL_MAP_PREFILTER :: 9
+MATERIAL_MAP_BRDF :: 10
 
-CAMERA_CUSTOM       :: 0
-CAMERA_FREE         :: 1
-CAMERA_ORBITAL      :: 2
+// ShaderLocationIndex
+SHADER_LOC_VERTEX_POSITION :: 0
+SHADER_LOC_VERTEX_TEXCOORD01 :: 1
+SHADER_LOC_VERTEX_TEXCOORD02 :: 2
+SHADER_LOC_VERTEX_NORMAL :: 3
+SHADER_LOC_VERTEX_TANGENT :: 4
+SHADER_LOC_VERTEX_COLOR :: 5
+SHADER_LOC_MATRIX_MVP :: 6
+SHADER_LOC_MATRIX_VIEW :: 7
+SHADER_LOC_MATRIX_PROJECTION :: 8
+SHADER_LOC_MATRIX_MODEL :: 9
+SHADER_LOC_MATRIX_NORMAL :: 10
+SHADER_LOC_VECTOR_VIEW :: 11
+SHADER_LOC_COLOR_DIFFUSE :: 12
+SHADER_LOC_COLOR_SPECULAR :: 13
+SHADER_LOC_COLOR_AMBIENT :: 14
+SHADER_LOC_MAP_ALBEDO :: 15
+SHADER_LOC_MAP_METALNESS :: 16
+SHADER_LOC_MAP_NORMAL :: 17
+SHADER_LOC_MAP_ROUGHNESS :: 18
+SHADER_LOC_MAP_OCCLUSION :: 19
+SHADER_LOC_MAP_EMISSION :: 20
+SHADER_LOC_MAP_HEIGHT :: 21
+SHADER_LOC_MAP_CUBEMAP :: 22
+SHADER_LOC_MAP_IRRADIANCE :: 23
+SHADER_LOC_MAP_PREFILTER :: 24
+SHADER_LOC_MAP_BRDF :: 25
+SHADER_LOC_VERTEX_BONEIDS :: 26
+SHADER_LOC_VERTEX_BONEWEIGHTS :: 27
+SHADER_LOC_MATRIX_BONETRANSFORMS :: 28
+SHADER_LOC_VERTEX_INSTANCETRANSFORM :: 29
+
+// ShaderUniformDataType
+SHADER_UNIFORM_FLOAT :: 0
+SHADER_UNIFORM_VEC2 :: 1
+SHADER_UNIFORM_VEC3 :: 2
+SHADER_UNIFORM_VEC4 :: 3
+SHADER_UNIFORM_INT :: 4
+SHADER_UNIFORM_IVEC2 :: 5
+SHADER_UNIFORM_IVEC3 :: 6
+SHADER_UNIFORM_IVEC4 :: 7
+SHADER_UNIFORM_UINT :: 8
+SHADER_UNIFORM_UIVEC2 :: 9
+SHADER_UNIFORM_UIVEC3 :: 10
+SHADER_UNIFORM_UIVEC4 :: 11
+SHADER_UNIFORM_SAMPLER2D :: 12
+
+// ShaderAttributeDataType
+SHADER_ATTRIB_FLOAT :: 0
+SHADER_ATTRIB_VEC2 :: 1
+SHADER_ATTRIB_VEC3 :: 2
+SHADER_ATTRIB_VEC4 :: 3
+
+// PixelFormat
+PIXELFORMAT_UNCOMPRESSED_GRAYSCALE :: 1
+PIXELFORMAT_UNCOMPRESSED_GRAY_ALPHA :: 2
+PIXELFORMAT_UNCOMPRESSED_R5G6B5 :: 3
+PIXELFORMAT_UNCOMPRESSED_R8G8B8 :: 4
+PIXELFORMAT_UNCOMPRESSED_R5G5B5A1 :: 5
+PIXELFORMAT_UNCOMPRESSED_R4G4B4A4 :: 6
+PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 :: 7
+PIXELFORMAT_UNCOMPRESSED_R32 :: 8
+PIXELFORMAT_UNCOMPRESSED_R32G32B32 :: 9
+PIXELFORMAT_UNCOMPRESSED_R32G32B32A32 :: 10
+PIXELFORMAT_UNCOMPRESSED_R16 :: 11
+PIXELFORMAT_UNCOMPRESSED_R16G16B16 :: 12
+PIXELFORMAT_UNCOMPRESSED_R16G16B16A16 :: 13
+PIXELFORMAT_COMPRESSED_DXT1_RGB :: 14
+PIXELFORMAT_COMPRESSED_DXT1_RGBA :: 15
+PIXELFORMAT_COMPRESSED_DXT3_RGBA :: 16
+PIXELFORMAT_COMPRESSED_DXT5_RGBA :: 17
+PIXELFORMAT_COMPRESSED_ETC1_RGB :: 18
+PIXELFORMAT_COMPRESSED_ETC2_RGB :: 19
+PIXELFORMAT_COMPRESSED_ETC2_EAC_RGBA :: 20
+PIXELFORMAT_COMPRESSED_PVRT_RGB :: 21
+PIXELFORMAT_COMPRESSED_PVRT_RGBA :: 22
+PIXELFORMAT_COMPRESSED_ASTC_4x4_RGBA :: 23
+PIXELFORMAT_COMPRESSED_ASTC_8x8_RGBA :: 24
+
+// TextureFilter
+TEXTURE_FILTER_POINT :: 0
+TEXTURE_FILTER_BILINEAR :: 1
+TEXTURE_FILTER_TRILINEAR :: 2
+TEXTURE_FILTER_ANISOTROPIC_4X :: 3
+TEXTURE_FILTER_ANISOTROPIC_8X :: 4
+TEXTURE_FILTER_ANISOTROPIC_16X :: 5
+
+// TextureWrap
+TEXTURE_WRAP_REPEAT :: 0
+TEXTURE_WRAP_CLAMP :: 1
+TEXTURE_WRAP_MIRROR_REPEAT :: 2
+TEXTURE_WRAP_MIRROR_CLAMP :: 3
+
+// CubemapLayout
+CUBEMAP_LAYOUT_AUTO_DETECT :: 0
+CUBEMAP_LAYOUT_LINE_VERTICAL :: 1
+CUBEMAP_LAYOUT_LINE_HORIZONTAL :: 2
+CUBEMAP_LAYOUT_CROSS_THREE_BY_FOUR :: 3
+CUBEMAP_LAYOUT_CROSS_FOUR_BY_THREE :: 4
+
+// FontType
+FONT_DEFAULT :: 0
+FONT_BITMAP :: 1
+FONT_SDF :: 2
+
+// BlendMode
+BLEND_ALPHA :: 0
+BLEND_ADDITIVE :: 1
+BLEND_MULTIPLIED :: 2
+BLEND_ADD_COLORS :: 3
+BLEND_SUBTRACT_COLORS :: 4
+BLEND_ALPHA_PREMULTIPLY :: 5
+BLEND_CUSTOM :: 6
+BLEND_CUSTOM_SEPARATE :: 7
+
+// Gesture
+GESTURE_NONE :: 0
+GESTURE_TAP :: 1
+GESTURE_DOUBLETAP :: 2
+GESTURE_HOLD :: 4
+GESTURE_DRAG :: 8
+GESTURE_SWIPE_RIGHT :: 16
+GESTURE_SWIPE_LEFT :: 32
+GESTURE_SWIPE_UP :: 64
+GESTURE_SWIPE_DOWN :: 128
+GESTURE_PINCH_IN :: 256
+GESTURE_PINCH_OUT :: 512
+
+// CameraMode
+CAMERA_CUSTOM :: 0
+CAMERA_FREE :: 1
+CAMERA_ORBITAL :: 2
 CAMERA_FIRST_PERSON :: 3
 CAMERA_THIRD_PERSON :: 4
 
-// ---- logging ----
-LOG_ALL     :: 0
-LOG_TRACE   :: 1
-LOG_DEBUG   :: 2
-LOG_INFO    :: 3
-LOG_WARNING :: 4
-LOG_ERROR   :: 5
-LOG_FATAL   :: 6
-LOG_NONE    :: 7
+// CameraProjection
+CAMERA_PERSPECTIVE :: 0
+CAMERA_ORTHOGRAPHIC :: 1
 
-// ---- textures ----
-TEXTURE_FILTER_POINT           :: 0
-TEXTURE_FILTER_BILINEAR        :: 1
-TEXTURE_FILTER_TRILINEAR       :: 2
-TEXTURE_FILTER_ANISOTROPIC_4X  :: 3
-TEXTURE_FILTER_ANISOTROPIC_8X  :: 4
-TEXTURE_FILTER_ANISOTROPIC_16X :: 5
+// NPatchLayout
+NPATCH_NINE_PATCH :: 0
+NPATCH_THREE_PATCH_VERTICAL :: 1
+NPATCH_THREE_PATCH_HORIZONTAL :: 2
 
-TEXTURE_WRAP_REPEAT        :: 0
-TEXTURE_WRAP_CLAMP         :: 1
-TEXTURE_WRAP_MIRROR_REPEAT :: 2
-TEXTURE_WRAP_MIRROR_CLAMP  :: 3
+// ============================================================
+// rlgl constants
+// ============================================================
 
-// ---- blending ----
-BLEND_ALPHA              :: 0
-BLEND_ADDITIVE           :: 1
-BLEND_MULTIPLIED         :: 2
-BLEND_ADD_COLORS         :: 3
-BLEND_SUBTRACT_COLORS    :: 4
-BLEND_ALPHA_PREMULTIPLY  :: 5
+RL_TEXTURE_WRAP_S :: 0x2802
+RL_TEXTURE_WRAP_T :: 0x2803
+RL_TEXTURE_MAG_FILTER :: 0x2800
+RL_TEXTURE_MIN_FILTER :: 0x2801
+RL_TEXTURE_FILTER_NEAREST :: 0x2600
+RL_TEXTURE_FILTER_LINEAR :: 0x2601
+RL_TEXTURE_FILTER_MIP_NEAREST :: 0x2700
+RL_TEXTURE_FILTER_NEAREST_MIP_LINEAR :: 0x2702
+RL_TEXTURE_FILTER_LINEAR_MIP_NEAREST :: 0x2701
+RL_TEXTURE_FILTER_MIP_LINEAR :: 0x2703
+RL_TEXTURE_FILTER_ANISOTROPIC :: 0x3000
+RL_TEXTURE_MIPMAP_BIAS_RATIO :: 0x4000
+RL_TEXTURE_WRAP_REPEAT :: 0x2901
+RL_TEXTURE_WRAP_CLAMP :: 0x812F
+RL_TEXTURE_WRAP_MIRROR_REPEAT :: 0x8370
+RL_TEXTURE_WRAP_MIRROR_CLAMP :: 0x8742
+RL_MODELVIEW :: 0x1700
+RL_PROJECTION :: 0x1701
+RL_TEXTURE :: 0x1702
+RL_LINES :: 0x0001
+RL_TRIANGLES :: 0x0004
+RL_QUADS :: 0x0007
+RL_UNSIGNED_BYTE :: 0x1401
+RL_FLOAT :: 0x1406
+RL_STREAM_DRAW :: 0x88E0
+RL_STREAM_READ :: 0x88E1
+RL_STREAM_COPY :: 0x88E2
+RL_STATIC_DRAW :: 0x88E4
+RL_STATIC_READ :: 0x88E5
+RL_STATIC_COPY :: 0x88E6
+RL_DYNAMIC_DRAW :: 0x88E8
+RL_DYNAMIC_READ :: 0x88E9
+RL_DYNAMIC_COPY :: 0x88EA
+RL_FRAGMENT_SHADER :: 0x8B30
+RL_VERTEX_SHADER :: 0x8B31
+RL_COMPUTE_SHADER :: 0x91B9
+RL_ZERO :: 0
+RL_ONE :: 1
+RL_SRC_COLOR :: 0x0300
+RL_ONE_MINUS_SRC_COLOR :: 0x0301
+RL_SRC_ALPHA :: 0x0302
+RL_ONE_MINUS_SRC_ALPHA :: 0x0303
+RL_DST_ALPHA :: 0x0304
+RL_ONE_MINUS_DST_ALPHA :: 0x0305
+RL_DST_COLOR :: 0x0306
+RL_ONE_MINUS_DST_COLOR :: 0x0307
+RL_SRC_ALPHA_SATURATE :: 0x0308
+RL_CONSTANT_COLOR :: 0x8001
+RL_ONE_MINUS_CONSTANT_COLOR :: 0x8002
+RL_CONSTANT_ALPHA :: 0x8003
+RL_ONE_MINUS_CONSTANT_ALPHA :: 0x8004
+RL_FUNC_ADD :: 0x8006
+RL_MIN :: 0x8007
+RL_MAX :: 0x8008
+RL_FUNC_SUBTRACT :: 0x800A
+RL_FUNC_REVERSE_SUBTRACT :: 0x800B
+RL_BLEND_EQUATION :: 0x8009
+RL_BLEND_EQUATION_RGB :: 0x8009
+RL_BLEND_EQUATION_ALPHA :: 0x883D
+RL_BLEND_DST_RGB :: 0x80C8
+RL_BLEND_SRC_RGB :: 0x80C9
+RL_BLEND_DST_ALPHA :: 0x80CA
+RL_BLEND_SRC_ALPHA :: 0x80CB
+RL_BLEND_COLOR :: 0x8005
+RL_READ_FRAMEBUFFER :: 0x8CA8
+RL_DRAW_FRAMEBUFFER :: 0x8CA9
+RL_DEFAULT_SHADER_ATTRIB_LOCATION_TANGENT :: 4
 
-// ---- shader locations ----
-SHADER_LOC_VERTEX_POSITION          :: 0
-SHADER_LOC_VERTEX_TEXCOORD01        :: 1
-SHADER_LOC_VERTEX_TEXCOORD02        :: 2
-SHADER_LOC_VERTEX_NORMAL            :: 3
-SHADER_LOC_VERTEX_TANGENT           :: 4
-SHADER_LOC_VERTEX_COLOR             :: 5
-SHADER_LOC_MATRIX_MVP               :: 6
-SHADER_LOC_MATRIX_VIEW              :: 7
-SHADER_LOC_MATRIX_PROJECTION        :: 8
-SHADER_LOC_MATRIX_MODEL             :: 9
-SHADER_LOC_MATRIX_NORMAL            :: 10
-SHADER_LOC_VECTOR_VIEW              :: 11
-SHADER_LOC_COLOR_DIFFUSE            :: 12
-SHADER_LOC_COLOR_SPECULAR           :: 13
-SHADER_LOC_COLOR_AMBIENT            :: 14
-SHADER_LOC_MAP_ALBEDO               :: 15
-SHADER_LOC_MAP_METALNESS            :: 16
-SHADER_LOC_MAP_NORMAL               :: 17
-SHADER_LOC_MAP_ROUGHNESS            :: 18
-SHADER_LOC_MAP_OCCLUSION            :: 19
-SHADER_LOC_MAP_EMISSION             :: 20
-SHADER_LOC_MAP_HEIGHT               :: 21
-SHADER_LOC_MAP_CUBEMAP              :: 22
-SHADER_LOC_MAP_IRRADIANCE           :: 23
-SHADER_LOC_MAP_PREFILTER            :: 24
-SHADER_LOC_MAP_BRDF                 :: 25
-SHADER_LOC_VERTEX_BONEIDS           :: 26
-SHADER_LOC_VERTEX_BONEWEIGHTS       :: 27
-SHADER_LOC_MATRIX_BONETRANSFORMS    :: 28
-SHADER_LOC_VERTEX_INSTANCETRANSFORM :: 29
+// rlGlVersion
+RL_OPENGL_SOFTWARE :: 0
+RL_OPENGL_11 :: 1
+RL_OPENGL_21 :: 2
+RL_OPENGL_33 :: 3
+RL_OPENGL_43 :: 4
+RL_OPENGL_ES_20 :: 5
+RL_OPENGL_ES_30 :: 6
 
-SHADER_LOC_MAP_DIFFUSE  :: SHADER_LOC_MAP_ALBEDO
+// rlTraceLogLevel
+RL_LOG_ALL :: 0
+RL_LOG_TRACE :: 1
+RL_LOG_DEBUG :: 2
+RL_LOG_INFO :: 3
+RL_LOG_WARNING :: 4
+RL_LOG_ERROR :: 5
+RL_LOG_FATAL :: 6
+RL_LOG_NONE :: 7
+
+// rlPixelFormat
+RL_PIXELFORMAT_UNCOMPRESSED_GRAYSCALE :: 1
+RL_PIXELFORMAT_UNCOMPRESSED_GRAY_ALPHA :: 2
+RL_PIXELFORMAT_UNCOMPRESSED_R5G6B5 :: 3
+RL_PIXELFORMAT_UNCOMPRESSED_R8G8B8 :: 4
+RL_PIXELFORMAT_UNCOMPRESSED_R5G5B5A1 :: 5
+RL_PIXELFORMAT_UNCOMPRESSED_R4G4B4A4 :: 6
+RL_PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 :: 7
+RL_PIXELFORMAT_UNCOMPRESSED_R32 :: 8
+RL_PIXELFORMAT_UNCOMPRESSED_R32G32B32 :: 9
+RL_PIXELFORMAT_UNCOMPRESSED_R32G32B32A32 :: 10
+RL_PIXELFORMAT_UNCOMPRESSED_R16 :: 11
+RL_PIXELFORMAT_UNCOMPRESSED_R16G16B16 :: 12
+RL_PIXELFORMAT_UNCOMPRESSED_R16G16B16A16 :: 13
+RL_PIXELFORMAT_COMPRESSED_DXT1_RGB :: 14
+RL_PIXELFORMAT_COMPRESSED_DXT1_RGBA :: 15
+RL_PIXELFORMAT_COMPRESSED_DXT3_RGBA :: 16
+RL_PIXELFORMAT_COMPRESSED_DXT5_RGBA :: 17
+RL_PIXELFORMAT_COMPRESSED_ETC1_RGB :: 18
+RL_PIXELFORMAT_COMPRESSED_ETC2_RGB :: 19
+RL_PIXELFORMAT_COMPRESSED_ETC2_EAC_RGBA :: 20
+RL_PIXELFORMAT_COMPRESSED_PVRT_RGB :: 21
+RL_PIXELFORMAT_COMPRESSED_PVRT_RGBA :: 22
+RL_PIXELFORMAT_COMPRESSED_ASTC_4x4_RGBA :: 23
+RL_PIXELFORMAT_COMPRESSED_ASTC_8x8_RGBA :: 24
+
+// rlTextureFilter
+RL_TEXTURE_FILTER_POINT :: 0
+RL_TEXTURE_FILTER_BILINEAR :: 1
+RL_TEXTURE_FILTER_TRILINEAR :: 2
+RL_TEXTURE_FILTER_ANISOTROPIC_4X :: 3
+RL_TEXTURE_FILTER_ANISOTROPIC_8X :: 4
+RL_TEXTURE_FILTER_ANISOTROPIC_16X :: 5
+
+// rlBlendMode
+RL_BLEND_ALPHA :: 0
+RL_BLEND_ADDITIVE :: 1
+RL_BLEND_MULTIPLIED :: 2
+RL_BLEND_ADD_COLORS :: 3
+RL_BLEND_SUBTRACT_COLORS :: 4
+RL_BLEND_ALPHA_PREMULTIPLY :: 5
+RL_BLEND_CUSTOM :: 6
+RL_BLEND_CUSTOM_SEPARATE :: 7
+
+// rlShaderLocationIndex
+RL_SHADER_LOC_VERTEX_POSITION :: 0
+RL_SHADER_LOC_VERTEX_TEXCOORD01 :: 1
+RL_SHADER_LOC_VERTEX_TEXCOORD02 :: 2
+RL_SHADER_LOC_VERTEX_NORMAL :: 3
+RL_SHADER_LOC_VERTEX_TANGENT :: 4
+RL_SHADER_LOC_VERTEX_COLOR :: 5
+RL_SHADER_LOC_MATRIX_MVP :: 6
+RL_SHADER_LOC_MATRIX_VIEW :: 7
+RL_SHADER_LOC_MATRIX_PROJECTION :: 8
+RL_SHADER_LOC_MATRIX_MODEL :: 9
+RL_SHADER_LOC_MATRIX_NORMAL :: 10
+RL_SHADER_LOC_VECTOR_VIEW :: 11
+RL_SHADER_LOC_COLOR_DIFFUSE :: 12
+RL_SHADER_LOC_COLOR_SPECULAR :: 13
+RL_SHADER_LOC_COLOR_AMBIENT :: 14
+RL_SHADER_LOC_MAP_ALBEDO :: 15
+RL_SHADER_LOC_MAP_METALNESS :: 16
+RL_SHADER_LOC_MAP_NORMAL :: 17
+RL_SHADER_LOC_MAP_ROUGHNESS :: 18
+RL_SHADER_LOC_MAP_OCCLUSION :: 19
+RL_SHADER_LOC_MAP_EMISSION :: 20
+RL_SHADER_LOC_MAP_HEIGHT :: 21
+RL_SHADER_LOC_MAP_CUBEMAP :: 22
+RL_SHADER_LOC_MAP_IRRADIANCE :: 23
+RL_SHADER_LOC_MAP_PREFILTER :: 24
+RL_SHADER_LOC_MAP_BRDF :: 25
+
+// rlShaderUniformDataType
+RL_SHADER_UNIFORM_FLOAT :: 0
+RL_SHADER_UNIFORM_VEC2 :: 1
+RL_SHADER_UNIFORM_VEC3 :: 2
+RL_SHADER_UNIFORM_VEC4 :: 3
+RL_SHADER_UNIFORM_INT :: 4
+RL_SHADER_UNIFORM_IVEC2 :: 5
+RL_SHADER_UNIFORM_IVEC3 :: 6
+RL_SHADER_UNIFORM_IVEC4 :: 7
+RL_SHADER_UNIFORM_UINT :: 8
+RL_SHADER_UNIFORM_UIVEC2 :: 9
+RL_SHADER_UNIFORM_UIVEC3 :: 10
+RL_SHADER_UNIFORM_UIVEC4 :: 11
+RL_SHADER_UNIFORM_SAMPLER2D :: 12
+
+// rlShaderAttributeDataType
+RL_SHADER_ATTRIB_FLOAT :: 0
+RL_SHADER_ATTRIB_VEC2 :: 1
+RL_SHADER_ATTRIB_VEC3 :: 2
+RL_SHADER_ATTRIB_VEC4 :: 3
+
+// rlFramebufferAttachType
+RL_ATTACHMENT_COLOR_CHANNEL0 :: 0
+RL_ATTACHMENT_COLOR_CHANNEL1 :: 1
+RL_ATTACHMENT_COLOR_CHANNEL2 :: 2
+RL_ATTACHMENT_COLOR_CHANNEL3 :: 3
+RL_ATTACHMENT_COLOR_CHANNEL4 :: 4
+RL_ATTACHMENT_COLOR_CHANNEL5 :: 5
+RL_ATTACHMENT_COLOR_CHANNEL6 :: 6
+RL_ATTACHMENT_COLOR_CHANNEL7 :: 7
+RL_ATTACHMENT_DEPTH :: 100
+RL_ATTACHMENT_STENCIL :: 200
+
+// rlFramebufferAttachTextureType
+RL_ATTACHMENT_CUBEMAP_POSITIVE_X :: 0
+RL_ATTACHMENT_CUBEMAP_NEGATIVE_X :: 1
+RL_ATTACHMENT_CUBEMAP_POSITIVE_Y :: 2
+RL_ATTACHMENT_CUBEMAP_NEGATIVE_Y :: 3
+RL_ATTACHMENT_CUBEMAP_POSITIVE_Z :: 4
+RL_ATTACHMENT_CUBEMAP_NEGATIVE_Z :: 5
+RL_ATTACHMENT_TEXTURE2D :: 100
+RL_ATTACHMENT_RENDERBUFFER :: 200
+
+// rlCullMode
+RL_CULL_FACE_FRONT :: 0
+RL_CULL_FACE_BACK :: 1
+
+// Compatibility names
+MOUSE_LEFT_BUTTON :: MOUSE_BUTTON_LEFT
+MOUSE_RIGHT_BUTTON :: MOUSE_BUTTON_RIGHT
+MOUSE_MIDDLE_BUTTON :: MOUSE_BUTTON_MIDDLE
+MATERIAL_MAP_DIFFUSE :: MATERIAL_MAP_ALBEDO
+MATERIAL_MAP_SPECULAR :: MATERIAL_MAP_METALNESS
+SHADER_LOC_MAP_DIFFUSE :: SHADER_LOC_MAP_ALBEDO
 SHADER_LOC_MAP_SPECULAR :: SHADER_LOC_MAP_METALNESS
 
-// ---- shader uniform types ----
-SHADER_UNIFORM_FLOAT     :: 0
-SHADER_UNIFORM_VEC2      :: 1
-SHADER_UNIFORM_VEC3      :: 2
-SHADER_UNIFORM_VEC4      :: 3
-SHADER_UNIFORM_INT       :: 4
-SHADER_UNIFORM_IVEC2     :: 5
-SHADER_UNIFORM_IVEC3     :: 6
-SHADER_UNIFORM_IVEC4     :: 7
-SHADER_UNIFORM_UINT      :: 8
-SHADER_UNIFORM_UIVEC2    :: 9
-SHADER_UNIFORM_UIVEC3    :: 10
-SHADER_UNIFORM_UIVEC4    :: 11
-SHADER_UNIFORM_SAMPLER2D :: 12
-
-// ---- shader attribute types ----
-SHADER_ATTRIB_FLOAT :: 0
-SHADER_ATTRIB_VEC2  :: 1
-SHADER_ATTRIB_VEC3  :: 2
-SHADER_ATTRIB_VEC4  :: 3
-
-// ---- rlgl: framebuffer attachments ----
-RL_ATTACHMENT_COLOR_CHANNEL0 :: 0
-RL_ATTACHMENT_DEPTH          :: 100
-RL_ATTACHMENT_STENCIL        :: 200
-
-RL_ATTACHMENT_CUBEMAP_POSITIVE_X :: 0
-RL_ATTACHMENT_TEXTURE2D          :: 100
-RL_ATTACHMENT_RENDERBUFFER       :: 200
-
-// ---- rlgl: face culling ----
-RL_CULL_FACE_FRONT :: 0
-RL_CULL_FACE_BACK  :: 1
-
-// PI :: 3.14159265358979323846;
 DEG2RAD :: 0.017453292519943295
 RAD2DEG :: 57.29577951308232
 
 // ---- colors (mutable globals; Color is a plain struct) ----
 LIGHTGRAY := Color { 200, 200, 200, 255 }
-GRAY      := Color { 130, 130, 130, 255 }
-DARKGRAY  := Color { 80, 80, 80, 255 }
-YELLOW    := Color { 253, 249, 0, 255 }
-ORANGE    := Color { 255, 161, 0, 255 }
-RED       := Color { 230, 41, 55, 255 }
-GREEN     := Color { 0, 228, 48, 255 }
-SKYBLUE   := Color { 102, 191, 255, 255 }
-BLUE      := Color { 0, 121, 241, 255 }
-PURPLE    := Color { 200, 122, 255, 255 }
-BROWN     := Color { 127, 106, 79, 255 }
-WHITE     := Color { 255, 255, 255, 255 }
-BLACK     := Color { 0, 0, 0, 255 }
-BLANK     := Color { 0, 0, 0, 0 }
-MAGENTA   := Color { 255, 0, 255, 255 }
-
+GRAY := Color { 130, 130, 130, 255 }
+DARKGRAY := Color { 80, 80, 80, 255 }
+YELLOW := Color { 253, 249, 0, 255 }
+GOLD := Color { 255, 203, 0, 255 }
+ORANGE := Color { 255, 161, 0, 255 }
+PINK := Color { 255, 109, 194, 255 }
+RED := Color { 230, 41, 55, 255 }
+MAROON := Color { 190, 33, 55, 255 }
+GREEN := Color { 0, 228, 48, 255 }
+LIME := Color { 0, 158, 47, 255 }
+DARKGREEN := Color { 0, 117, 44, 255 }
+SKYBLUE := Color { 102, 191, 255, 255 }
+BLUE := Color { 0, 121, 241, 255 }
+DARKBLUE := Color { 0, 82, 172, 255 }
+PURPLE := Color { 200, 122, 255, 255 }
+VIOLET := Color { 135, 60, 190, 255 }
+DARKPURPLE := Color { 112, 31, 126, 255 }
+BEIGE := Color { 211, 176, 131, 255 }
+BROWN := Color { 127, 106, 79, 255 }
+DARKBROWN := Color { 76, 63, 47, 255 }
+WHITE := Color { 255, 255, 255, 255 }
+BLACK := Color { 0, 0, 0, 255 }
+BLANK := Color { 0, 0, 0, 0 }
+MAGENTA := Color { 255, 0, 255, 255 }
+RAYWHITE := Color { 245, 245, 245, 255 }
 
 // ============================================================
-// Window
+// Window and monitors
 // ============================================================
 
-extern fn SetConfigFlags(flags: u32)
 extern fn InitWindow(w: i32, h: i32, title: ^byte)
 extern fn CloseWindow()
 extern fn WindowShouldClose(): bool
-
 extern fn IsWindowReady(): bool
 extern fn IsWindowFullscreen(): bool
 extern fn IsWindowHidden(): bool
@@ -479,271 +935,80 @@ extern fn IsWindowMinimized(): bool
 extern fn IsWindowMaximized(): bool
 extern fn IsWindowFocused(): bool
 extern fn IsWindowResized(): bool
-
+extern fn IsWindowState(flag: u32): bool
+extern fn SetWindowState(flags: u32)
+extern fn ClearWindowState(flags: u32)
 extern fn ToggleFullscreen()
 extern fn ToggleBorderlessWindowed()
-
+extern fn MaximizeWindow()
+extern fn MinimizeWindow()
+extern fn RestoreWindow()
+extern fn SetWindowIcon(image: Image)
+extern fn SetWindowIcons(images: ^Image, count: i32)
 extern fn SetWindowTitle(title: ^byte)
 extern fn SetWindowPosition(x: i32, y: i32)
-extern fn SetWindowSize(width: i32, height: i32)
+extern fn SetWindowMonitor(monitor: i32)
 extern fn SetWindowMinSize(width: i32, height: i32)
-
+extern fn SetWindowMaxSize(width: i32, height: i32)
+extern fn SetWindowSize(width: i32, height: i32)
+extern fn SetWindowOpacity(opacity: f32)
+extern fn SetWindowFocused()
+extern fn GetWindowHandle(): rawptr
 extern fn GetScreenWidth(): i32
 extern fn GetScreenHeight(): i32
 extern fn GetRenderWidth(): i32
 extern fn GetRenderHeight(): i32
+extern fn GetMonitorCount(): i32
+extern fn GetCurrentMonitor(): i32
+extern fn GetMonitorPosition(monitor: i32): Vector2
+extern fn GetMonitorWidth(monitor: i32): i32
+extern fn GetMonitorHeight(monitor: i32): i32
+extern fn GetMonitorPhysicalWidth(monitor: i32): i32
+extern fn GetMonitorPhysicalHeight(monitor: i32): i32
+extern fn GetMonitorRefreshRate(monitor: i32): i32
+extern fn GetWindowPosition(): Vector2
+extern fn GetWindowScaleDPI(): Vector2
+extern fn GetMonitorName(monitor: i32): ^byte
+extern fn SetClipboardText(text: ^byte)
+extern fn GetClipboardText(): ^byte
+extern fn GetClipboardImage(): Image
+extern fn EnableEventWaiting()
+extern fn DisableEventWaiting()
+
+// ============================================================
+// Cursor
+// ============================================================
 
 extern fn ShowCursor()
 extern fn HideCursor()
+extern fn IsCursorHidden(): bool
 extern fn EnableCursor()
 extern fn DisableCursor()
-
+extern fn IsCursorOnScreen(): bool
 
 // ============================================================
-// Drawing control
+// Drawing and VR
 // ============================================================
 
 extern fn ClearBackground(color: Color)
-
 extern fn BeginDrawing()
 extern fn EndDrawing()
-
 extern fn BeginMode2D(camera: Camera2D)
 extern fn EndMode2D()
-
 extern fn BeginMode3D(camera: Camera)
 extern fn EndMode3D()
-
 extern fn BeginTextureMode(target: RenderTexture)
 extern fn EndTextureMode()
-
 extern fn BeginShaderMode(shader: Shader)
 extern fn EndShaderMode()
-
 extern fn BeginBlendMode(mode: i32)
 extern fn EndBlendMode()
-
 extern fn BeginScissorMode(x: i32, y: i32, width: i32, height: i32)
 extern fn EndScissorMode()
-
-
-// ============================================================
-// Frame timing
-// ============================================================
-
-extern fn SetTargetFPS(fps: i32)
-extern fn GetFrameTime(): f32
-extern fn GetTime(): f64
-extern fn GetFPS(): i32
-extern fn DrawFPS(x: i32, y: i32)
-
-
-// ============================================================
-// Input: keyboard
-// ============================================================
-
-extern fn IsKeyPressed(key: i32): bool
-extern fn IsKeyPressedRepeat(key: i32): bool
-extern fn IsKeyDown(key: i32): bool
-extern fn IsKeyReleased(key: i32): bool
-extern fn IsKeyUp(key: i32): bool
-
-extern fn GetKeyPressed(): i32
-extern fn GetCharPressed(): i32
-
-extern fn SetExitKey(key: i32)
-
-
-// ============================================================
-// Input: mouse
-// ============================================================
-
-extern fn IsMouseButtonPressed(button: i32): bool
-extern fn IsMouseButtonDown(button: i32): bool
-extern fn IsMouseButtonReleased(button: i32): bool
-extern fn IsMouseButtonUp(button: i32): bool
-
-extern fn GetMouseX(): i32
-extern fn GetMouseY(): i32
-extern fn GetMousePosition(): Vector2
-extern fn GetMouseDelta(): Vector2
-
-extern fn SetMousePosition(x: i32, y: i32)
-
-extern fn GetMouseWheelMove(): f32
-extern fn GetMouseWheelMoveV(): Vector2
-
-extern fn SetMouseCursor(cursor: i32)
-
-
-// ============================================================
-// 2D shapes
-// ============================================================
-
-extern fn DrawPixel(x: i32, y: i32, color: Color)
-extern fn DrawPixelV(position: Vector2, color: Color)
-
-extern fn DrawLine(startX: i32, startY: i32, endX: i32, endY: i32, color: Color)
-extern fn DrawLineV(startPos: Vector2, endPos: Vector2, color: Color)
-extern fn DrawLineEx(startPos: Vector2, endPos: Vector2, thick: f32, color: Color)
-
-extern fn DrawRectangle(x: i32, y: i32, width: i32, height: i32, color: Color)
-extern fn DrawRectangleV(position: Vector2, size: Vector2, color: Color)
-extern fn DrawRectangleRec(rec: Rectangle, color: Color)
-extern fn DrawRectanglePro(rec: Rectangle, origin: Vector2, rotation: f32, color: Color)
-extern fn DrawRectangleLines(x: i32, y: i32, width: i32, height: i32, color: Color)
-extern fn DrawRectangleLinesEx(rec: Rectangle, thick: f32, color: Color)
-extern fn DrawRectangleRounded(rec: Rectangle, roundness: f32, segments: i32, color: Color)
-extern fn DrawRectangleRoundedLines(rec: Rectangle, roundness: f32, segments: i32, color: Color)
-
-extern fn DrawCircle(centerX: i32, centerY: i32, radius: f32, color: Color)
-extern fn DrawCircleV(center: Vector2, radius: f32, color: Color)
-extern fn DrawCircleLines(centerX: i32, centerY: i32, radius: f32, color: Color)
-extern fn DrawCircleLinesV(center: Vector2, radius: f32, color: Color)
-
-extern fn DrawTriangle(v1: Vector2, v2: Vector2, v3: Vector2, color: Color)
-
-
-// ============================================================
-// 3D drawing
-// ============================================================
-
-extern fn DrawGrid(slices: i32, spacing: f32)
-extern fn DrawPoint3D(position: Vector3, color: Color)
-extern fn DrawLine3D(startPos: Vector3, endPos: Vector3, color: Color)
-extern fn DrawCircle3D(center: Vector3, radius: f32, rotationAxis: Vector3, rotationAngle: f32, color: Color)
-extern fn DrawRay(ray: Ray, color: Color)
-
-extern fn DrawCube(position: Vector3, width: f32, height: f32, length: f32, color: Color)
-extern fn DrawCubeV(position: Vector3, size: Vector3, color: Color)
-extern fn DrawCubeWires(position: Vector3, width: f32, height: f32, length: f32, color: Color)
-extern fn DrawCubeWiresV(position: Vector3, size: Vector3, color: Color)
-extern fn DrawSphere(centerPos: Vector3, radius: f32, color: Color)
-extern fn DrawSphereEx(centerPos: Vector3, radius: f32, rings: i32, slices: i32, color: Color)
-extern fn DrawPlane(centerPos: Vector3, size: Vector2, color: Color)
-extern fn DrawBoundingBox(box: BoundingBox, color: Color)
-extern fn DrawBillboard(camera: Camera, texture: Texture, position: Vector3, scale: f32, tint: Color)
-
-
-// ============================================================
-// Text
-// ============================================================
-
-extern fn DrawText(text: ^byte, posX: i32, posY: i32, fontSize: i32, color: Color)
-extern fn DrawTextEx(font: Font, text: ^byte, position: Vector2, fontSize: f32, spacing: f32, tint: Color)
-
-extern fn MeasureText(text: ^byte, fontSize: i32): i32
-extern fn MeasureTextEx(font: Font, text: ^byte, fontSize: f32, spacing: f32): Vector2
-
-extern fn LoadFont(fileName: ^byte): Font
-extern fn LoadFontEx(fileName: ^byte, fontSize: i32, codepoints: ^i32, codepointCount: i32): Font
-extern fn GetFontDefault(): Font
-extern fn UnloadFont(font: Font)
-
-
-// ============================================================
-// Textures
-// ============================================================
-
-extern fn LoadTexture(fileName: ^byte): Texture
-extern fn LoadTextureFromImage(image: Image): Texture
-extern fn IsTextureValid(texture: Texture): bool
-extern fn UnloadTexture(texture: Texture)
-// RLAPI Image LoadImageFromMemory(const char *fileType, const unsigned char *fileData, int dataSize);      // Load image from memory buffer, fileType refers to extension: i.e. '.png'
-extern fn LoadImageFromMemory(fileType: ^byte, fileData: ^byte, dataSize: i32): Image      // Load image from memory buffer, fileType refers to extension: i.e. '.png'
-
-extern fn GenTextureMipmaps(texture: ^Texture)
-extern fn SetTextureFilter(texture: Texture, filter: i32)
-extern fn SetTextureWrap(texture: Texture, wrap: i32)
-
-extern fn DrawTexture(texture: Texture, posX: i32, posY: i32, tint: Color)
-extern fn DrawTextureV(texture: Texture, position: Vector2, tint: Color)
-extern fn DrawTextureEx(texture: Texture, position: Vector2, rotation: f32, scale: f32, tint: Color)
-extern fn DrawTextureRec(texture: Texture, source: Rectangle, position: Vector2, tint: Color)
-extern fn DrawTexturePro(texture: Texture, source: Rectangle, dest: Rectangle, origin: Vector2, rotation: f32, tint: Color)
-
-
-// ============================================================
-// Images
-// ============================================================
-
-extern fn LoadImage(fileName: ^byte): Image
-extern fn IsImageValid(image: Image): bool
-extern fn UnloadImage(image: Image)
-
-extern fn ImageResize(image: ^Image, newWidth: i32, newHeight: i32)
-extern fn ImageFlipVertical(image: ^Image)
-extern fn ImageFlipHorizontal(image: ^Image)
-
-extern fn GenImageColor(width: i32, height: i32, color: Color): Image
-
-
-// ============================================================
-// Render textures
-// ============================================================
-
-extern fn LoadRenderTexture(width: i32, height: i32): RenderTexture
-extern fn IsRenderTextureValid(target: RenderTexture): bool
-extern fn UnloadRenderTexture(target: RenderTexture)
-
-
-// ============================================================
-// Camera
-// ============================================================
-
-extern fn UpdateCamera(camera: ^Camera, mode: i32)
-extern fn GetCameraMatrix(camera: Camera): Matrix
-
-extern fn GetWorldToScreen(position: Vector3, camera: Camera): Vector2
-extern fn GetScreenToWorldRay(position: Vector2, camera: Camera): Ray
-
-extern fn GetWorldToScreen2D(position: Vector2, camera: Camera2D): Vector2
-extern fn GetScreenToWorld2D(position: Vector2, camera: Camera2D): Vector2
-
-
-// ============================================================
-// Models, meshes, animation
-// ============================================================
-
-extern fn LoadModel(fileName: ^byte): Model
-extern fn LoadModelFromMesh(mesh: Mesh): Model
-extern fn UnloadModel(model: Model)
-
-extern fn DrawModel(model: Model, position: Vector3, scale: f32, tint: Color)
-extern fn DrawModelEx(model: Model, position: Vector3, rotationAxis: Vector3, rotationAngle: f32, scale: Vector3, tint: Color)
-extern fn DrawModelWires(model: Model, position: Vector3, scale: f32, tint: Color)
-
-extern fn GetModelBoundingBox(model: Model): BoundingBox
-extern fn GetMeshBoundingBox(mesh: Mesh): BoundingBox
-
-extern fn UploadMesh(mesh: ^Mesh, dynamic: bool)
-extern fn ExportMesh(mesh: Mesh, fileName: ^byte): bool
-
-extern fn GenMeshPlane(width: f32, length: f32, resX: i32, resZ: i32): Mesh
-extern fn GenMeshCube(width: f32, height: f32, length: f32): Mesh
-extern fn GenMeshSphere(radius: f32, rings: i32, slices: i32): Mesh
-
-extern fn LoadModelAnimations(fileName: ^byte, animCount: ^i32): ^ModelAnimation
-extern fn UpdateModelAnimation(model: Model, anim: ModelAnimation, frame: f32)
-extern fn UnloadModelAnimations(animations: ^ModelAnimation, animCount: i32)
-
-
-// ============================================================
-// Collision
-// ============================================================
-
-extern fn CheckCollisionRecs(rec1: Rectangle, rec2: Rectangle): bool
-extern fn CheckCollisionCircles(center1: Vector2, radius1: f32, center2: Vector2, radius2: f32): bool
-extern fn CheckCollisionCircleRec(center: Vector2, radius: f32, rec: Rectangle): bool
-extern fn CheckCollisionPointRec(point: Vector2, rec: Rectangle): bool
-extern fn CheckCollisionPointCircle(point: Vector2, center: Vector2, radius: f32): bool
-extern fn GetCollisionRec(rec1: Rectangle, rec2: Rectangle): Rectangle
-
-extern fn CheckCollisionBoxes(box1: BoundingBox, box2: BoundingBox): bool
-extern fn CheckCollisionBoxSphere(box: BoundingBox, center: Vector3, radius: f32): bool
-extern fn GetRayCollisionBox(ray: Ray, box: BoundingBox): RayCollision
-extern fn GetRayCollisionMesh(ray: Ray, mesh: Mesh, transform: Matrix): RayCollision
-
+extern fn BeginVrStereoMode(config: VrStereoConfig)
+extern fn EndVrStereoMode()
+extern fn LoadVrStereoConfig(device: VrDeviceInfo): VrStereoConfig
+extern fn UnloadVrStereoConfig(config: VrStereoConfig)
 
 // ============================================================
 // Shaders
@@ -752,111 +1017,635 @@ extern fn GetRayCollisionMesh(ray: Ray, mesh: Mesh, transform: Matrix): RayColli
 extern fn LoadShader(vsFileName: ^byte, fsFileName: ^byte): Shader   // pass 0 for the default vs/fs
 extern fn LoadShaderFromMemory(vsCode: ^byte, fsCode: ^byte): Shader
 extern fn IsShaderValid(shader: Shader): bool
-extern fn UnloadShader(shader: Shader)
-
 extern fn GetShaderLocation(shader: Shader, uniformName: ^byte): i32
 extern fn GetShaderLocationAttrib(shader: Shader, attribName: ^byte): i32
-
 extern fn SetShaderValue(shader: Shader, locIndex: i32, value: rawptr, uniformType: i32)
 extern fn SetShaderValueV(shader: Shader, locIndex: i32, value: rawptr, uniformType: i32, count: i32)
 extern fn SetShaderValueMatrix(shader: Shader, locIndex: i32, mat: Matrix)
 extern fn SetShaderValueTexture(shader: Shader, locIndex: i32, texture: Texture)
-
-
-// ============================================================
-// rlgl (low level, needed for shadow maps and render state)
-// ============================================================
-
-// framebuffers
-extern fn rlLoadFramebuffer(): u32          // raylib 5.0 took (width, height)
-extern fn rlUnloadFramebuffer(id: u32)
-extern fn rlEnableFramebuffer(id: u32)
-extern fn rlDisableFramebuffer()
-extern fn rlFramebufferAttach(fboId: u32, texId: u32, attachType: i32, texType: i32, mipLevel: i32)
-extern fn rlFramebufferComplete(id: u32): bool
-extern fn rlLoadTextureDepth(width: i32, height: i32, useRenderBuffer: bool): u32
-extern fn rlUnloadTexture(id: u32)
-
-// texture slots
-extern fn rlActiveTextureSlot(slot: i32)
-extern fn rlEnableTexture(id: u32)
-extern fn rlDisableTexture()
-extern fn rlEnableShader(id: u32)
-extern fn rlDisableShader()
-
-// matrices and clip planes (these are doubles in rlgl)
-extern fn rlGetMatrixModelview(): Matrix
-extern fn rlGetMatrixProjection(): Matrix
-extern fn rlSetClipPlanes(nearPlane: f64, farPlane: f64)
-extern fn rlGetCullDistanceNear(): f64
-extern fn rlGetCullDistanceFar(): f64
-
-// render state
-extern fn rlViewport(x: i32, y: i32, width: i32, height: i32)
-extern fn rlEnableDepthTest()
-extern fn rlDisableDepthTest()
-extern fn rlEnableBackfaceCulling()
-extern fn rlDisableBackfaceCulling()
-extern fn rlSetCullFace(mode: i32)          // RL_CULL_FACE_FRONT in the shadow pass reduces acne
-
+extern fn UnloadShader(shader: Shader)
 
 // ============================================================
-// Math (raymath)
+// Screen and world coordinates
 // ============================================================
-// NOTE: these only link if your libraylib exports the raymath functions
-// (MatrixMultiply already works for you, so the rest should too).
-// If the linker complains about one of them, delete its line.
 
-// Vector2
-extern fn Vector2Add(a, b: Vector2): Vector2
-extern fn Vector2Subtract(a, b: Vector2): Vector2
-extern fn Vector2Scale(v: Vector2, scale: f32): Vector2
-extern fn Vector2Length(v: Vector2): f32
-extern fn Vector2Distance(a, b: Vector2): f32
-extern fn Vector2DotProduct(a, b: Vector2): f32
-extern fn Vector2Normalize(v: Vector2): Vector2
-extern fn Vector2Rotate(v: Vector2, angle: f32): Vector2
-extern fn Vector2Lerp(a, b: Vector2, amount: f32): Vector2
-
-// Vector3
-extern fn Vector3Add(a, b: Vector3): Vector3
-extern fn Vector3Subtract(a, b: Vector3): Vector3
-extern fn Vector3Scale(v: Vector3, scalar: f32): Vector3
-extern fn Vector3Negate(v: Vector3): Vector3
-extern fn Vector3Length(v: Vector3): f32
-extern fn Vector3Distance(a, b: Vector3): f32
-extern fn Vector3DotProduct(a, b: Vector3): f32
-extern fn Vector3CrossProduct(a, b: Vector3): Vector3
-extern fn Vector3Normalize(v: Vector3): Vector3
-extern fn Vector3Lerp(a, b: Vector3, amount: f32): Vector3
-
-// Matrix
-extern fn MatrixIdentity(): Matrix
-extern fn MatrixMultiply(left, right: Matrix): Matrix
-extern fn MatrixInvert(mat: Matrix): Matrix
-extern fn MatrixTranspose(mat: Matrix): Matrix
-extern fn MatrixTranslate(x: f32, y: f32, z: f32): Matrix
-extern fn MatrixScale(x: f32, y: f32, z: f32): Matrix
-extern fn MatrixRotate(axis: Vector3, angle: f32): Matrix
-extern fn MatrixRotateX(angle: f32): Matrix
-extern fn MatrixRotateY(angle: f32): Matrix
-extern fn MatrixRotateZ(angle: f32): Matrix
-extern fn MatrixLookAt(eye: Vector3, target: Vector3, up: Vector3): Matrix
-extern fn MatrixOrtho(left: f64, right: f64, bottom: f64, top: f64, nearPlane: f64, farPlane: f64): Matrix
-extern fn MatrixPerspective(fovY: f64, aspect: f64, nearPlane: f64, farPlane: f64): Matrix
-
+extern fn GetScreenToWorldRay(position: Vector2, camera: Camera): Ray
+extern fn GetScreenToWorldRayEx(position: Vector2, camera: Camera, width: i32, height: i32): Ray
+extern fn GetWorldToScreen(position: Vector3, camera: Camera): Vector2
+extern fn GetWorldToScreenEx(position: Vector3, camera: Camera, width: i32, height: i32): Vector2
+extern fn GetWorldToScreen2D(position: Vector2, camera: Camera2D): Vector2
+extern fn GetScreenToWorld2D(position: Vector2, camera: Camera2D): Vector2
+extern fn GetCameraMatrix(camera: Camera): Matrix
+extern fn GetCameraMatrix2D(camera: Camera2D): Matrix
 
 // ============================================================
-// Audio
+// Timing and frame control
+// ============================================================
+
+extern fn SetTargetFPS(fps: i32)
+extern fn GetFrameTime(): f32
+extern fn GetTime(): f64
+extern fn GetFPS(): i32
+extern fn SwapScreenBuffer()
+extern fn PollInputEvents()
+extern fn WaitTime(seconds: f64)
+
+// ============================================================
+// Random numbers, logging and memory
+// ============================================================
+
+extern fn SetRandomSeed(seed: u32)
+extern fn GetRandomValue(min: i32, max: i32): i32
+extern fn LoadRandomSequence(count: u32, min: i32, max: i32): ^i32
+extern fn UnloadRandomSequence(sequence: ^i32)
+extern fn TakeScreenshot(fileName: ^byte)
+extern fn SetConfigFlags(flags: u32)
+extern fn OpenURL(url: ^byte)
+extern fn SetTraceLogLevel(level: i32)
+// Callback pointers must follow the corresponding Raylib C callback ABI.
+// Variadic TraceLog and TextFormat are omitted.
+extern fn SetTraceLogCallback(callback: rawptr)
+extern fn MemAlloc(size: u32): rawptr
+extern fn MemRealloc(memory: rawptr, size: u32): rawptr
+extern fn MemFree(memory: rawptr)
+
+// ============================================================
+// Files and directories
+// ============================================================
+
+extern fn LoadFileData(fileName: ^byte, dataSize: ^i32): ^u8
+extern fn UnloadFileData(data: ^u8)
+extern fn SaveFileData(fileName: ^byte, data: rawptr, dataSize: i32): bool
+extern fn ExportDataAsCode(data: ^u8, dataSize: i32, fileName: ^byte): bool
+extern fn LoadFileText(fileName: ^byte): ^byte
+extern fn UnloadFileText(text: ^byte)
+extern fn SaveFileText(fileName: ^byte, text: ^byte): bool
+extern fn SetLoadFileDataCallback(callback: rawptr)
+extern fn SetSaveFileDataCallback(callback: rawptr)
+extern fn SetLoadFileTextCallback(callback: rawptr)
+extern fn SetSaveFileTextCallback(callback: rawptr)
+extern fn FileRename(fileName: ^byte, fileRename: ^byte): i32
+extern fn FileRemove(fileName: ^byte): i32
+extern fn FileCopy(srcPath: ^byte, dstPath: ^byte): i32
+extern fn FileMove(srcPath: ^byte, dstPath: ^byte): i32
+extern fn FileTextReplace(fileName: ^byte, search: ^byte, replacement: ^byte): i32
+extern fn FileTextFindIndex(fileName: ^byte, search: ^byte): i32
+extern fn FileExists(fileName: ^byte): bool
+extern fn DirectoryExists(dirPath: ^byte): bool
+extern fn IsFileExtension(fileName: ^byte, ext: ^byte): bool
+extern fn IsFileHidden(filePath: ^byte): bool
+extern fn GetFileLength(fileName: ^byte): i32
+extern fn GetFileModTime(fileName: ^byte): i64
+extern fn GetFileExtension(fileName: ^byte): ^byte
+extern fn GetFileName(filePath: ^byte): ^byte
+extern fn GetFileNameWithoutExt(filePath: ^byte): ^byte
+extern fn GetDirectoryPath(filePath: ^byte): ^byte
+extern fn GetPrevDirectoryPath(dirPath: ^byte): ^byte
+extern fn GetWorkingDirectory(): ^byte
+extern fn GetApplicationDirectory(): ^byte
+extern fn MakeDirectory(dirPath: ^byte): i32
+extern fn ChangeDirectory(dirPath: ^byte): i32
+extern fn IsPathFile(path: ^byte): bool
+extern fn IsPathDirectory(path: ^byte): bool
+extern fn IsPathAbsolute(path: ^byte): bool
+extern fn IsFileNameValid(fileName: ^byte): bool
+extern fn LoadDirectoryFiles(dirPath: ^byte): FilePathList
+extern fn LoadDirectoryFilesEx(basePath: ^byte, filter: ^byte, scanSubdirs: bool): FilePathList
+extern fn UnloadDirectoryFiles(files: FilePathList)
+extern fn IsFileDropped(): bool
+extern fn LoadDroppedFiles(): FilePathList
+extern fn UnloadDroppedFiles(files: FilePathList)
+extern fn GetDirectoryFileCount(dirPath: ^byte): u32
+extern fn GetDirectoryFileCountEx(basePath: ^byte, filter: ^byte, scanSubdirs: bool): u32
+
+// ============================================================
+// Compression, encoding and checksums
+// ============================================================
+
+extern fn CompressData(data: ^u8, dataSize: i32, compDataSize: ^i32): ^u8
+extern fn DecompressData(compData: ^u8, compDataSize: i32, dataSize: ^i32): ^u8
+extern fn EncodeDataBase64(data: ^u8, dataSize: i32, outputSize: ^i32): ^byte
+extern fn DecodeDataBase64(text: ^byte, outputSize: ^i32): ^u8
+extern fn ComputeCRC32(data: ^u8, dataSize: i32): u32
+extern fn ComputeMD5(data: ^u8, dataSize: i32): ^u32
+extern fn ComputeSHA1(data: ^u8, dataSize: i32): ^u32
+extern fn ComputeSHA256(data: ^u8, dataSize: i32): ^u32
+
+// ============================================================
+// Automation
+// ============================================================
+
+extern fn LoadAutomationEventList(fileName: ^byte): AutomationEventList
+extern fn UnloadAutomationEventList(list: AutomationEventList)
+extern fn ExportAutomationEventList(list: AutomationEventList, fileName: ^byte): bool
+extern fn SetAutomationEventList(list: ^AutomationEventList)
+extern fn SetAutomationEventBaseFrame(frame: i32)
+extern fn StartAutomationEventRecording()
+extern fn StopAutomationEventRecording()
+extern fn PlayAutomationEvent(event: AutomationEvent)
+
+// ============================================================
+// Keyboard
+// ============================================================
+
+extern fn IsKeyPressed(key: i32): bool
+extern fn IsKeyPressedRepeat(key: i32): bool
+extern fn IsKeyDown(key: i32): bool
+extern fn IsKeyReleased(key: i32): bool
+extern fn IsKeyUp(key: i32): bool
+extern fn GetKeyPressed(): i32
+extern fn GetCharPressed(): i32
+extern fn GetKeyName(key: i32): ^byte
+extern fn SetExitKey(key: i32)
+
+// ============================================================
+// Gamepads
+// ============================================================
+
+extern fn IsGamepadAvailable(gamepad: i32): bool
+extern fn GetGamepadName(gamepad: i32): ^byte
+extern fn IsGamepadButtonPressed(gamepad: i32, button: i32): bool
+extern fn IsGamepadButtonDown(gamepad: i32, button: i32): bool
+extern fn IsGamepadButtonReleased(gamepad: i32, button: i32): bool
+extern fn IsGamepadButtonUp(gamepad: i32, button: i32): bool
+extern fn GetGamepadButtonPressed(): i32
+extern fn GetGamepadAxisCount(gamepad: i32): i32
+extern fn GetGamepadAxisMovement(gamepad: i32, axis: i32): f32
+extern fn SetGamepadMappings(mappings: ^byte): i32
+extern fn SetGamepadVibration(gamepad: i32, leftMotor: f32, rightMotor: f32, duration: f32)
+
+// ============================================================
+// Mouse
+// ============================================================
+
+extern fn IsMouseButtonPressed(button: i32): bool
+extern fn IsMouseButtonDown(button: i32): bool
+extern fn IsMouseButtonReleased(button: i32): bool
+extern fn IsMouseButtonUp(button: i32): bool
+extern fn GetMouseX(): i32
+extern fn GetMouseY(): i32
+extern fn GetMousePosition(): Vector2
+extern fn GetMouseDelta(): Vector2
+extern fn SetMousePosition(x: i32, y: i32)
+extern fn SetMouseOffset(offsetX: i32, offsetY: i32)
+extern fn SetMouseScale(scaleX: f32, scaleY: f32)
+extern fn GetMouseWheelMove(): f32
+extern fn GetMouseWheelMoveV(): Vector2
+extern fn SetMouseCursor(cursor: i32)
+
+// ============================================================
+// Touch and gestures
+// ============================================================
+
+extern fn GetTouchX(): i32
+extern fn GetTouchY(): i32
+extern fn GetTouchPosition(index: i32): Vector2
+extern fn GetTouchPointId(index: i32): i32
+extern fn GetTouchPointCount(): i32
+extern fn SetGesturesEnabled(flags: u32)
+extern fn IsGestureDetected(gesture: u32): bool
+extern fn GetGestureDetected(): i32
+extern fn GetGestureHoldDuration(): f32
+extern fn GetGestureDragVector(): Vector2
+extern fn GetGestureDragAngle(): f32
+extern fn GetGesturePinchVector(): Vector2
+extern fn GetGesturePinchAngle(): f32
+
+// ============================================================
+// Camera
+// ============================================================
+
+extern fn UpdateCamera(camera: ^Camera, mode: i32)
+extern fn UpdateCameraPro(camera: ^Camera, movement: Vector3, rotation: Vector3, zoom: f32)
+
+// ============================================================
+// Shapes
+// ============================================================
+
+extern fn SetShapesTexture(texture: Texture2D, rec: Rectangle)
+extern fn GetShapesTexture(): Texture2D
+extern fn GetShapesTextureRectangle(): Rectangle
+extern fn DrawPixel(x: i32, y: i32, color: Color)
+extern fn DrawPixelV(position: Vector2, color: Color)
+extern fn DrawLine(startX: i32, startY: i32, endX: i32, endY: i32, color: Color)
+extern fn DrawLineV(startPos: Vector2, endPos: Vector2, color: Color)
+extern fn DrawLineEx(startPos: Vector2, endPos: Vector2, thick: f32, color: Color)
+extern fn DrawLineStrip(points: ^Vector2, pointCount: i32, color: Color)
+extern fn DrawLineBezier(startPos: Vector2, endPos: Vector2, thick: f32, color: Color)
+extern fn DrawLineDashed(startPos: Vector2, endPos: Vector2, dashSize: i32, spaceSize: i32, color: Color)
+extern fn DrawTriangle(v1: Vector2, v2: Vector2, v3: Vector2, color: Color)
+extern fn DrawTriangleGradient(v1: Vector2, v2: Vector2, v3: Vector2, c1: Color, c2: Color, c3: Color)
+extern fn DrawTriangleLines(v1: Vector2, v2: Vector2, v3: Vector2, color: Color)
+extern fn DrawTriangleLinesEx(v1: Vector2, v2: Vector2, v3: Vector2, thick: f32, color: Color)
+extern fn DrawTriangleFan(points: ^Vector2, pointCount: i32, color: Color)
+extern fn DrawTriangleStrip(points: ^Vector2, pointCount: i32, color: Color)
+extern fn DrawRectangle(x: i32, y: i32, width: i32, height: i32, color: Color)
+extern fn DrawRectangleV(position: Vector2, size: Vector2, color: Color)
+extern fn DrawRectangleRec(rec: Rectangle, color: Color)
+extern fn DrawRectanglePro(rec: Rectangle, origin: Vector2, rotation: f32, color: Color)
+extern fn DrawRectangleGradientV(posX: i32, posY: i32, width: i32, height: i32, top: Color, bottom: Color)
+extern fn DrawRectangleGradientH(posX: i32, posY: i32, width: i32, height: i32, left: Color, right: Color)
+extern fn DrawRectangleGradientEx(rec: Rectangle, col1: Color, col2: Color, col3: Color, col4: Color)
+extern fn DrawRectangleLines(x: i32, y: i32, width: i32, height: i32, color: Color)
+extern fn DrawRectangleLinesEx(rec: Rectangle, thick: f32, color: Color)
+extern fn DrawRectangleRounded(rec: Rectangle, roundness: f32, segments: i32, color: Color)
+extern fn DrawRectangleRoundedLines(rec: Rectangle, roundness: f32, segments: i32, color: Color)
+extern fn DrawRectangleRoundedLinesEx(rec: Rectangle, roundness: f32, segments: i32, thick: f32, color: Color)
+extern fn DrawPoly(center: Vector2, sides: i32, radius: f32, rotation: f32, color: Color)
+extern fn DrawPolyLines(center: Vector2, sides: i32, radius: f32, rotation: f32, color: Color)
+extern fn DrawPolyLinesEx(center: Vector2, sides: i32, radius: f32, rotation: f32, thick: f32, color: Color)
+extern fn DrawCircle(centerX: i32, centerY: i32, radius: f32, color: Color)
+extern fn DrawCircleV(center: Vector2, radius: f32, color: Color)
+extern fn DrawCircleGradient(center: Vector2, radius: f32, inner: Color, outer: Color)
+extern fn DrawCircleSector(center: Vector2, radius: f32, startAngle: f32, endAngle: f32, segments: i32, color: Color)
+extern fn DrawCircleSectorLines(center: Vector2, radius: f32, startAngle: f32, endAngle: f32, segments: i32, color: Color)
+extern fn DrawCircleSectorLinesEx(center: Vector2, radius: f32, startAngle: f32, endAngle: f32, segments: i32, thick: f32, color: Color)
+extern fn DrawCircleLines(centerX: i32, centerY: i32, radius: f32, color: Color)
+extern fn DrawCircleLinesV(center: Vector2, radius: f32, color: Color)
+extern fn DrawCircleLinesEx(center: Vector2, radius: f32, thick: f32, color: Color)
+extern fn DrawEllipse(centerX: i32, centerY: i32, radiusH: f32, radiusV: f32, color: Color)
+extern fn DrawEllipseV(center: Vector2, radiusH: f32, radiusV: f32, color: Color)
+extern fn DrawEllipseLines(centerX: i32, centerY: i32, radiusH: f32, radiusV: f32, color: Color)
+extern fn DrawEllipseLinesV(center: Vector2, radiusH: f32, radiusV: f32, color: Color)
+extern fn DrawEllipseLinesEx(center: Vector2, radiusH: f32, radiusV: f32, thick: f32, color: Color)
+extern fn DrawRing(center: Vector2, innerRadius: f32, outerRadius: f32, startAngle: f32, endAngle: f32, segments: i32, color: Color)
+extern fn DrawRingLines(center: Vector2, innerRadius: f32, outerRadius: f32, startAngle: f32, endAngle: f32, segments: i32, color: Color)
+extern fn DrawRingLinesEx(center: Vector2, innerRadius: f32, outerRadius: f32, startAngle: f32, endAngle: f32, segments: i32, thick: f32, color: Color)
+
+// ============================================================
+// Splines
+// ============================================================
+
+extern fn DrawSplineLinear(points: ^Vector2, pointCount: i32, thick: f32, color: Color)
+extern fn DrawSplineBasis(points: ^Vector2, pointCount: i32, thick: f32, color: Color)
+extern fn DrawSplineCatmullRom(points: ^Vector2, pointCount: i32, thick: f32, color: Color)
+extern fn DrawSplineBezierQuadratic(points: ^Vector2, pointCount: i32, thick: f32, color: Color)
+extern fn DrawSplineBezierCubic(points: ^Vector2, pointCount: i32, thick: f32, color: Color)
+extern fn DrawSplineSegmentLinear(p1: Vector2, p2: Vector2, thick: f32, color: Color)
+extern fn DrawSplineSegmentBasis(p1: Vector2, p2: Vector2, p3: Vector2, p4: Vector2, thick: f32, color: Color)
+extern fn DrawSplineSegmentCatmullRom(p1: Vector2, p2: Vector2, p3: Vector2, p4: Vector2, thick: f32, color: Color)
+extern fn DrawSplineSegmentBezierQuadratic(p1: Vector2, c2: Vector2, p3: Vector2, thick: f32, color: Color)
+extern fn DrawSplineSegmentBezierCubic(p1: Vector2, c2: Vector2, c3: Vector2, p4: Vector2, thick: f32, color: Color)
+extern fn GetSplinePointLinear(startPos: Vector2, endPos: Vector2, t: f32): Vector2
+extern fn GetSplinePointBasis(p1: Vector2, p2: Vector2, p3: Vector2, p4: Vector2, t: f32): Vector2
+extern fn GetSplinePointCatmullRom(p1: Vector2, p2: Vector2, p3: Vector2, p4: Vector2, t: f32): Vector2
+extern fn GetSplinePointBezierQuadratic(p1: Vector2, c2: Vector2, p3: Vector2, t: f32): Vector2
+extern fn GetSplinePointBezierCubic(p1: Vector2, c2: Vector2, c3: Vector2, p4: Vector2, t: f32): Vector2
+
+// ============================================================
+// 2D collision
+// ============================================================
+
+extern fn CheckCollisionRecs(rec1: Rectangle, rec2: Rectangle): bool
+extern fn CheckCollisionCircles(center1: Vector2, radius1: f32, center2: Vector2, radius2: f32): bool
+extern fn CheckCollisionCircleRec(center: Vector2, radius: f32, rec: Rectangle): bool
+extern fn CheckCollisionCircleLine(center: Vector2, radius: f32, p1: Vector2, p2: Vector2): bool
+extern fn CheckCollisionPointRec(point: Vector2, rec: Rectangle): bool
+extern fn CheckCollisionPointCircle(point: Vector2, center: Vector2, radius: f32): bool
+extern fn CheckCollisionPointTriangle(point: Vector2, p1: Vector2, p2: Vector2, p3: Vector2): bool
+extern fn CheckCollisionPointLine(point: Vector2, p1: Vector2, p2: Vector2, threshold: i32): bool
+extern fn CheckCollisionPointPoly(point: Vector2, points: ^Vector2, pointCount: i32): bool
+extern fn CheckCollisionLines(startPos1: Vector2, endPos1: Vector2, startPos2: Vector2, endPos2: Vector2, collisionPoint: ^Vector2): bool
+extern fn GetCollisionRec(rec1: Rectangle, rec2: Rectangle): Rectangle
+
+// ============================================================
+// Image loading and generation
+// ============================================================
+
+extern fn LoadImage(fileName: ^byte): Image
+extern fn LoadImageRaw(fileName: ^byte, width: i32, height: i32, format: i32, headerSize: i32): Image
+extern fn LoadImageAnim(fileName: ^byte, frames: ^i32): Image
+extern fn LoadImageAnimFromMemory(fileType: ^byte, fileData: ^u8, dataSize: i32, frames: ^i32): Image
+extern fn LoadImageFromMemory(fileType: ^byte, fileData: ^byte, dataSize: i32): Image      // Load image from memory buffer, fileType refers to extension: i.e. '.png'
+extern fn LoadImageFromTexture(texture: Texture2D): Image
+extern fn LoadImageFromScreen(): Image
+extern fn IsImageValid(image: Image): bool
+extern fn UnloadImage(image: Image)
+extern fn ExportImage(image: Image, fileName: ^byte): bool
+extern fn ExportImageToMemory(image: Image, fileType: ^byte, fileSize: ^i32): ^u8
+extern fn ExportImageAsCode(image: Image, fileName: ^byte): bool
+extern fn GenImageColor(width: i32, height: i32, color: Color): Image
+extern fn GenImageGradientLinear(width: i32, height: i32, direction: i32, start: Color, finish: Color): Image
+extern fn GenImageGradientRadial(width: i32, height: i32, density: f32, inner: Color, outer: Color): Image
+extern fn GenImageGradientSquare(width: i32, height: i32, density: f32, inner: Color, outer: Color): Image
+extern fn GenImageChecked(width: i32, height: i32, checksX: i32, checksY: i32, col1: Color, col2: Color): Image
+extern fn GenImageWhiteNoise(width: i32, height: i32, factor: f32): Image
+extern fn GenImagePerlinNoise(width: i32, height: i32, offsetX: i32, offsetY: i32, scale: f32): Image
+extern fn GenImageCellular(width: i32, height: i32, tileSize: i32): Image
+extern fn GenImageText(width: i32, height: i32, text: ^byte): Image
+
+// ============================================================
+// Image manipulation
+// ============================================================
+
+extern fn ImageCopy(image: Image): Image
+extern fn ImageFromImage(image: Image, rec: Rectangle): Image
+extern fn ImageFromChannel(image: Image, selectedChannel: i32): Image
+extern fn ImageText(text: ^byte, fontSize: i32, color: Color): Image
+extern fn ImageTextEx(font: Font, text: ^byte, fontSize: f32, spacing: f32, tint: Color): Image
+extern fn ImageFormat(image: ^Image, newFormat: i32)
+extern fn ImageToPOT(image: ^Image, fill: Color)
+extern fn ImageCrop(image: ^Image, crop: Rectangle)
+extern fn ImageAlphaCrop(image: ^Image, threshold: f32)
+extern fn ImageAlphaClear(image: ^Image, color: Color, threshold: f32)
+extern fn ImageAlphaMask(image: ^Image, alphaMask: Image)
+extern fn ImageAlphaPremultiply(image: ^Image)
+extern fn ImageBlurGaussian(image: ^Image, blurSize: i32)
+extern fn ImageKernelConvolution(image: ^Image, kernel: ^f32, kernelSize: i32)
+extern fn ImageResize(image: ^Image, newWidth: i32, newHeight: i32)
+extern fn ImageResizeNN(image: ^Image, newWidth: i32, newHeight: i32)
+extern fn ImageResizeCanvas(image: ^Image, newWidth: i32, newHeight: i32, offsetX: i32, offsetY: i32, fill: Color)
+extern fn ImageMipmaps(image: ^Image)
+extern fn ImageDither(image: ^Image, rBpp: i32, gBpp: i32, bBpp: i32, aBpp: i32)
+extern fn ImageFlipVertical(image: ^Image)
+extern fn ImageFlipHorizontal(image: ^Image)
+extern fn ImageRotate(image: ^Image, degrees: i32)
+extern fn ImageRotateCW(image: ^Image)
+extern fn ImageRotateCCW(image: ^Image)
+extern fn ImageColorTint(image: ^Image, color: Color)
+extern fn ImageColorInvert(image: ^Image)
+extern fn ImageColorGrayscale(image: ^Image)
+extern fn ImageColorContrast(image: ^Image, contrast: i32)
+extern fn ImageColorBrightness(image: ^Image, brightness: i32)
+extern fn ImageColorReplace(image: ^Image, color: Color, replace: Color)
+extern fn LoadImageColors(image: Image): ^Color
+extern fn LoadImagePalette(image: Image, maxPaletteSize: i32, colorCount: ^i32): ^Color
+extern fn UnloadImageColors(colors: ^Color)
+extern fn UnloadImagePalette(colors: ^Color)
+extern fn GetImageAlphaBorder(image: Image, threshold: f32): Rectangle
+extern fn GetImageColor(image: Image, x: i32, y: i32): Color
+
+// ============================================================
+// Image drawing
+// ============================================================
+
+extern fn ImageClearBackground(dst: ^Image, color: Color)
+extern fn ImageDrawPixel(dst: ^Image, posX: i32, posY: i32, color: Color)
+extern fn ImageDrawPixelV(dst: ^Image, position: Vector2, color: Color)
+extern fn ImageDrawLine(dst: ^Image, startPosX: i32, startPosY: i32, endPosX: i32, endPosY: i32, color: Color)
+extern fn ImageDrawLineV(dst: ^Image, start: Vector2, finish: Vector2, color: Color)
+extern fn ImageDrawLineEx(dst: ^Image, start: Vector2, finish: Vector2, thick: i32, color: Color)
+extern fn ImageDrawLineStrip(dst: ^Image, points: ^Vector2, pointCount: i32, color: Color)
+extern fn ImageDrawTriangle(dst: ^Image, v1: Vector2, v2: Vector2, v3: Vector2, color: Color)
+extern fn ImageDrawTriangleGradient(dst: ^Image, v1: Vector2, v2: Vector2, v3: Vector2, c1: Color, c2: Color, c3: Color)
+extern fn ImageDrawTriangleLines(dst: ^Image, v1: Vector2, v2: Vector2, v3: Vector2, color: Color)
+extern fn ImageDrawTriangleFan(dst: ^Image, points: ^Vector2, pointCount: i32, color: Color)
+extern fn ImageDrawTriangleStrip(dst: ^Image, points: ^Vector2, pointCount: i32, color: Color)
+extern fn ImageDrawRectangle(dst: ^Image, posX: i32, posY: i32, width: i32, height: i32, color: Color)
+extern fn ImageDrawRectangleV(dst: ^Image, position: Vector2, size: Vector2, color: Color)
+extern fn ImageDrawRectangleRec(dst: ^Image, rec: Rectangle, color: Color)
+extern fn ImageDrawRectanglePro(dst: ^Image, rec: Rectangle, origin: Vector2, rotation: f32, color: Color)
+extern fn ImageDrawRectangleLines(dst: ^Image, posX: i32, posY: i32, width: i32, height: i32, color: Color)
+extern fn ImageDrawRectangleLinesEx(dst: ^Image, rec: Rectangle, thick: i32, color: Color)
+extern fn ImageDrawRectangleGradientEx(dst: ^Image, rec: Rectangle, col1: Color, col2: Color, col3: Color, col4: Color)
+extern fn ImageDrawCircle(dst: ^Image, centerX: i32, centerY: i32, radius: i32, color: Color)
+extern fn ImageDrawCircleV(dst: ^Image, center: Vector2, radius: i32, color: Color)
+extern fn ImageDrawCircleLines(dst: ^Image, centerX: i32, centerY: i32, radius: i32, color: Color)
+extern fn ImageDrawCircleLinesV(dst: ^Image, center: Vector2, radius: i32, color: Color)
+extern fn ImageDrawCircleGradient(dst: ^Image, center: Vector2, radius: f32, inner: Color, outer: Color)
+extern fn ImageDrawImage(dst: ^Image, src: Image, posX: i32, posY: i32, tint: Color)
+extern fn ImageDrawImageEx(dst: ^Image, src: Image, position: Vector2, rotation: f32, scale: f32, tint: Color)
+extern fn ImageDrawImageRec(dst: ^Image, src: Image, srcRec: Rectangle, position: Vector2, tint: Color)
+extern fn ImageDrawImagePro(dst: ^Image, src: Image, srcRec: Rectangle, dstRec: Rectangle, origin: Vector2, rotation: f32, tint: Color)
+extern fn ImageDrawText(dst: ^Image, text: ^byte, posX: i32, posY: i32, fontSize: i32, color: Color)
+extern fn ImageDrawTextEx(dst: ^Image, font: Font, text: ^byte, position: Vector2, fontSize: f32, spacing: f32, tint: Color)
+extern fn ImageDrawTextPro(dst: ^Image, font: Font, text: ^byte, position: Vector2, origin: Vector2, rotation: f32, fontSize: f32, spacing: f32, tint: Color)
+
+// ============================================================
+// Textures and render textures
+// ============================================================
+
+extern fn LoadTexture(fileName: ^byte): Texture
+extern fn LoadTextureFromImage(image: Image): Texture
+extern fn LoadTextureCubemap(image: Image, layout: i32): TextureCubemap
+extern fn LoadRenderTexture(width: i32, height: i32): RenderTexture
+extern fn LoadRenderTextureEx(width: i32, height: i32, format: i32): RenderTexture2D
+extern fn IsTextureValid(texture: Texture): bool
+extern fn UnloadTexture(texture: Texture)
+extern fn IsRenderTextureValid(target: RenderTexture): bool
+extern fn UnloadRenderTexture(target: RenderTexture)
+extern fn UpdateTexture(texture: Texture2D, pixels: rawptr)
+extern fn UpdateTextureRec(texture: Texture2D, rec: Rectangle, pixels: rawptr)
+extern fn GenTextureMipmaps(texture: ^Texture)
+extern fn SetTextureFilter(texture: Texture, filter: i32)
+extern fn SetTextureWrap(texture: Texture, wrap: i32)
+extern fn DrawTexture(texture: Texture, posX: i32, posY: i32, tint: Color)
+extern fn DrawTextureV(texture: Texture, position: Vector2, tint: Color)
+extern fn DrawTextureEx(texture: Texture, position: Vector2, rotation: f32, scale: f32, tint: Color)
+extern fn DrawTextureRec(texture: Texture, source: Rectangle, position: Vector2, tint: Color)
+extern fn DrawTexturePro(texture: Texture, source: Rectangle, dest: Rectangle, origin: Vector2, rotation: f32, tint: Color)
+extern fn DrawTextureNPatch(texture: Texture2D, nPatchInfo: NPatchInfo, dstrec: Rectangle, origin: Vector2, rotation: f32, tint: Color)
+
+// ============================================================
+// Colors and pixels
+// ============================================================
+
+extern fn ColorIsEqual(col1: Color, col2: Color): bool
+extern fn Fade(color: Color, alpha: f32): Color
+extern fn ColorToInt(color: Color): i32
+extern fn ColorNormalize(color: Color): Vector4
+extern fn ColorFromNormalized(normalized: Vector4): Color
+extern fn ColorToHSV(color: Color): Vector3
+extern fn ColorFromHSV(hue: f32, saturation: f32, value: f32): Color
+extern fn ColorTint(color: Color, tint: Color): Color
+extern fn ColorBrightness(color: Color, factor: f32): Color
+extern fn ColorContrast(color: Color, contrast: f32): Color
+extern fn ColorAlpha(color: Color, alpha: f32): Color
+extern fn ColorAlphaBlend(dst: Color, src: Color, tint: Color): Color
+extern fn ColorLerp(color1: Color, color2: Color, factor: f32): Color
+extern fn GetColor(hexValue: u32): Color
+extern fn GetPixelColor(srcPtr: rawptr, format: i32): Color
+extern fn SetPixelColor(dstPtr: rawptr, color: Color, format: i32)
+extern fn GetPixelDataSize(width: i32, height: i32, format: i32): i32
+
+// ============================================================
+// Fonts and text drawing
+// ============================================================
+
+extern fn GetFontDefault(): Font
+extern fn LoadFont(fileName: ^byte): Font
+extern fn LoadFontEx(fileName: ^byte, fontSize: i32, codepoints: ^i32, codepointCount: i32): Font
+extern fn LoadFontFromImage(image: Image, key: Color, firstChar: i32): Font
+extern fn LoadFontFromMemory(fileType: ^byte, fileData: ^u8, dataSize: i32, fontSize: i32, codepoints: ^i32, codepointCount: i32): Font
+extern fn IsFontValid(font: Font): bool
+extern fn LoadFontData(fileData: ^u8, dataSize: i32, fontSize: i32, codepoints: ^i32, codepointCount: i32, kind: i32, glyphCount: ^i32): ^GlyphInfo
+extern fn GenImageFontAtlas(glyphs: ^GlyphInfo, glyphRecs: ^^Rectangle, glyphCount: i32, fontSize: i32, padding: i32, packMethod: i32): Image
+extern fn UnloadFontData(glyphs: ^GlyphInfo, glyphCount: i32)
+extern fn UnloadFont(font: Font)
+extern fn ExportFontAsCode(font: Font, fileName: ^byte): bool
+extern fn DrawFPS(x: i32, y: i32)
+extern fn DrawText(text: ^byte, posX: i32, posY: i32, fontSize: i32, color: Color)
+extern fn DrawTextEx(font: Font, text: ^byte, position: Vector2, fontSize: f32, spacing: f32, tint: Color)
+extern fn DrawTextPro(font: Font, text: ^byte, position: Vector2, origin: Vector2, rotation: f32, fontSize: f32, spacing: f32, tint: Color)
+extern fn DrawTextCodepoint(font: Font, codepoint: i32, position: Vector2, fontSize: f32, tint: Color)
+extern fn DrawTextCodepoints(font: Font, codepoints: ^i32, codepointCount: i32, position: Vector2, fontSize: f32, spacing: f32, tint: Color)
+extern fn SetTextLineSpacing(spacing: i32)
+extern fn MeasureText(text: ^byte, fontSize: i32): i32
+extern fn MeasureTextEx(font: Font, text: ^byte, fontSize: f32, spacing: f32): Vector2
+extern fn MeasureTextCodepoints(font: Font, codepoints: ^i32, length: i32, fontSize: f32, spacing: f32): Vector2
+extern fn GetGlyphIndex(font: Font, codepoint: i32): i32
+extern fn GetGlyphInfo(font: Font, codepoint: i32): GlyphInfo
+extern fn GetGlyphAtlasRec(font: Font, codepoint: i32): Rectangle
+
+// ============================================================
+// Codepoints and text
+// ============================================================
+
+extern fn LoadUTF8(codepoints: ^i32, length: i32): ^byte
+extern fn UnloadUTF8(text: ^byte)
+extern fn LoadCodepoints(text: ^byte, count: ^i32): ^i32
+extern fn UnloadCodepoints(codepoints: ^i32)
+extern fn GetCodepointCount(text: ^byte): i32
+extern fn GetCodepoint(text: ^byte, codepointSize: ^i32): i32
+extern fn GetCodepointNext(text: ^byte, codepointSize: ^i32): i32
+extern fn GetCodepointPrevious(text: ^byte, codepointSize: ^i32): i32
+extern fn CodepointToUTF8(codepoint: i32, utf8Size: ^i32): ^byte
+extern fn LoadTextLines(text: ^byte, count: ^i32): ^^byte
+extern fn UnloadTextLines(text: ^^byte, lineCount: i32)
+extern fn TextCopy(dst: ^byte, src: ^byte): i32
+extern fn TextIsEqual(text1: ^byte, text2: ^byte): bool
+extern fn TextLength(text: ^byte): u32
+extern fn TextSubtext(text: ^byte, position: i32, length: i32): ^byte
+extern fn TextRemoveSpaces(text: ^byte): ^byte
+extern fn GetTextBetween(text: ^byte, begin: ^byte, finish: ^byte): ^byte
+extern fn TextReplace(text: ^byte, search: ^byte, replacement: ^byte): ^byte
+extern fn TextReplaceAlloc(text: ^byte, search: ^byte, replacement: ^byte): ^byte
+extern fn TextReplaceBetween(text: ^byte, begin: ^byte, finish: ^byte, replacement: ^byte): ^byte
+extern fn TextReplaceBetweenAlloc(text: ^byte, begin: ^byte, finish: ^byte, replacement: ^byte): ^byte
+extern fn TextInsert(text: ^byte, insert: ^byte, position: i32): ^byte
+extern fn TextInsertAlloc(text: ^byte, insert: ^byte, position: i32): ^byte
+extern fn TextJoin(textList: ^^byte, count: i32, delimiter: ^byte): ^byte
+extern fn TextSplit(text: ^byte, delimiter: byte, count: ^i32): ^^byte
+extern fn TextAppend(text: ^byte, append: ^byte, position: ^i32)
+extern fn TextFindIndex(text: ^byte, search: ^byte): i32
+extern fn TextToUpper(text: ^byte): ^byte
+extern fn TextToLower(text: ^byte): ^byte
+extern fn TextToPascal(text: ^byte): ^byte
+extern fn TextToSnake(text: ^byte): ^byte
+extern fn TextToCamel(text: ^byte): ^byte
+extern fn TextToInteger(text: ^byte): i32
+extern fn TextToFloat(text: ^byte): f32
+
+// ============================================================
+// 3D drawing
+// ============================================================
+
+extern fn DrawLine3D(startPos: Vector3, endPos: Vector3, color: Color)
+extern fn DrawPoint3D(position: Vector3, color: Color)
+extern fn DrawCircle3D(center: Vector3, radius: f32, rotationAxis: Vector3, rotationAngle: f32, color: Color)
+extern fn DrawTriangle3D(v1: Vector3, v2: Vector3, v3: Vector3, color: Color)
+extern fn DrawTriangleStrip3D(points: ^Vector3, pointCount: i32, color: Color)
+extern fn DrawCube(position: Vector3, width: f32, height: f32, length: f32, color: Color)
+extern fn DrawCubeV(position: Vector3, size: Vector3, color: Color)
+extern fn DrawCubeWires(position: Vector3, width: f32, height: f32, length: f32, color: Color)
+extern fn DrawCubeWiresV(position: Vector3, size: Vector3, color: Color)
+extern fn DrawSphere(centerPos: Vector3, radius: f32, color: Color)
+extern fn DrawSphereEx(centerPos: Vector3, radius: f32, rings: i32, slices: i32, color: Color)
+extern fn DrawSphereWires(centerPos: Vector3, radius: f32, rings: i32, slices: i32, color: Color)
+extern fn DrawCylinder(position: Vector3, radiusTop: f32, radiusBottom: f32, height: f32, sides: i32, color: Color)
+extern fn DrawCylinderEx(startPos: Vector3, endPos: Vector3, startRadius: f32, endRadius: f32, sides: i32, color: Color)
+extern fn DrawCylinderWires(position: Vector3, radiusTop: f32, radiusBottom: f32, height: f32, sides: i32, color: Color)
+extern fn DrawCylinderWiresEx(startPos: Vector3, endPos: Vector3, startRadius: f32, endRadius: f32, sides: i32, color: Color)
+extern fn DrawCapsule(startPos: Vector3, endPos: Vector3, radius: f32, rings: i32, slices: i32, color: Color)
+extern fn DrawCapsuleWires(startPos: Vector3, endPos: Vector3, radius: f32, rings: i32, slices: i32, color: Color)
+extern fn DrawPlane(centerPos: Vector3, size: Vector2, color: Color)
+extern fn DrawRay(ray: Ray, color: Color)
+extern fn DrawGrid(slices: i32, spacing: f32)
+
+// ============================================================
+// Models and billboards
+// ============================================================
+
+extern fn LoadModel(fileName: ^byte): Model
+extern fn LoadModelFromMesh(mesh: Mesh): Model
+extern fn IsModelValid(model: Model): bool
+extern fn UnloadModel(model: Model)
+extern fn GetModelBoundingBox(model: Model): BoundingBox
+extern fn DrawModel(model: Model, position: Vector3, scale: f32, tint: Color)
+extern fn DrawModelEx(model: Model, position: Vector3, rotationAxis: Vector3, rotationAngle: f32, scale: Vector3, tint: Color)
+extern fn DrawModelWires(model: Model, position: Vector3, scale: f32, tint: Color)
+extern fn DrawModelWiresEx(model: Model, position: Vector3, rotationAxis: Vector3, rotationAngle: f32, scale: Vector3, tint: Color)
+extern fn DrawBoundingBox(box: BoundingBox, color: Color)
+extern fn DrawBillboard(camera: Camera, texture: Texture, position: Vector3, scale: f32, tint: Color)
+extern fn DrawBillboardRec(camera: Camera, texture: Texture2D, rec: Rectangle, position: Vector3, size: Vector2, tint: Color)
+extern fn DrawBillboardPro(camera: Camera, texture: Texture2D, rec: Rectangle, position: Vector3, up: Vector3, size: Vector2, origin: Vector2, rotation: f32, tint: Color)
+
+// ============================================================
+// Meshes
+// ============================================================
+
+extern fn UploadMesh(mesh: ^Mesh, dynamic: bool)
+extern fn UpdateMeshBuffer(mesh: Mesh, index: i32, data: rawptr, dataSize: i32, offset: i32)
+extern fn UnloadMesh(mesh: Mesh)
+extern fn DrawMesh(mesh: Mesh, material: Material, transform: Matrix)
+extern fn DrawMeshInstanced(mesh: Mesh, material: Material, transforms: ^Matrix, instances: i32)
+extern fn GetMeshBoundingBox(mesh: Mesh): BoundingBox
+extern fn GenMeshTangents(mesh: ^Mesh)
+extern fn ExportMesh(mesh: Mesh, fileName: ^byte): bool
+extern fn ExportMeshAsCode(mesh: Mesh, fileName: ^byte): bool
+extern fn GenMeshPoly(sides: i32, radius: f32): Mesh
+extern fn GenMeshPlane(width: f32, length: f32, resX: i32, resZ: i32): Mesh
+extern fn GenMeshCube(width: f32, height: f32, length: f32): Mesh
+extern fn GenMeshSphere(radius: f32, rings: i32, slices: i32): Mesh
+extern fn GenMeshHemiSphere(radius: f32, rings: i32, slices: i32): Mesh
+extern fn GenMeshCylinder(radius: f32, height: f32, slices: i32): Mesh
+extern fn GenMeshCone(radius: f32, height: f32, slices: i32): Mesh
+extern fn GenMeshTorus(radius: f32, size: f32, radSeg: i32, sides: i32): Mesh
+extern fn GenMeshKnot(radius: f32, size: f32, radSeg: i32, sides: i32): Mesh
+extern fn GenMeshHeightmap(heightmap: Image, size: Vector3): Mesh
+extern fn GenMeshCubicmap(cubicmap: Image, cubeSize: Vector3): Mesh
+
+// ============================================================
+// Materials and animation
+// ============================================================
+
+extern fn LoadMaterials(fileName: ^byte, materialCount: ^i32): ^Material
+extern fn LoadMaterialDefault(): Material
+extern fn IsMaterialValid(material: Material): bool
+extern fn UnloadMaterial(material: Material)
+extern fn SetMaterialTexture(material: ^Material, mapType: i32, texture: Texture2D)
+extern fn SetModelMeshMaterial(model: ^Model, meshId: i32, materialId: i32)
+extern fn LoadModelAnimations(fileName: ^byte, animCount: ^i32): ^ModelAnimation
+extern fn UpdateModelAnimation(model: Model, anim: ModelAnimation, frame: f32)
+extern fn UpdateModelAnimationEx(model: Model, animA: ModelAnimation, frameA: f32, animB: ModelAnimation, frameB: f32, blend: f32)
+extern fn UnloadModelAnimations(animations: ^ModelAnimation, animCount: i32)
+extern fn IsModelAnimationValid(model: Model, anim: ModelAnimation): bool
+
+// ============================================================
+// 3D collision and ray casting
+// ============================================================
+
+extern fn CheckCollisionSpheres(center1: Vector3, radius1: f32, center2: Vector3, radius2: f32): bool
+extern fn CheckCollisionBoxes(box1: BoundingBox, box2: BoundingBox): bool
+extern fn CheckCollisionBoxSphere(box: BoundingBox, center: Vector3, radius: f32): bool
+extern fn GetRayCollisionSphere(ray: Ray, center: Vector3, radius: f32): RayCollision
+extern fn GetRayCollisionBox(ray: Ray, box: BoundingBox): RayCollision
+extern fn GetRayCollisionMesh(ray: Ray, mesh: Mesh, transform: Matrix): RayCollision
+extern fn GetRayCollisionTriangle(ray: Ray, p1: Vector3, p2: Vector3, p3: Vector3): RayCollision
+extern fn GetRayCollisionQuad(ray: Ray, p1: Vector3, p2: Vector3, p3: Vector3, p4: Vector3): RayCollision
+
+// ============================================================
+// Audio device, waves and sounds
 // ============================================================
 
 extern fn InitAudioDevice()
 extern fn CloseAudioDevice()
 extern fn IsAudioDeviceReady(): bool
 extern fn SetMasterVolume(volume: f32)
-
+extern fn GetMasterVolume(): f32
+extern fn LoadWave(fileName: ^byte): Wave
+extern fn LoadWaveFromMemory(fileType: ^byte, fileData: ^u8, dataSize: i32): Wave
+extern fn IsWaveValid(wave: Wave): bool
 extern fn LoadSound(fileName: ^byte): Sound
+extern fn LoadSoundFromWave(wave: Wave): Sound
+extern fn LoadSoundAlias(source: Sound): Sound
+extern fn IsSoundValid(sound: Sound): bool
+extern fn UpdateSound(sound: Sound, data: rawptr, frameCount: i32)
+extern fn UnloadWave(wave: Wave)
 extern fn UnloadSound(sound: Sound)
+extern fn UnloadSoundAlias(_alias: Sound)
+extern fn ExportWave(wave: Wave, fileName: ^byte): bool
+extern fn ExportWaveAsCode(wave: Wave, fileName: ^byte): bool
 extern fn PlaySound(sound: Sound)
 extern fn StopSound(sound: Sound)
 extern fn PauseSound(sound: Sound)
@@ -865,40 +1654,450 @@ extern fn IsSoundPlaying(sound: Sound): bool
 extern fn SetSoundVolume(sound: Sound, volume: f32)
 extern fn SetSoundPitch(sound: Sound, pitch: f32)
 extern fn SetSoundPan(sound: Sound, pan: f32)
+extern fn WaveCopy(wave: Wave): Wave
+extern fn WaveCrop(wave: ^Wave, initFrame: i32, finalFrame: i32)
+extern fn WaveFormat(wave: ^Wave, sampleRate: i32, sampleSize: i32, channels: i32)
+extern fn LoadWaveSamples(wave: Wave): ^f32
+extern fn UnloadWaveSamples(samples: ^f32)
+
+// ============================================================
+// Music
+// ============================================================
 
 extern fn LoadMusicStream(fileName: ^byte): Music
+extern fn LoadMusicStreamFromMemory(fileType: ^byte, data: ^u8, dataSize: i32): Music
+extern fn IsMusicValid(music: Music): bool
 extern fn UnloadMusicStream(music: Music)
 extern fn PlayMusicStream(music: Music)
+extern fn IsMusicStreamPlaying(music: Music): bool
+extern fn UpdateMusicStream(music: Music)   // call every frame while playing
 extern fn StopMusicStream(music: Music)
 extern fn PauseMusicStream(music: Music)
 extern fn ResumeMusicStream(music: Music)
-extern fn UpdateMusicStream(music: Music)   // call every frame while playing
-extern fn IsMusicStreamPlaying(music: Music): bool
+extern fn SeekMusicStream(music: Music, position: f32)
 extern fn SetMusicVolume(music: Music, volume: f32)
-
-
-// ============================================================
-// Misc
-// ============================================================
-
-extern fn SetRandomSeed(seed: u32)
-extern fn GetRandomValue(min: i32, max: i32): i32
-
-extern fn SetTraceLogLevel(level: i32)
-
-extern fn TakeScreenshot(fileName: ^byte)
-extern fn OpenURL(url: ^byte)
-
-extern fn SetClipboardText(text: ^byte)
-extern fn GetClipboardText(): ^byte
-
-// handy for shader hot reload: reload when the mod time changes
-extern fn FileExists(fileName: ^byte): bool
-extern fn GetFileModTime(fileName: ^byte): i64
-
+extern fn SetMusicPitch(music: Music, pitch: f32)
+extern fn SetMusicPan(music: Music, pan: f32)
+extern fn GetMusicTimeLength(music: Music): f32
+extern fn GetMusicTimePlayed(music: Music): f32
 
 // ============================================================
-// Helpers (not part of raylib)
+// Audio streams and processors
+// ============================================================
+
+extern fn LoadAudioStream(sampleRate: u32, sampleSize: u32, channels: u32): AudioStream
+extern fn IsAudioStreamValid(stream: AudioStream): bool
+extern fn UnloadAudioStream(stream: AudioStream)
+extern fn UpdateAudioStream(stream: AudioStream, data: rawptr, frameCount: i32)
+extern fn IsAudioStreamProcessed(stream: AudioStream): bool
+extern fn PlayAudioStream(stream: AudioStream)
+extern fn PauseAudioStream(stream: AudioStream)
+extern fn ResumeAudioStream(stream: AudioStream)
+extern fn IsAudioStreamPlaying(stream: AudioStream): bool
+extern fn StopAudioStream(stream: AudioStream)
+extern fn SetAudioStreamVolume(stream: AudioStream, volume: f32)
+extern fn SetAudioStreamPitch(stream: AudioStream, pitch: f32)
+extern fn SetAudioStreamPan(stream: AudioStream, pan: f32)
+extern fn SetAudioStreamBufferSizeDefault(size: i32)
+extern fn SetAudioStreamCallback(stream: AudioStream, callback: rawptr)
+extern fn AttachAudioStreamProcessor(stream: AudioStream, processor: rawptr)
+extern fn DetachAudioStreamProcessor(stream: AudioStream, processor: rawptr)
+extern fn AttachAudioMixedProcessor(processor: rawptr)
+extern fn DetachAudioMixedProcessor(processor: rawptr)
+
+// ============================================================
+// rlgl matrices
+// ============================================================
+
+extern fn rlMatrixMode(mode: i32)
+extern fn rlPushMatrix()
+extern fn rlPopMatrix()
+extern fn rlLoadIdentity()
+extern fn rlTranslatef(x: f32, y: f32, z: f32)
+extern fn rlRotatef(angle: f32, x: f32, y: f32, z: f32)
+extern fn rlScalef(x: f32, y: f32, z: f32)
+extern fn rlMultMatrixf(matf: ^f32)
+// Keep the double-precision projection and clip plane ABI of the bundled build.
+extern fn rlFrustum(left: f64, right: f64, bottom: f64, top: f64, znear: f64, zfar: f64)
+extern fn rlOrtho(left: f64, right: f64, bottom: f64, top: f64, znear: f64, zfar: f64)
+extern fn rlViewport(x: i32, y: i32, width: i32, height: i32)
+extern fn rlSetClipPlanes(nearPlane: f64, farPlane: f64)
+extern fn rlGetCullDistanceNear(): f64
+extern fn rlGetCullDistanceFar(): f64
+
+// ============================================================
+// rlgl immediate mode
+// ============================================================
+
+extern fn rlBegin(mode: i32)
+extern fn rlEnd()
+extern fn rlVertex2i(x: i32, y: i32)
+extern fn rlVertex2f(x: f32, y: f32)
+extern fn rlVertex3f(x: f32, y: f32, z: f32)
+extern fn rlTexCoord2f(x: f32, y: f32)
+extern fn rlNormal3f(x: f32, y: f32, z: f32)
+extern fn rlColor4ub(r: u8, g: u8, b: u8, a: u8)
+extern fn rlColor3f(x: f32, y: f32, z: f32)
+extern fn rlColor4f(x: f32, y: f32, z: f32, w: f32)
+
+// ============================================================
+// rlgl render state
+// ============================================================
+
+extern fn rlEnableVertexArray(vaoId: u32): bool
+extern fn rlDisableVertexArray()
+extern fn rlEnableVertexBuffer(id: u32)
+extern fn rlDisableVertexBuffer()
+extern fn rlEnableVertexBufferElement(id: u32)
+extern fn rlDisableVertexBufferElement()
+extern fn rlEnableVertexAttribute(index: u32)
+extern fn rlDisableVertexAttribute(index: u32)
+extern fn rlEnableStatePointer(vertexAttribType: i32, buffer: rawptr)
+extern fn rlDisableStatePointer(vertexAttribType: i32)
+extern fn rlActiveTextureSlot(slot: i32)
+extern fn rlEnableTexture(id: u32)
+extern fn rlDisableTexture()
+extern fn rlEnableTextureCubemap(id: u32)
+extern fn rlDisableTextureCubemap()
+extern fn rlTextureParameters(id: u32, param: i32, value: i32)
+extern fn rlCubemapParameters(id: u32, param: i32, value: i32)
+extern fn rlEnableShader(id: u32)
+extern fn rlDisableShader()
+extern fn rlEnableFramebuffer(id: u32)
+extern fn rlDisableFramebuffer()
+extern fn rlGetActiveFramebuffer(): u32
+extern fn rlActiveDrawBuffers(count: i32)
+extern fn rlBlitFramebuffer(srcX: i32, srcY: i32, srcWidth: i32, srcHeight: i32, dstX: i32, dstY: i32, dstWidth: i32, dstHeight: i32, bufferMask: i32)
+extern fn rlBindFramebuffer(target: u32, framebuffer: u32)
+extern fn rlEnableColorBlend()
+extern fn rlDisableColorBlend()
+extern fn rlEnableDepthTest()
+extern fn rlDisableDepthTest()
+extern fn rlEnableDepthMask()
+extern fn rlDisableDepthMask()
+extern fn rlEnableBackfaceCulling()
+extern fn rlDisableBackfaceCulling()
+extern fn rlColorMask(r: bool, g: bool, b: bool, a: bool)
+extern fn rlSetCullFace(mode: i32)          // RL_CULL_FACE_FRONT in the shadow pass reduces acne
+extern fn rlEnableScissorTest()
+extern fn rlDisableScissorTest()
+extern fn rlScissor(x: i32, y: i32, width: i32, height: i32)
+extern fn rlEnablePointMode()
+extern fn rlDisablePointMode()
+extern fn rlSetPointSize(size: f32)
+extern fn rlGetPointSize(): f32
+extern fn rlEnableWireMode()
+extern fn rlDisableWireMode()
+extern fn rlSetLineWidth(width: f32)
+extern fn rlGetLineWidth(): f32
+extern fn rlEnableSmoothLines()
+extern fn rlDisableSmoothLines()
+extern fn rlEnableStereoRender()
+extern fn rlDisableStereoRender()
+extern fn rlIsStereoRenderEnabled(): bool
+extern fn rlClearColor(r: u8, g: u8, b: u8, a: u8)
+extern fn rlClearScreenBuffers()
+extern fn rlCheckErrors()
+extern fn rlSetBlendMode(mode: i32)
+extern fn rlSetBlendFactors(glSrcFactor: i32, glDstFactor: i32, glEquation: i32)
+extern fn rlSetBlendFactorsSeparate(glSrcRGB: i32, glDstRGB: i32, glSrcAlpha: i32, glDstAlpha: i32, glEqRGB: i32, glEqAlpha: i32)
+
+// ============================================================
+// rlgl initialization and batches
+// ============================================================
+
+extern fn rlglInit(width: i32, height: i32)
+extern fn rlglClose()
+extern fn rlLoadExtensions(loader: rawptr)
+extern fn rlGetProcAddress(procName: ^byte): rawptr
+extern fn rlGetVersion(): i32
+extern fn rlSetFramebufferWidth(width: i32)
+extern fn rlGetFramebufferWidth(): i32
+extern fn rlSetFramebufferHeight(height: i32)
+extern fn rlGetFramebufferHeight(): i32
+extern fn rlGetTextureIdDefault(): u32
+extern fn rlGetShaderIdDefault(): u32
+extern fn rlGetShaderLocsDefault(): ^i32
+extern fn rlLoadRenderBatch(numBuffers: i32, bufferElements: i32): rlRenderBatch
+extern fn rlUnloadRenderBatch(batch: rlRenderBatch)
+extern fn rlDrawRenderBatch(batch: ^rlRenderBatch)
+extern fn rlSetRenderBatchActive(batch: ^rlRenderBatch)
+extern fn rlDrawRenderBatchActive()
+extern fn rlCheckRenderBatchLimit(vCount: i32): bool
+extern fn rlSetTexture(id: u32)
+
+// ============================================================
+// rlgl vertex buffers
+// ============================================================
+
+extern fn rlLoadVertexArray(): u32
+extern fn rlLoadVertexBuffer(buffer: rawptr, size: i32, isDynamic: bool): u32
+extern fn rlLoadVertexBufferElement(buffer: rawptr, size: i32, isDynamic: bool): u32
+extern fn rlUpdateVertexBuffer(bufferId: u32, data: rawptr, dataSize: i32, offset: i32)
+extern fn rlUpdateVertexBufferElements(id: u32, data: rawptr, dataSize: i32, offset: i32)
+extern fn rlUnloadVertexArray(vaoId: u32)
+extern fn rlUnloadVertexBuffer(vboId: u32)
+extern fn rlSetVertexAttribute(index: u32, compSize: i32, kind: i32, normalized: bool, stride: i32, offset: i32)
+extern fn rlSetVertexAttributeDivisor(index: u32, divisor: i32)
+extern fn rlSetVertexAttributeDefault(locIndex: i32, value: rawptr, attribType: i32, count: i32)
+extern fn rlDrawVertexArray(offset: i32, count: i32)
+extern fn rlDrawVertexArrayElements(offset: i32, count: i32, buffer: rawptr)
+extern fn rlDrawVertexArrayInstanced(offset: i32, count: i32, instances: i32)
+extern fn rlDrawVertexArrayElementsInstanced(offset: i32, count: i32, buffer: rawptr, instances: i32)
+
+// ============================================================
+// rlgl textures and framebuffers
+// ============================================================
+
+extern fn rlLoadTexture(data: rawptr, width: i32, height: i32, format: i32, mipmapCount: i32): u32
+extern fn rlLoadTextureDepth(width: i32, height: i32, useRenderBuffer: bool): u32
+extern fn rlLoadTextureCubemap(data: rawptr, size: i32, format: i32, mipmapCount: i32): u32
+extern fn rlUpdateTexture(id: u32, offsetX: i32, offsetY: i32, width: i32, height: i32, format: i32, data: rawptr)
+extern fn rlGetGlTextureFormats(format: i32, glInternalFormat: ^u32, glFormat: ^u32, glType: ^u32)
+extern fn rlGetPixelDataSize(width: i32, height: i32, format: i32): i32
+extern fn rlGetPixelFormatName(format: u32): ^byte
+extern fn rlUnloadTexture(id: u32)
+extern fn rlGenTextureMipmaps(id: u32, width: i32, height: i32, format: i32, mipmaps: ^i32)
+extern fn rlReadTexturePixels(id: u32, width: i32, height: i32, format: i32): rawptr
+extern fn rlReadScreenPixels(width: i32, height: i32): ^u8
+extern fn rlLoadFramebuffer(): u32          // raylib 5.0 took (width, height)
+extern fn rlFramebufferAttach(fboId: u32, texId: u32, attachType: i32, texType: i32, mipLevel: i32)
+extern fn rlFramebufferComplete(id: u32): bool
+extern fn rlUnloadFramebuffer(id: u32)
+extern fn rlCopyFramebuffer(x: i32, y: i32, width: i32, height: i32, format: i32, pixels: rawptr)
+extern fn rlResizeFramebuffer(width: i32, height: i32)
+
+// ============================================================
+// rlgl shaders and uniforms
+// ============================================================
+
+extern fn rlLoadShader(code: ^byte, kind: i32): u32
+extern fn rlLoadShaderProgram(vsCode: ^byte, fsCode: ^byte): u32
+extern fn rlLoadShaderProgramEx(vsId: u32, fsId: u32): u32
+extern fn rlLoadShaderProgramCompute(csId: u32): u32
+extern fn rlUnloadShader(id: u32)
+extern fn rlUnloadShaderProgram(id: u32)
+extern fn rlGetLocationUniform(id: u32, uniformName: ^byte): i32
+extern fn rlGetLocationAttrib(id: u32, attribName: ^byte): i32
+extern fn rlSetUniform(locIndex: i32, value: rawptr, uniformType: i32, count: i32)
+extern fn rlSetUniformMatrix(locIndex: i32, mat: Matrix)
+extern fn rlSetUniformMatrices(locIndex: i32, mat: ^Matrix, count: i32)
+extern fn rlSetUniformSampler(locIndex: i32, textureId: u32)
+extern fn rlSetShader(id: u32, locs: ^i32)
+
+// ============================================================
+// rlgl compute and storage buffers
+// ============================================================
+
+extern fn rlComputeShaderDispatch(groupX: u32, groupY: u32, groupZ: u32)
+extern fn rlLoadShaderBuffer(size: u32, data: rawptr, usageHint: i32): u32
+extern fn rlUnloadShaderBuffer(ssboId: u32)
+extern fn rlUpdateShaderBuffer(id: u32, data: rawptr, dataSize: u32, offset: u32)
+extern fn rlBindShaderBuffer(id: u32, index: u32)
+extern fn rlReadShaderBuffer(id: u32, dest: rawptr, count: u32, offset: u32)
+extern fn rlCopyShaderBuffer(destId: u32, srcId: u32, destOffset: u32, srcOffset: u32, count: u32)
+extern fn rlGetShaderBufferSize(id: u32): u32
+extern fn rlBindImageTexture(id: u32, index: u32, format: i32, readonly: bool)
+
+// ============================================================
+// rlgl matrix access and geometry
+// ============================================================
+
+extern fn rlGetMatrixModelview(): Matrix
+extern fn rlGetMatrixProjection(): Matrix
+extern fn rlGetMatrixTransform(): Matrix
+extern fn rlGetMatrixProjectionStereo(eye: i32): Matrix
+extern fn rlGetMatrixViewOffsetStereo(eye: i32): Matrix
+extern fn rlSetMatrixProjection(proj: Matrix)
+extern fn rlSetMatrixModelview(view: Matrix)
+extern fn rlSetMatrixProjectionStereo(right: Matrix, left: Matrix)
+extern fn rlSetMatrixViewOffsetStereo(right: Matrix, left: Matrix)
+extern fn rlLoadDrawCube()
+extern fn rlLoadDrawQuad()
+
+// ============================================================
+// Raymath scalars
+// ============================================================
+
+extern fn Clamp(value: f32, min: f32, max: f32): f32
+extern fn Lerp(start: f32, finish: f32, amount: f32): f32
+extern fn Normalize(value: f32, start: f32, finish: f32): f32
+extern fn Remap(value: f32, inputStart: f32, inputEnd: f32, outputStart: f32, outputEnd: f32): f32
+extern fn Wrap(value: f32, min: f32, max: f32): f32
+extern fn FloatEquals(x: f32, y: f32): i32
+
+// ============================================================
+// Raymath Vector2
+// ============================================================
+
+extern fn Vector2Zero(): Vector2
+extern fn Vector2One(): Vector2
+extern fn Vector2Add(a, b: Vector2): Vector2
+extern fn Vector2AddValue(v: Vector2, add: f32): Vector2
+extern fn Vector2Subtract(a, b: Vector2): Vector2
+extern fn Vector2SubtractValue(v: Vector2, sub: f32): Vector2
+extern fn Vector2Length(v: Vector2): f32
+extern fn Vector2LengthSqr(v: Vector2): f32
+extern fn Vector2DotProduct(a, b: Vector2): f32
+extern fn Vector2CrossProduct(v1: Vector2, v2: Vector2): f32
+extern fn Vector2Distance(a, b: Vector2): f32
+extern fn Vector2DistanceSqr(v1: Vector2, v2: Vector2): f32
+extern fn Vector2Angle(v1: Vector2, v2: Vector2): f32
+extern fn Vector2LineAngle(start: Vector2, finish: Vector2): f32
+extern fn Vector2Scale(v: Vector2, scale: f32): Vector2
+extern fn Vector2Multiply(v1: Vector2, v2: Vector2): Vector2
+extern fn Vector2Negate(v: Vector2): Vector2
+extern fn Vector2Divide(v1: Vector2, v2: Vector2): Vector2
+extern fn Vector2Normalize(v: Vector2): Vector2
+extern fn Vector2Transform(v: Vector2, mat: Matrix): Vector2
+extern fn Vector2Lerp(a, b: Vector2, amount: f32): Vector2
+extern fn Vector2Reflect(v: Vector2, normal: Vector2): Vector2
+extern fn Vector2Min(v1: Vector2, v2: Vector2): Vector2
+extern fn Vector2Max(v1: Vector2, v2: Vector2): Vector2
+extern fn Vector2Rotate(v: Vector2, angle: f32): Vector2
+extern fn Vector2MoveTowards(v: Vector2, target: Vector2, maxDistance: f32): Vector2
+extern fn Vector2Invert(v: Vector2): Vector2
+extern fn Vector2Clamp(v: Vector2, min: Vector2, max: Vector2): Vector2
+extern fn Vector2ClampValue(v: Vector2, min: f32, max: f32): Vector2
+extern fn Vector2Equals(p: Vector2, q: Vector2): i32
+extern fn Vector2Refract(v: Vector2, n: Vector2, r: f32): Vector2
+
+// ============================================================
+// Raymath Vector3
+// ============================================================
+
+extern fn Vector3Zero(): Vector3
+extern fn Vector3One(): Vector3
+extern fn Vector3Add(a, b: Vector3): Vector3
+extern fn Vector3AddValue(v: Vector3, add: f32): Vector3
+extern fn Vector3Subtract(a, b: Vector3): Vector3
+extern fn Vector3SubtractValue(v: Vector3, sub: f32): Vector3
+extern fn Vector3Scale(v: Vector3, scalar: f32): Vector3
+extern fn Vector3Multiply(v1: Vector3, v2: Vector3): Vector3
+extern fn Vector3CrossProduct(a, b: Vector3): Vector3
+extern fn Vector3Perpendicular(v: Vector3): Vector3
+extern fn Vector3Length(v: Vector3): f32
+extern fn Vector3LengthSqr(v: Vector3): f32
+extern fn Vector3DotProduct(a, b: Vector3): f32
+extern fn Vector3Distance(a, b: Vector3): f32
+extern fn Vector3DistanceSqr(v1: Vector3, v2: Vector3): f32
+extern fn Vector3Angle(v1: Vector3, v2: Vector3): f32
+extern fn Vector3Negate(v: Vector3): Vector3
+extern fn Vector3Divide(v1: Vector3, v2: Vector3): Vector3
+extern fn Vector3Normalize(v: Vector3): Vector3
+extern fn Vector3Project(v1: Vector3, v2: Vector3): Vector3
+extern fn Vector3Reject(v1: Vector3, v2: Vector3): Vector3
+extern fn Vector3OrthoNormalize(v1: ^Vector3, v2: ^Vector3)
+extern fn Vector3Transform(v: Vector3, mat: Matrix): Vector3
+extern fn Vector3RotateByQuaternion(v: Vector3, q: Quaternion): Vector3
+extern fn Vector3RotateByAxisAngle(v: Vector3, axis: Vector3, angle: f32): Vector3
+extern fn Vector3MoveTowards(v: Vector3, target: Vector3, maxDistance: f32): Vector3
+extern fn Vector3Lerp(a, b: Vector3, amount: f32): Vector3
+extern fn Vector3CubicHermite(v1: Vector3, tangent1: Vector3, v2: Vector3, tangent2: Vector3, amount: f32): Vector3
+extern fn Vector3Reflect(v: Vector3, normal: Vector3): Vector3
+extern fn Vector3Min(v1: Vector3, v2: Vector3): Vector3
+extern fn Vector3Max(v1: Vector3, v2: Vector3): Vector3
+extern fn Vector3Barycenter(p: Vector3, a: Vector3, b: Vector3, c: Vector3): Vector3
+extern fn Vector3Unproject(source: Vector3, projection: Matrix, view: Matrix): Vector3
+extern fn Vector3ToFloatV(v: Vector3): Float3
+extern fn Vector3Invert(v: Vector3): Vector3
+extern fn Vector3Clamp(v: Vector3, min: Vector3, max: Vector3): Vector3
+extern fn Vector3ClampValue(v: Vector3, min: f32, max: f32): Vector3
+extern fn Vector3Equals(p: Vector3, q: Vector3): i32
+extern fn Vector3Refract(v: Vector3, n: Vector3, r: f32): Vector3
+
+// ============================================================
+// Raymath Vector4
+// ============================================================
+
+extern fn Vector4Zero(): Vector4
+extern fn Vector4One(): Vector4
+extern fn Vector4Add(v1: Vector4, v2: Vector4): Vector4
+extern fn Vector4AddValue(v: Vector4, add: f32): Vector4
+extern fn Vector4Subtract(v1: Vector4, v2: Vector4): Vector4
+extern fn Vector4SubtractValue(v: Vector4, add: f32): Vector4
+extern fn Vector4Length(v: Vector4): f32
+extern fn Vector4LengthSqr(v: Vector4): f32
+extern fn Vector4DotProduct(v1: Vector4, v2: Vector4): f32
+extern fn Vector4Distance(v1: Vector4, v2: Vector4): f32
+extern fn Vector4DistanceSqr(v1: Vector4, v2: Vector4): f32
+extern fn Vector4Scale(v: Vector4, scale: f32): Vector4
+extern fn Vector4Multiply(v1: Vector4, v2: Vector4): Vector4
+extern fn Vector4Negate(v: Vector4): Vector4
+extern fn Vector4Divide(v1: Vector4, v2: Vector4): Vector4
+extern fn Vector4Normalize(v: Vector4): Vector4
+extern fn Vector4Min(v1: Vector4, v2: Vector4): Vector4
+extern fn Vector4Max(v1: Vector4, v2: Vector4): Vector4
+extern fn Vector4Lerp(v1: Vector4, v2: Vector4, amount: f32): Vector4
+extern fn Vector4MoveTowards(v: Vector4, target: Vector4, maxDistance: f32): Vector4
+extern fn Vector4Invert(v: Vector4): Vector4
+extern fn Vector4Equals(p: Vector4, q: Vector4): i32
+
+// ============================================================
+// Raymath Matrix
+// ============================================================
+
+extern fn MatrixDeterminant(mat: Matrix): f32
+extern fn MatrixTrace(mat: Matrix): f32
+extern fn MatrixTranspose(mat: Matrix): Matrix
+extern fn MatrixInvert(mat: Matrix): Matrix
+extern fn MatrixIdentity(): Matrix
+extern fn MatrixAdd(left: Matrix, right: Matrix): Matrix
+extern fn MatrixSubtract(left: Matrix, right: Matrix): Matrix
+extern fn MatrixMultiply(left, right: Matrix): Matrix
+extern fn MatrixMultiplyValue(left: Matrix, value: f32): Matrix
+extern fn MatrixTranslate(x: f32, y: f32, z: f32): Matrix
+extern fn MatrixRotate(axis: Vector3, angle: f32): Matrix
+extern fn MatrixRotateX(angle: f32): Matrix
+extern fn MatrixRotateY(angle: f32): Matrix
+extern fn MatrixRotateZ(angle: f32): Matrix
+extern fn MatrixRotateXYZ(angle: Vector3): Matrix
+extern fn MatrixRotateZYX(angle: Vector3): Matrix
+extern fn MatrixScale(x: f32, y: f32, z: f32): Matrix
+extern fn MatrixFrustum(left: f64, right: f64, bottom: f64, top: f64, nearPlane: f64, farPlane: f64): Matrix
+extern fn MatrixPerspective(fovY: f64, aspect: f64, nearPlane: f64, farPlane: f64): Matrix
+extern fn MatrixOrtho(left: f64, right: f64, bottom: f64, top: f64, nearPlane: f64, farPlane: f64): Matrix
+extern fn MatrixLookAt(eye: Vector3, target: Vector3, up: Vector3): Matrix
+extern fn MatrixToFloatV(mat: Matrix): Float16
+
+// ============================================================
+// Raymath Quaternion
+// ============================================================
+
+extern fn QuaternionAdd(q1: Quaternion, q2: Quaternion): Quaternion
+extern fn QuaternionAddValue(q: Quaternion, add: f32): Quaternion
+extern fn QuaternionSubtract(q1: Quaternion, q2: Quaternion): Quaternion
+extern fn QuaternionSubtractValue(q: Quaternion, sub: f32): Quaternion
+extern fn QuaternionIdentity(): Quaternion
+extern fn QuaternionLength(q: Quaternion): f32
+extern fn QuaternionNormalize(q: Quaternion): Quaternion
+extern fn QuaternionInvert(q: Quaternion): Quaternion
+extern fn QuaternionMultiply(q1: Quaternion, q2: Quaternion): Quaternion
+extern fn QuaternionScale(q: Quaternion, mul: f32): Quaternion
+extern fn QuaternionDivide(q1: Quaternion, q2: Quaternion): Quaternion
+extern fn QuaternionLerp(q1: Quaternion, q2: Quaternion, amount: f32): Quaternion
+extern fn QuaternionNlerp(q1: Quaternion, q2: Quaternion, amount: f32): Quaternion
+extern fn QuaternionSlerp(q1: Quaternion, q2: Quaternion, amount: f32): Quaternion
+extern fn QuaternionCubicHermiteSpline(q1: Quaternion, outTangent1: Quaternion, q2: Quaternion, inTangent2: Quaternion, t: f32): Quaternion
+extern fn QuaternionFromVector3ToVector3(source: Vector3, destination: Vector3): Quaternion
+extern fn QuaternionFromMatrix(mat: Matrix): Quaternion
+extern fn QuaternionToMatrix(q: Quaternion): Matrix
+extern fn QuaternionFromAxisAngle(axis: Vector3, angle: f32): Quaternion
+extern fn QuaternionToAxisAngle(q: Quaternion, outAxis: ^Vector3, outAngle: ^f32)
+extern fn QuaternionFromEuler(pitch: f32, yaw: f32, roll: f32): Quaternion
+extern fn QuaternionToEuler(q: Quaternion): Vector3
+extern fn QuaternionTransform(q: Quaternion, mat: Matrix): Quaternion
+extern fn QuaternionEquals(p: Quaternion, q: Quaternion): i32
+
+// ============================================================
+// Raymath Matrix
+// ============================================================
+
+extern fn MatrixCompose(translation: Vector3, rotation: Quaternion, scale: Vector3): Matrix
+extern fn MatrixDecompose(mat: Matrix, translation: ^Vector3, rotation: ^Quaternion, scale: ^Vector3)
+
+// ============================================================
+// Depth render textures
 // ============================================================
 
 // Framebuffer with ONLY a depth texture (no color attachment). Used for shadow maps.
@@ -935,27 +2134,3 @@ fn UnloadDepthRenderTexture(rt: RenderTexture) {
         rlUnloadFramebuffer(rt.id)
     }
 }
-PIXELFORMAT_UNCOMPRESSED_GRAYSCALE :: 1
-PIXELFORMAT_UNCOMPRESSED_GRAY_ALPHA :: 2
-PIXELFORMAT_UNCOMPRESSED_R5G6B5 :: 3
-PIXELFORMAT_UNCOMPRESSED_R8G8B8 :: 4
-PIXELFORMAT_UNCOMPRESSED_R5G5B5A1 :: 5
-PIXELFORMAT_UNCOMPRESSED_R4G4B4A4 :: 6
-PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 :: 7
-PIXELFORMAT_UNCOMPRESSED_R32 :: 8
-PIXELFORMAT_UNCOMPRESSED_R32G32B32 :: 9
-PIXELFORMAT_UNCOMPRESSED_R32G32B32A32 :: 10
-PIXELFORMAT_UNCOMPRESSED_R16 :: 11
-PIXELFORMAT_UNCOMPRESSED_R16G16B16 :: 12
-PIXELFORMAT_UNCOMPRESSED_R16G16B16A16 :: 13
-PIXELFORMAT_COMPRESSED_DXT1_RGB :: 14
-PIXELFORMAT_COMPRESSED_DXT1_RGBA :: 15
-PIXELFORMAT_COMPRESSED_DXT3_RGBA :: 16
-PIXELFORMAT_COMPRESSED_DXT5_RGBA :: 17
-PIXELFORMAT_COMPRESSED_ETC1_RGB :: 18
-PIXELFORMAT_COMPRESSED_ETC2_RGB :: 19
-PIXELFORMAT_COMPRESSED_ETC2_EAC_RGBA :: 20
-PIXELFORMAT_COMPRESSED_PVRT_RGB :: 21
-PIXELFORMAT_COMPRESSED_PVRT_RGBA :: 22
-PIXELFORMAT_COMPRESSED_ASTC_4x4_RGBA :: 23
-PIXELFORMAT_COMPRESSED_ASTC_8x8_RGBA :: 24

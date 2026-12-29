@@ -5,9 +5,9 @@ import "./rl.gala"
 import "./fmt.gala"
 import "./strings.gala"
 
+forward import "./vec.gala"
 // Whatever clone_cstring returns / DrawText takes. Adjust if your binding differs.
 alias CStr = ^byte
-alias v2 = Vector2
 alias mat2 = [4]f32 // OPUS-5.5: f32 (was flt)
 alias mat3 = [9]f32
 
@@ -24,8 +24,8 @@ alias PointMap = fn(p: v2, data: []any): v2
 union Action tagged {
     empty: bool,
     point: struct { x, y: f32 }, // OPUS-5.5: f32 (was flt)
-    line: struct { x1, y1, x2, y2: f32 },
-    circle: struct { x, y, r: f32 },
+    line: struct { x1, y1, x2, y2: f32, color: Color },
+    circle: struct { x, y, r: f32, color: Color },
     function: struct {
         f: fn(i: f32): f32, // OPUS-5.5: f32 (was flt)
         x1, x2: f32,
@@ -136,6 +136,11 @@ fn engine_running(e: ^Engine): bool {
     return !WindowShouldClose()
 }
 
+// Previous frame duration in seconds, or zero before the first frame.
+fn get_dt(e: ^Engine): f32 {
+    return e^.dt
+}
+
 // Call at the top of each frame, before recording actions.
 fn engine_begin_frame(e: ^Engine) {
     e^.dt = GetFrameTime()
@@ -180,11 +185,11 @@ fn project(s: ^State, x, y: f32): v2 { // OPUS-5.5: f32 (was flt)
 fn draw_point(s: ^State, x, y: f32) { // OPUS-5.5: f32 (was flt)
     DrawCircleV(project(s, x, y), 2, {255,255,255,255})
 }
-fn draw_line(s: ^State, x1, y1, x2, y2: f32) { // OPUS-5.5: f32 (was flt)
-    DrawLineV(project(s, x1, y1), project(s, x2, y2), {255,255,255,255})
+fn draw_line(s: ^State, x1, y1, x2, y2: f32, color: Color = WHITE) { // OPUS-5.5: f32 (was flt)
+    DrawLineV(project(s, x1, y1), project(s, x2, y2), color)
 }
-fn draw_circle(s: ^State, x, y, r: f32) { // OPUS-5.5: f32 (was flt)
-    DrawCircleLinesV(project(s, x, y), r, {255, 255, 255, 255})
+fn draw_circle(s: ^State, x, y, r: f32, color: Color = WHITE) { // OPUS-5.5: f32 (was flt)
+    DrawCircleLinesV(project(s, x, y), r, color)
 }
 // (x, y) is the top-left of the text in world coords.
 fn draw_text(s: ^State, str: CStr, x, y: f32, size: i32) { // OPUS-5.5: f32 (was flt)
@@ -237,15 +242,15 @@ fn draw_function_any(s: ^State, f: fn(i: f32, data: []any): f32, x1, x2: f32, da
 }
 
 // Draws a tessellated shape. One vertex = a dot, otherwise a connected line strip.
-fn draw_polyline(s: ^State, p: ^Poly) {
+fn draw_polyline(s: ^State, p: ^Poly, color: Color = WHITE) {
     if p^.n == 0 { return }
     if p^.n == 1 {
-        draw_point(s, p^.pts[0].x, p^.pts[0].y)
+        DrawCircleV(project(s, p^.pts[0].x, p^.pts[0].y), 2, color)
         return
     }
     i := 1
     while i < p^.n {
-        draw_line(s, p^.pts[i-1].x, p^.pts[i-1].y, p^.pts[i].x, p^.pts[i].y)
+        draw_line(s, p^.pts[i-1].x, p^.pts[i-1].y, p^.pts[i].x, p^.pts[i].y, color)
         i += 1
     }
 }
@@ -356,12 +361,12 @@ fn point(x, y: f32): Action { // OPUS-5.5: f32 (was flt)
     return Action{point = { x, y }}
 }
 
-fn line(x1, y1, x2, y2: f32): Action { // OPUS-5.5: f32 (was flt)
-    return Action{line = { x1, y1, x2, y2 }}
+fn line(x1, y1, x2, y2: f32, color: Color = WHITE): Action { // OPUS-5.5: f32 (was flt)
+    return Action{line = { x1, y1, x2, y2, color }}
 }
 
-fn circle(x, y, r: f32): Action { // OPUS-5.5: f32 (was flt)
-    return Action{circle = { x, y, r }}
+fn circle(x, y, r: f32, color: Color = WHITE): Action { // OPUS-5.5: f32 (was flt)
+    return Action{circle = { x, y, r, color }}
 }
 
 // Text at (x, y) (top-left, world coords). The string is copied (NUL-terminated)
@@ -473,9 +478,9 @@ fn state_flush(s: ^State) {
         case .point:
             draw_point(s, cmd.x, cmd.y)
         case .line:
-            draw_line(s, cmd.x1, cmd.y1, cmd.x2, cmd.y2)
+            draw_line(s, cmd.x1, cmd.y1, cmd.x2, cmd.y2, cmd.color)
         case .circle:
-            draw_circle(s, cmd.x, cmd.y, cmd.r)
+            draw_circle(s, cmd.x, cmd.y, cmd.r, cmd.color)
         case .text:
             draw_text(s, cmd.s, cmd.x, cmd.y, cmd.size)
         case .function:
@@ -497,7 +502,12 @@ fn state_flush(s: ^State) {
                     draw_text(s, label.s, s^.poly.pts[0].x, s^.poly.pts[0].y, label.size)
                 }
             } else {
-                draw_polyline(s, &s^.poly)
+                color := WHITE
+                switch shape := base^ {
+                case .line: color = shape.color
+                case .circle: color = shape.color
+                }
+                draw_polyline(s, &s^.poly, color)
             }
         }
     }
@@ -511,8 +521,8 @@ fn state_flush(s: ^State) {
 fn translate(a: Action, dx, dy: f32): Action { // OPUS-5.5: f32 (was flt)
     switch cmd := a {
     case .point: return point(cmd.x + dx, cmd.y + dy)
-    case .line: return line(cmd.x1 + dx, cmd.y1 + dy, cmd.x2 + dx, cmd.y2 + dy)
-    case .circle: return circle(cmd.x + dx, cmd.y + dy, cmd.r)
+    case .line: return line(cmd.x1 + dx, cmd.y1 + dy, cmd.x2 + dx, cmd.y2 + dy, cmd.color)
+    case .circle: return circle(cmd.x + dx, cmd.y + dy, cmd.r, cmd.color)
     case .text: return Action{text = { cmd.x + dx, cmd.y + dy, cmd.size, cmd.s }}
     }
     return a

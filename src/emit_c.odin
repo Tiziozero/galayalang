@@ -2,6 +2,7 @@ package main
 
 import "core:fmt"
 import "core:os"
+import "core:path/filepath"
 import "core:strings"
 
 // C backend over the IR. Needs GNU C (statement expressions, __builtin_memcpy),
@@ -21,7 +22,19 @@ import "core:strings"
 TI_NAME, TI_KIND, TI_SIZE, TI_ELEM, TI_COUNT, TI_FIELDS :: 0, 1, 2, 3, 4, 5
 TF_NAME, TF_TYPE, TF_OFFSET                             :: 0, 1, 2
 
+CCSource :: struct {
+    path: string,
+    starts: []int,
+    size: int,
+}
+
 CCGen :: struct {
+    debug_lines: bool,
+    c_path: string,
+    sources: map[string]CCSource,
+    active: Span,
+    mapped: bool,
+    scanned, newlines: int,
     p:    ^IRProgram,
     sb:   strings.Builder,
     fn:   ^IRFunction,
@@ -32,7 +45,9 @@ CCGen :: struct {
 
 cc_ws :: proc(g: ^CCGen, s: string) { strings.write_string(&g.sb, s) }
 cc_wf :: proc(g: ^CCGen, format: string, args: ..any) { fmt.sbprintf(&g.sb, format, ..args) }
-cc_pad :: proc(g: ^CCGen) {
+cc_pad :: proc(g: ^CCGen, source: Span) {
+    if source.file_name != "" do g.active = source
+    cc_source_line(g, g.active)
     for _ in 0..<g.ind do strings.write_string(&g.sb, "    ")
 }
 
@@ -134,6 +149,72 @@ cc_cstring :: proc(g: ^CCGen, s: string) {
         case:                      cc_wf(g, "\\%03o", int(b))
         }
     }
+}
+
+// A directive applies to the next physical line. IRSeq can start mid-expression.
+cc_directive :: proc(g: ^CCGen, path: string, line: int) {
+    buf := strings.to_string(g.sb)
+    if len(buf) > 0 && buf[len(buf)-1] != '\n' do cc_ws(g, "\n")
+    cc_wf(g, "#line %d \"", line)
+    cc_cstring(g, path)
+    cc_ws(g, "\"\n")
+}
+
+// Restore the actual C line for generated code. Scan each output byte at most once.
+cc_generated_line :: proc(g: ^CCGen) {
+    if !g.mapped do return
+    buf := strings.to_string(g.sb)
+    for i in g.scanned..<len(buf) {
+        if buf[i] == '\n' do g.newlines += 1
+    }
+    g.scanned = len(buf)
+    extra := 0
+    if len(buf) > 0 && buf[len(buf)-1] != '\n' do extra = 1
+    cc_directive(g, g.c_path, g.newlines + extra + 2)
+    g.mapped = false
+}
+
+// Span offsets are bytes. Index each source once and find the last line start
+// at or before the offset, even when lowering visits statements out of order.
+cc_source_line :: proc(g: ^CCGen, span: Span) {
+    if !g.debug_lines do return
+    file := span.file_name
+    if file == "" || file == BUILTIN_FILE {
+        cc_generated_line(g)
+        return
+    }
+    info, known := g.sources[file]
+    if !known {
+        src, ok := get_ctx().files[file]
+        if !ok {
+            cc_generated_line(g)
+            return
+        }
+        starts: [dynamic]int
+        append(&starts, 0)
+        for i in 0..<len(src) {
+            if src[i] == '\n' do append(&starts, i+1)
+        }
+        path, err := filepath.abs(file)
+        if err != nil do path = file
+        info = CCSource{path, starts[:], len(src)}
+        g.sources[file] = info
+    }
+    if span.start < 0 || span.start > info.size {
+        cc_generated_line(g)
+        return
+    }
+    lo, hi := 0, len(info.starts)
+    for lo < hi {
+        mid := lo + (hi-lo)/2
+        if info.starts[mid] <= span.start {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    cc_directive(g, info.path, lo)
+    g.mapped = true
 }
 
 // ((res)((lc)(l) op (rc)(r)))   lc/rc are optional operand casts
@@ -378,6 +459,7 @@ cc_expr :: proc(g: ^CCGen, e: IRExpr) {
         g.ind = 0
         for s in k.stmts do cc_stmt(g, s)
         g.ind = saved
+        cc_source_line(g, g.active)
         cc_expr(g, k.value^)
         cc_ws(g, "; })")
     }
@@ -394,28 +476,31 @@ cc_stmts :: proc(g: ^CCGen, stmts: []IRStmt) {
 }
 
 cc_stmt :: proc(g: ^CCGen, s: IRStmt) {
+    // Synthetic statements inside a GNU statement expression inherit its location.
+    previous := g.active
+    defer g.active = previous
     switch v in s {
     case IRLet:
         // locals are declared at the top of the function
         if init, ok := v.init.?; ok {
-            cc_pad(g)
+            cc_pad(g, v.source)
             cc_wf(g, "l%d = ", int(v.local))
             cc_expr(g, init)
             cc_ws(g, ";\n")
         }
     case IRAssign:
-        cc_pad(g)
+        cc_pad(g, v.source)
         cc_expr(g, v.target^)
         cc_ws(g, " = ")
         cc_expr(g, v.value)
         cc_ws(g, ";\n")
     case IRExprStmt:
-        cc_pad(g)
+        cc_pad(g, v.source)
         cc_ws(g, "(void)(")
         cc_expr(g, v.expr)
         cc_ws(g, ");\n")
     case IRReturn:
-        cc_pad(g)
+        cc_pad(g, v.source)
         cc_ws(g, "return")
         if e, ok := v.value.?; ok {
             cc_ws(g, " ")
@@ -423,25 +508,25 @@ cc_stmt :: proc(g: ^CCGen, s: IRStmt) {
         }
         cc_ws(g, ";\n")
     case IRIf:
-        cc_pad(g)
+        cc_pad(g, v.source)
         cc_ws(g, "if (")
         cc_expr(g, v.cond)
         cc_ws(g, ") {\n")
         cc_stmts(g, v.then_body)
         if len(v.else_body) > 0 {
-            cc_pad(g)
+            cc_pad(g, v.source)
             cc_ws(g, "} else {\n")
             cc_stmts(g, v.else_body)
         }
-        cc_pad(g)
+        cc_pad(g, v.source)
         cc_ws(g, "}\n")
     case IRLoop:
         // for (;;) { if (!cond) break; body; Lc: ; step }  Lb: ;
-        cc_pad(g)
+        cc_pad(g, v.source)
         cc_ws(g, "for (;;) {\n")
         g.ind += 1
         if c, ok := v.cond.?; ok {
-            cc_pad(g)
+            cc_pad(g, v.source)
             cc_ws(g, "if (!(")
             cc_expr(g, c)
             cc_ws(g, ")) break;\n")
@@ -449,26 +534,26 @@ cc_stmt :: proc(g: ^CCGen, s: IRStmt) {
         g.ind -= 1
         cc_stmts(g, v.body)
         g.ind += 1
-        cc_pad(g)
+        cc_pad(g, v.source)
         cc_wf(g, "L%d_cont: ;\n", int(v.id))
         g.ind -= 1
         cc_stmts(g, v.step)
-        cc_pad(g)
+        cc_pad(g, v.source)
         cc_ws(g, "}\n")
-        cc_pad(g)
+        cc_pad(g, v.source)
         cc_wf(g, "L%d_brk: ;\n", int(v.id))
     // ASTRA-6.2 Named branches exit at the same kind of C label as loop breaks.
     case IRBranchEnd:
-        cc_pad(g)
+        cc_pad(g, v.source)
         cc_wf(g, "L%d_brk: ;\n", int(v.id))
     case IRBreak:
-        cc_pad(g)
+        cc_pad(g, v.source)
         cc_wf(g, "goto L%d_brk;\n", int(v.loop))
     case IRContinue:
-        cc_pad(g)
+        cc_pad(g, v.source)
         cc_wf(g, "goto L%d_cont;\n", int(v.loop))
     case IRPanic: // OPUS-5.5: see GALA_RT_PRELUDE
-        cc_pad(g)
+        cc_pad(g, v.source)
         cc_ws(g, "gala_rt_panic(\"")
         cc_cstring(g, v.message)
         cc_wf(g, "\\n\", %d);\n", len(v.message) + 1)
@@ -592,18 +677,24 @@ cc_fn_def :: proc(g: ^CCGen, id: IRFnId) {
     g.fn = fn
     ft := g.p.types[fn.type].(IRFnType)
 
+    cc_source_line(g, fn.source)
     cc_fn_sig(g, id, true)
     cc_ws(g, " {\n")
     g.ind = 1
     for j in len(ft.params)..<len(fn.locals) {
         lt := fn.locals[j].type
         if cc_is_void(g, lt) do continue
-        cc_pad(g)
+        cc_pad(g, fn.source)
         cc_wf(g, "%s l%d; // %s\n", cc_type(g, lt), j, fn.locals[j].name)
     }
+    g.active = {}
     for s in body do cc_stmt(g, s)
     g.ind = 0
+    end := fn.source
+    end.start = max(end.start, end.end - 1)
+    cc_source_line(g, end)
     cc_ws(g, "}\n\n")
+    cc_generated_line(g)
     g.fn = nil
 }
 
@@ -618,9 +709,9 @@ cc_size_expr :: proc(g: ^CCGen, info: IRTypeInfo) -> string {
 // ===========================================================================
 
 // ASTRA-6.2 Check the selected pointer width against the C toolchain.
-emit_c :: proc(prog: IRProgram, path := "out.c") {
+emit_c :: proc(prog: IRProgram, path := "out.c", debug_lines := false) {
     p := prog
-    g := CCGen{p = &p, sb = strings.builder_make()}
+    g := CCGen{p = &p, sb = strings.builder_make(), debug_lines = debug_lines, c_path = path}
     g.done = make([]bool, len(p.types))
 
     cc_ws(&g, "// generated by galac\n")

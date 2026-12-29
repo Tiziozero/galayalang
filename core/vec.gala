@@ -1,0 +1,351 @@
+import "./rl.gala"
+
+alias v2 = Vector2
+alias v3 = Vector3
+
+// Angles are in radians. Mul and div operate component by component.
+// Scale uses a scalar. Clamp limits components, clamplen limits magnitude.
+
+// ============================================================
+// Vector2
+// ============================================================
+
+fn v2new(x: f32, y: f32): v2 {
+    return Vector2 { x, y }
+}
+
+fn v2zero(): v2 {
+    return Vector2Zero()
+}
+
+fn v2one(): v2 {
+    return Vector2One()
+}
+
+fn v2add(a: v2, b: v2): v2 {
+    return Vector2Add(a, b)
+}
+
+fn v2adds(v: v2, amount: f32): v2 {
+    return Vector2AddValue(v, amount)
+}
+
+fn v2sub(a: v2, b: v2): v2 {
+    return Vector2Subtract(a, b)
+}
+
+fn v2subs(v: v2, amount: f32): v2 {
+    return Vector2SubtractValue(v, amount)
+}
+
+fn v2len(v: v2): f32 {
+    return Vector2Length(v)
+}
+
+fn v2len2(v: v2): f32 {
+    return Vector2LengthSqr(v)
+}
+
+fn v2dot(a: v2, b: v2): f32 {
+    return Vector2DotProduct(a, b)
+}
+
+// Signed scalar determinant of the two vectors.
+fn v2cross(a: v2, b: v2): f32 {
+    return Vector2CrossProduct(a, b)
+}
+
+fn v2dist(a: v2, b: v2): f32 {
+    return Vector2Distance(a, b)
+}
+
+fn v2dist2(a: v2, b: v2): f32 {
+    return Vector2DistanceSqr(a, b)
+}
+
+fn v2angle(a: v2, b: v2): f32 {
+    return Vector2Angle(a, b)
+}
+
+fn v2lineangle(start: v2, finish: v2): f32 {
+    return Vector2LineAngle(start, finish)
+}
+
+fn v2scale(v: v2, scale: f32): v2 {
+    return Vector2Scale(v, scale)
+}
+
+fn v2mul(a: v2, b: v2): v2 {
+    return Vector2Multiply(a, b)
+}
+
+fn v2neg(v: v2): v2 {
+    return Vector2Negate(v)
+}
+
+fn v2div(a: v2, b: v2): v2 {
+    return Vector2Divide(a, b)
+}
+
+fn v2norm(v: v2): v2 {
+    return Vector2Normalize(v)
+}
+
+fn v2transform(v: v2, mat: Matrix): v2 {
+    return Vector2Transform(v, mat)
+}
+
+fn v2lerp(a: v2, b: v2, amount: f32): v2 {
+    return Vector2Lerp(a, b, amount)
+}
+
+fn v2reflect(v: v2, normal: v2): v2 {
+    return Vector2Reflect(v, normal)
+}
+
+fn v2min(a: v2, b: v2): v2 {
+    return Vector2Min(a, b)
+}
+
+fn v2max(a: v2, b: v2): v2 {
+    return Vector2Max(a, b)
+}
+
+fn v2rotate(v: v2, angle: f32): v2 {
+    return Vector2Rotate(v, angle)
+}
+
+fn v2movetowards(v: v2, target: v2, maxDistance: f32): v2 {
+    return Vector2MoveTowards(v, target, maxDistance)
+}
+
+fn v2inv(v: v2): v2 {
+    return Vector2Invert(v)
+}
+
+fn v2clamp(v: v2, lo: v2, hi: v2): v2 {
+    return Vector2Clamp(v, lo, hi)
+}
+
+fn v2clamplen(v: v2, lo: f32, hi: f32): v2 {
+    return Vector2ClampValue(v, lo, hi)
+}
+
+fn v2eq(p: v2, q: v2): bool {
+    return Vector2Equals(p, q) != 0
+}
+
+fn v2refract(v: v2, n: v2, r: f32): v2 {
+    return Vector2Refract(v, n, r)
+}
+
+fn v2madd(a: v2, b: v2, scale: f32): v2 {
+    return v2add(a, v2scale(b, scale))
+}
+
+fn v2dir(start: v2, finish: v2): v2 {
+    return v2norm(v2sub(finish, start))
+}
+
+
+// ============================================================
+// Vector3
+// ============================================================
+
+fn v3new(x: f32, y: f32, z: f32): v3 {
+    return Vector3 { x, y, z }
+}
+
+fn v3zero(): v3 {
+    return Vector3Zero()
+}
+
+fn v3one(): v3 {
+    return Vector3One()
+}
+
+fn v3add(a: v3, b: v3): v3 {
+    return Vector3Add(a, b)
+}
+
+fn v3adds(v: v3, amount: f32): v3 {
+    return Vector3AddValue(v, amount)
+}
+
+fn v3sub(a: v3, b: v3): v3 {
+    return Vector3Subtract(a, b)
+}
+
+fn v3subs(v: v3, amount: f32): v3 {
+    return Vector3SubtractValue(v, amount)
+}
+
+fn v3scale(v: v3, scalar: f32): v3 {
+    return Vector3Scale(v, scalar)
+}
+
+fn v3mul(a: v3, b: v3): v3 {
+    return Vector3Multiply(a, b)
+}
+
+fn v3cross(a: v3, b: v3): v3 {
+    return Vector3CrossProduct(a, b)
+}
+
+fn v3perp(v: v3): v3 {
+    return Vector3Perpendicular(v)
+}
+
+fn v3len(v: v3): f32 {
+    return Vector3Length(v)
+}
+
+fn v3len2(v: v3): f32 {
+    return Vector3LengthSqr(v)
+}
+
+fn v3dot(a: v3, b: v3): f32 {
+    return Vector3DotProduct(a, b)
+}
+
+fn v3dist(a: v3, b: v3): f32 {
+    return Vector3Distance(a, b)
+}
+
+fn v3dist2(a: v3, b: v3): f32 {
+    return Vector3DistanceSqr(a, b)
+}
+
+fn v3angle(a: v3, b: v3): f32 {
+    return Vector3Angle(a, b)
+}
+
+fn v3neg(v: v3): v3 {
+    return Vector3Negate(v)
+}
+
+fn v3div(a: v3, b: v3): v3 {
+    return Vector3Divide(a, b)
+}
+
+fn v3norm(v: v3): v3 {
+    return Vector3Normalize(v)
+}
+
+fn v3project(a: v3, b: v3): v3 {
+    return Vector3Project(a, b)
+}
+
+fn v3reject(a: v3, b: v3): v3 {
+    return Vector3Reject(a, b)
+}
+
+// Modifies both vectors in place.
+fn v3orthonorm(a: ^v3, b: ^v3) {
+    Vector3OrthoNormalize(a, b)
+}
+
+fn v3transform(v: v3, mat: Matrix): v3 {
+    return Vector3Transform(v, mat)
+}
+
+fn v3rotatequat(v: v3, q: Quaternion): v3 {
+    return Vector3RotateByQuaternion(v, q)
+}
+
+fn v3rotate(v: v3, axis: v3, angle: f32): v3 {
+    return Vector3RotateByAxisAngle(v, axis, angle)
+}
+
+fn v3movetowards(v: v3, target: v3, maxDistance: f32): v3 {
+    return Vector3MoveTowards(v, target, maxDistance)
+}
+
+fn v3lerp(a: v3, b: v3, amount: f32): v3 {
+    return Vector3Lerp(a, b, amount)
+}
+
+fn v3hermite(a: v3, tangent1: v3, b: v3, tangent2: v3, amount: f32): v3 {
+    return Vector3CubicHermite(a, tangent1, b, tangent2, amount)
+}
+
+fn v3reflect(v: v3, normal: v3): v3 {
+    return Vector3Reflect(v, normal)
+}
+
+fn v3min(a: v3, b: v3): v3 {
+    return Vector3Min(a, b)
+}
+
+fn v3max(a: v3, b: v3): v3 {
+    return Vector3Max(a, b)
+}
+
+fn v3barycenter(p: v3, a: v3, b: v3, c: v3): v3 {
+    return Vector3Barycenter(p, a, b, c)
+}
+
+fn v3unproject(source: v3, projection: Matrix, view: Matrix): v3 {
+    return Vector3Unproject(source, projection, view)
+}
+
+fn v3floats(v: v3): Float3 {
+    return Vector3ToFloatV(v)
+}
+
+fn v3inv(v: v3): v3 {
+    return Vector3Invert(v)
+}
+
+fn v3clamp(v: v3, lo: v3, hi: v3): v3 {
+    return Vector3Clamp(v, lo, hi)
+}
+
+fn v3clamplen(v: v3, lo: f32, hi: f32): v3 {
+    return Vector3ClampValue(v, lo, hi)
+}
+
+fn v3eq(p: v3, q: v3): bool {
+    return Vector3Equals(p, q) != 0
+}
+
+fn v3refract(v: v3, n: v3, r: f32): v3 {
+    return Vector3Refract(v, n, r)
+}
+
+fn v3madd(a: v3, b: v3, scale: f32): v3 {
+    return v3add(a, v3scale(b, scale))
+}
+
+fn v3dir(start: v3, finish: v3): v3 {
+    return v3norm(v3sub(finish, start))
+}
+
+// Project onto an axis. A zero axis has no direction.
+fn v2project(v: v2, axis: v2): v2 {
+    lengthSquared := v2len2(axis)
+    if lengthSquared == 0 {
+        return v2zero()
+    }
+    return v2scale(axis, v2dot(v, axis) / lengthSquared)
+}
+
+fn v2reject(v: v2, axis: v2): v2 {
+    return v2sub(v, v2project(v, axis))
+}
+
+fn v2perp(v: v2): v2 {
+    return Vector2 { -v.y, v.x }
+}
+
+fn v2to3(v: v2, z: f32): v3 {
+    return Vector3 { v.x, v.y, z }
+}
+
+fn v3xy(v: v3): v2 {
+    return Vector2 { v.x, v.y }
+}
+
+fn v3xz(v: v3): v2 {
+    return Vector2 { v.x, v.z }
+}

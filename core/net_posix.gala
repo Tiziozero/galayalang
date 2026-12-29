@@ -397,3 +397,16 @@ fn tcp_set_recv_timeout(s: TcpSocket, seconds: i64, microseconds: i64): NetError
     }
     return net_no_error()
 }
+
+SO_SNDTIMEO: i32 = 21
+fn tcp_set_send_timeout(s: TcpSocket, seconds: i64, microseconds: i64): NetError {
+    if s.fd < 0 {
+        return net_bad_socket()
+    }
+    tv := TimeVal{sec=seconds, usec=microseconds}
+    rc := setsockopt(cast(i32)s.fd, SOL_SOCKET, SO_SNDTIMEO, cast(^byte)&tv, 16)
+    if rc < 0 {
+        return net_fail()
+    }
+    return net_no_error()
+}
